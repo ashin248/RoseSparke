@@ -1,0 +1,1669 @@
+import React, { useState, useEffect, useCallback } from "react";
+import { Link } from "react-router-dom";
+import {
+  ArrowLeft,
+  DollarSign,
+  Users,
+  Wallet,
+  User,
+  UserX,
+  Sparkles,
+  CreditCard,
+  Building2,
+  Send,
+  Settings,
+  PauseCircle,
+  PlayCircle,
+  Check,
+  X,
+  AlertTriangle,
+  Clock,
+  ShieldCheck,
+} from "lucide-react";
+import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
+import adminApi from "../../services/adminApi";
+import socketService from "../../services/socketService";
+import { triggerHaptic } from "../../utils/haptics";
+import { playAdminStepSound } from "../../utils/adminAuth";
+import CallTimingSection from "../../components/CallTimingSection";
+import {
+  IFSC_REGEX,
+  BANK_ACCOUNT_REGEX,
+  UPI_VPA_REGEX,
+} from "../../utils/payoutValidation";
+
+function AdminPayoutStatusBadge({ status, refundedAt }) {
+  const s = String(status || "").toLowerCase();
+  if (s === "completed") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
+        <Check className="w-3 h-3" />
+        Transferred
+      </span>
+    );
+  }
+  if (s === "processing") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-bold border border-cyan-500/30">
+        <span className="w-2 h-2 border-2 border-cyan-300 border-t-transparent rounded-full animate-spin" />
+        Processing
+      </span>
+    );
+  }
+  if (s === "pending") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-bold border border-amber-500/30">
+        <Clock className="w-3 h-3" />
+        Review Required
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-bold border border-rose-500/30">
+      <X className="w-3 h-3" />
+      {s === "reversed" ? "Reversed" : s === "rejected" ? "Rejected" : "Failed"}
+      {refundedAt ? " • Refunded" : ""}
+    </span>
+  );
+}
+
+export default function AdminIncomePage() {
+  const {
+    hosts,
+    adminEarnings,
+    rewardFund,
+    cashfreeFees,
+    callPricing,
+    payoutMinAmount: configPayoutMinAmount,
+  } = useRoseSparkeStore();
+
+  // Tab State: 'my_income' | 'host_income' | 'deposit_income' | 'payouts_ledger'
+  const [activeTab, setActiveTab] = useState("my_income");
+
+  // Date Filter: 'today' | 'yesterday' | 'all'
+  const [dateFilter, setDateFilter] = useState("today");
+
+  const periodLabel =
+    dateFilter === "today"
+      ? "Today"
+      : dateFilter === "yesterday"
+      ? "Yesterday"
+      : "All Time";
+  const periodLabelLower = periodLabel.toLowerCase();
+  const periodLabelUpper = periodLabel.toUpperCase();
+
+  // Live real-time ticker data state
+  const [incomeData, setIncomeData] = useState(null);
+  const [payoutSettings, setPayoutSettings] = useState(null);
+  const [payoutsList, setPayoutsList] = useState([]);
+  const [payoutFilter, setPayoutFilter] = useState("all"); // 'all' | 'host' | 'admin'
+  const [loading, setLoading] = useState(true);
+
+  // Toggle inactive hosts view
+  const [showInactiveHosts, setShowInactiveHosts] = useState(false);
+
+  // Admin Withdraw Modal State
+  const [showAdminWithdrawModal, setShowAdminWithdrawModal] = useState(false);
+  const [adminWithdrawAmount, setAdminWithdrawAmount] = useState("");
+  const [adminWithdrawError, setAdminWithdrawError] = useState("");
+  const [adminWithdrawSuccess, setAdminWithdrawSuccess] = useState("");
+  const [isWithdrawingAdmin, setIsWithdrawingAdmin] = useState(false);
+
+  // Admin Payout Settings Modal State
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsMethod, setSettingsMethod] = useState("bank");
+  const [settingsAccountName, setSettingsAccountName] = useState("");
+  const [settingsBankAccount, setSettingsBankAccount] = useState("");
+  const [settingsIfsc, setSettingsIfsc] = useState("");
+  const [settingsUpiId, setSettingsUpiId] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const [settingsSuccess, setSettingsSuccess] = useState("");
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+
+  // Action feedback for payout queue triggers & pause toggle
+  const [payoutActionBusyId, setPayoutActionBusyId] = useState(null);
+  const [payoutActionMessage, setPayoutActionMessage] = useState(null);
+  const [isTogglingPause, setIsTogglingPause] = useState(false);
+
+  const fetchAllFinancialData = useCallback(async () => {
+    try {
+      const [incRes, settingsRes, payoutsRes] = await Promise.all([
+        adminApi.getIncome(dateFilter, null).catch(() => null),
+        adminApi.getPayoutSettings().catch(() => null),
+        adminApi.getPayouts().catch(() => null),
+      ]);
+
+      if (incRes && incRes.success) {
+        setIncomeData(incRes);
+      }
+      if (settingsRes && settingsRes.success) {
+        setPayoutSettings(settingsRes);
+      }
+      if (payoutsRes && payoutsRes.success && Array.isArray(payoutsRes.payouts)) {
+        setPayoutsList(payoutsRes.payouts);
+      }
+    } catch (err) {
+      console.error("[AdminIncome] Error fetching financial data:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [dateFilter]);
+
+  useEffect(() => {
+    fetchAllFinancialData();
+
+    const pollInterval = setInterval(() => {
+      if (document.hidden) return;
+      fetchAllFinancialData();
+    }, 5000);
+
+    return () => {
+      clearInterval(pollInterval);
+    };
+  }, [fetchAllFinancialData]);
+
+  // Real-time Socket.IO subscription for payout:updated events
+  useEffect(() => {
+    socketService.connect({
+      id: "admin_master",
+      role: "admin",
+      name: "Administrator",
+      online: true,
+    });
+
+    const handlePayoutUpdated = () => {
+      fetchAllFinancialData();
+    };
+
+    socketService.on("payout:updated", handlePayoutUpdated);
+    return () => {
+      socketService.off("payout:updated", handlePayoutUpdated);
+    };
+  }, [fetchAllFinancialData]);
+
+  const activeHostsList = incomeData?.activeHostsToday || [];
+  const inactiveHostsList = incomeData?.inactiveHostsToday || [];
+
+  const liveOwnerTotal = Number(incomeData?.ownerTotalIncome ?? adminEarnings ?? 0);
+  const liveHostTotal = Number(incomeData?.hostTotalIncome ?? 0);
+  const clientDepositGross = Number(
+    incomeData?.clientDepositGross ?? incomeData?.clientDepositIncome ?? 0
+  );
+  const clientDepositNet = Number(incomeData?.clientDepositNet ?? 0);
+  const liveRewardFundTotal = Number(incomeData?.rewardFundTotal ?? rewardFund ?? 0);
+  const liveRewardFundAvailable = Number(
+    incomeData?.rewardFundAvailable ?? liveRewardFundTotal ?? 0
+  );
+  const liveCashfreeFeesTotal = Number(
+    incomeData?.cashfreeFeesActual ?? incomeData?.cashfreeFeesTotal ?? cashfreeFees ?? 0
+  );
+  const unspentWalletLiability = Number(
+    incomeData?.unspentUserWalletLiabilityINR ?? 0
+  );
+
+  // Part 3: Authoritative Backend Admin Withdrawal Metrics
+  const adminWithdrawableINR = Number(incomeData?.adminWithdrawableINR ?? 0);
+  const totalAdminEarnedINR = Number(incomeData?.totalAdminEarnedINR ?? 0);
+  const totalAdminWithdrawnINR = Number(incomeData?.totalAdminWithdrawnINR ?? 0);
+  const totalAdminPendingWithdrawINR = Number(
+    incomeData?.totalAdminPendingWithdrawINR ?? 0
+  );
+  const totalPayoutFeesINR = Number(incomeData?.totalPayoutFeesINR ?? 0);
+  const payoutMinAmount = Number(
+    incomeData?.payoutMinAmount ?? payoutSettings?.payoutMinAmount ?? configPayoutMinAmount ?? 0
+  );
+
+  const adminPayoutAccount =
+    payoutSettings?.adminPayoutAccount ?? incomeData?.adminPayoutAccount ?? null;
+  const autoPayoutsPaused = Boolean(
+    payoutSettings?.autoPayoutsPaused ?? incomeData?.autoPayoutsPaused ?? false
+  );
+
+  const pendingReviewPayouts = payoutsList.filter(
+    (p) => p.status === "pending" && p.requiresAdminReview
+  );
+  const pendingReviewCount = Number(
+    incomeData?.pendingReviewPayoutsCount ?? pendingReviewPayouts.length ?? 0
+  );
+
+  const filteredPayouts = payoutsList.filter((p) => {
+    if (payoutFilter === "host") return p.recipientType !== "admin";
+    if (payoutFilter === "admin") return p.recipientType === "admin";
+    return true;
+  });
+
+  const openSettingsModal = () => {
+    setSettingsError("");
+    setSettingsSuccess("");
+    setSettingsMethod(adminPayoutAccount?.preferredMethod === "upi" ? "upi" : "bank");
+    setSettingsAccountName(adminPayoutAccount?.accountName || "RoseSparke Admin");
+    setSettingsBankAccount("");
+    setSettingsIfsc(adminPayoutAccount?.ifsc || "");
+    setSettingsUpiId(adminPayoutAccount?.upiId || "");
+    setShowSettingsModal(true);
+  };
+
+  const handleAdminWithdrawSubmit = async (e) => {
+    e.preventDefault();
+    if (isWithdrawingAdmin) return;
+    setAdminWithdrawError("");
+    setAdminWithdrawSuccess("");
+
+    const amt = Number(String(adminWithdrawAmount || "").trim());
+    const maxWithdrawable = Math.floor(adminWithdrawableINR);
+
+    if (!Number.isFinite(amt) || !Number.isInteger(amt) || amt < payoutMinAmount) {
+      setAdminWithdrawError(
+        `Enter a whole rupee amount of at least ₹${payoutMinAmount}.`
+      );
+      return;
+    }
+    if (amt > maxWithdrawable) {
+      setAdminWithdrawError(
+        `Amount exceeds withdrawable balance of ₹${adminWithdrawableINR.toFixed(2)}.`
+      );
+      return;
+    }
+
+    setIsWithdrawingAdmin(true);
+    triggerHaptic([15, 30]);
+    try {
+      const res = await adminApi.withdraw(amt);
+      if (res?.success) {
+        const utrText = res.payout?.utr ? ` (UTR: ${res.payout.utr})` : "";
+        setAdminWithdrawSuccess(
+          `${res.message || `₹${amt} transferred successfully!`}${utrText}`
+        );
+        setAdminWithdrawAmount("");
+        await fetchAllFinancialData();
+      } else {
+        setAdminWithdrawError(res?.message || "Failed to execute Admin withdrawal.");
+        await fetchAllFinancialData();
+      }
+    } catch (err) {
+      setAdminWithdrawError(err?.message || "Network error during Admin withdrawal.");
+    } finally {
+      setIsWithdrawingAdmin(false);
+    }
+  };
+
+  const handleSaveAdminSettings = async (e) => {
+    e.preventDefault();
+    if (isSavingSettings) return;
+    setSettingsError("");
+    setSettingsSuccess("");
+
+    const cleanName = settingsAccountName.trim() || "RoseSparke Admin";
+    const cleanBank = settingsBankAccount.trim();
+    const cleanIfsc = settingsIfsc.trim().toUpperCase();
+    const cleanUpi = settingsUpiId.trim();
+
+    if (settingsMethod === "bank") {
+      if (cleanBank && !BANK_ACCOUNT_REGEX.test(cleanBank)) {
+        setSettingsError("Bank account number must be 9 to 18 digits.");
+        return;
+      }
+      if (!cleanBank && !adminPayoutAccount?.hasBankAccount) {
+        setSettingsError("Please enter a 9 to 18 digit bank account number.");
+        return;
+      }
+      if (!IFSC_REGEX.test(cleanIfsc)) {
+        setSettingsError("Please enter a valid 11-character IFSC code.");
+        return;
+      }
+    } else if (!UPI_VPA_REGEX.test(cleanUpi)) {
+      setSettingsError("Please enter a valid UPI ID (e.g., admin@okicici).");
+      return;
+    }
+
+    const payload = {
+      preferredMethod: settingsMethod,
+      accountName: cleanName,
+      ...(settingsMethod === "bank"
+        ? {
+            ...(cleanBank ? { bankAccount: cleanBank } : {}),
+            ifsc: cleanIfsc,
+          }
+        : { upiId: cleanUpi }),
+    };
+
+    setIsSavingSettings(true);
+    try {
+      const res = await adminApi.updatePayoutSettings(payload);
+      if (res?.success) {
+        setSettingsSuccess("Admin payout settings saved securely.");
+        setSettingsBankAccount("");
+        await fetchAllFinancialData();
+      } else {
+        setSettingsError(res?.message || "Failed to update Admin payout settings.");
+      }
+    } catch (err) {
+      setSettingsError(err?.message || "Failed to update Admin payout settings.");
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleToggleAutoPayoutsPause = async () => {
+    if (isTogglingPause) return;
+    setIsTogglingPause(true);
+    triggerHaptic(15);
+    try {
+      const nextPaused = !autoPayoutsPaused;
+      const res = await adminApi.updatePayoutSettings({
+        autoPayoutsPaused: nextPaused,
+        autoPayoutsPausedReason: nextPaused
+          ? "Paused by Administrator from Financial Command"
+          : "",
+      });
+      if (res?.success) {
+        setPayoutActionMessage({
+          type: nextPaused ? "warning" : "success",
+          text: nextPaused
+            ? "Emergency Pause Enabled: Host withdrawals now require Admin review."
+            : "Automatic Instant Host Payouts resumed.",
+        });
+        await fetchAllFinancialData();
+      }
+    } finally {
+      setIsTogglingPause(false);
+    }
+  };
+
+  const handleTriggerPendingPayout = async (payoutId) => {
+    if (payoutActionBusyId) return;
+    setPayoutActionBusyId(payoutId);
+    setPayoutActionMessage(null);
+    try {
+      const res = await adminApi.triggerPayout(payoutId);
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text:
+          res?.message ||
+          (res?.success ? "Payout transfer initiated." : "Failed to trigger payout."),
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error triggering payout transfer.",
+      });
+    } finally {
+      setPayoutActionBusyId(null);
+    }
+  };
+
+  const handleRejectPendingPayout = async (payoutId) => {
+    if (payoutActionBusyId) return;
+    setPayoutActionBusyId(payoutId);
+    setPayoutActionMessage(null);
+    try {
+      const res = await adminApi.updatePayoutStatus(
+        payoutId,
+        "rejected",
+        "Rejected by Administrator"
+      );
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text: res?.success
+          ? "Payout rejected and exact amount refunded to Host wallet."
+          : res?.message || "Failed to reject payout.",
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error rejecting payout.",
+      });
+    } finally {
+      setPayoutActionBusyId(null);
+    }
+  };
+
+  const maxAdminWithdrawable = Math.floor(adminWithdrawableINR);
+
+  return (
+    <div className="min-h-screen w-full bg-[#03060c] text-white flex flex-col justify-start selection:bg-cyan-500 selection:text-white font-sans relative overflow-x-hidden p-3 sm:p-6 lg:p-8">
+      {/* Subtle Ambient Glow */}
+      <div className="fixed top-[-10%] left-[-10%] w-[500px] h-[500px] rounded-full bg-cyan-600/5 blur-[150px] pointer-events-none" />
+      <div className="fixed bottom-[-10%] right-[-10%] w-[500px] h-[500px] rounded-full bg-emerald-600/5 blur-[150px] pointer-events-none" />
+
+      {/* Main Container */}
+      <div className="max-w-7xl w-full mx-auto relative z-10 space-y-5">
+        {/* TOP HEADER */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Link
+              to="/admin/dashboard"
+              onClick={() => {
+                triggerHaptic(10);
+                playAdminStepSound();
+              }}
+              className="text-gray-300 hover:text-white transition-colors cursor-pointer"
+              title="Back to Dashboard"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </Link>
+
+            <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+              RoseSparke Financial Command
+            </h1>
+
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-950/30 text-emerald-400 text-xs font-mono font-bold">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  loading ? "bg-amber-400 animate-spin" : "bg-emerald-400 animate-pulse"
+                }`}
+              />
+              <span>{loading && !incomeData ? "LOADING..." : "LIVE SYNC"}</span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Emergency Auto-Payout Pause Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleAutoPayoutsPause}
+              disabled={isTogglingPause}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                autoPayoutsPaused
+                  ? "bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25"
+                  : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
+              }`}
+              title="Toggle Automatic Instant Host Withdrawals"
+            >
+              {autoPayoutsPaused ? (
+                <>
+                  <PlayCircle className="w-4 h-4" />
+                  <span>Auto-Payouts PAUSED</span>
+                </>
+              ) : (
+                <>
+                  <PauseCircle className="w-4 h-4" />
+                  <span>Auto-Payouts ACTIVE</span>
+                </>
+              )}
+            </button>
+
+            {/* Date Filters Bar */}
+            <div className="flex items-center bg-[#070e17] p-1 rounded-xl border border-[#1b2636] text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setDateFilter("today");
+                }}
+                className={`px-4 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                  dateFilter === "today"
+                    ? "bg-[#0284c7] text-white shadow-sm"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                Today
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setDateFilter("yesterday");
+                }}
+                className={`px-3 py-1.5 font-medium transition-all cursor-pointer ${
+                  dateFilter === "yesterday"
+                    ? "bg-[#0284c7] text-white rounded-lg shadow-sm font-bold"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                Yesterday
+              </button>
+
+              <span className="text-gray-600 px-1 select-none">|</span>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setDateFilter("all");
+                }}
+                className={`px-3 py-1.5 font-medium transition-all cursor-pointer ${
+                  dateFilter === "all"
+                    ? "bg-[#0284c7] text-white rounded-lg shadow-sm font-bold"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                All Time
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* TOP HERO METRIC CARDS + ADMIN INSTANT WITHDRAWAL PANEL */}
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+            {/* Big Left Card: Admin Platform Revenue + Instant Bank Withdrawal */}
+            <div className="md:col-span-12 lg:col-span-6 rounded-2xl bg-[#04131a] border border-cyan-500/35 p-5 sm:p-6 shadow-[0_0_35px_rgba(6,182,212,0.12)] flex flex-col justify-between gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="w-14 h-14 rounded-full border-2 border-cyan-400 bg-[#052630] flex items-center justify-center text-cyan-400 shadow-[0_0_20px_rgba(6,182,212,0.4)] shrink-0">
+                    <DollarSign className="w-7 h-7 stroke-[2.5]" />
+                  </div>
+
+                  <div>
+                    <span className="text-[11px] font-black uppercase tracking-wider text-gray-200 font-mono block">
+                      ADMIN PLATFORM REVENUE ({Number(callPricing?.platformPercentage) || 25}% NET SPLIT)
+                    </span>
+
+                    <div className="text-3xl sm:text-4xl font-black text-white font-sans tracking-tight mt-0.5">
+                      ₹{liveOwnerTotal.toFixed(2)}
+                    </div>
+
+                    <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5 mt-0.5">
+                      <span>↑ Period Commission ({periodLabelLower})</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-black/35 border border-cyan-500/25 rounded-xl px-4 py-2.5 text-left sm:text-right shrink-0">
+                  <span className="text-[10px] font-mono uppercase text-cyan-300 font-bold block">
+                    Admin Withdrawable Balance
+                  </span>
+                  <span className="text-2xl font-black text-emerald-400 font-mono block">
+                    ₹{adminWithdrawableINR.toFixed(2)}
+                  </span>
+                  <span className="text-[10px] text-gray-400 font-mono block">
+                    Earned ₹{totalAdminEarnedINR.toFixed(2)} • Withdrawn ₹
+                    {totalAdminWithdrawnINR.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Admin Bank Account & Instant Withdraw Controls */}
+              <div className="pt-3 border-t border-cyan-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-300 shrink-0">
+                    <Building2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] text-gray-400 font-mono uppercase block">
+                      Admin Settlement Destination
+                    </span>
+                    <span className="text-xs font-bold text-white font-mono truncate block">
+                      {adminPayoutAccount?.preferredMethod === "upi" &&
+                      adminPayoutAccount?.upiId
+                        ? `UPI: ${adminPayoutAccount.upiId}`
+                        : adminPayoutAccount?.maskedBankAccount
+                        ? `${adminPayoutAccount.maskedBankAccount} (${adminPayoutAccount.ifsc})`
+                        : "Not Configured"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={openSettingsModal}
+                    className="px-3 py-2 rounded-xl bg-[#071a24] border border-cyan-500/30 hover:border-cyan-400 text-xs font-bold text-cyan-200 flex items-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>Edit Bank / UPI</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(15);
+                      setAdminWithdrawError("");
+                      setAdminWithdrawSuccess("");
+                      setShowAdminWithdrawModal(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-950/50 transition-all cursor-pointer active:scale-95"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Withdraw to Bank</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Middle Card: Host Payout Pool */}
+            <div className="md:col-span-6 lg:col-span-3 rounded-2xl bg-[#070e17] border border-[#1b2636] p-5 flex flex-col justify-between">
+              <div className="flex items-center gap-2 text-xs text-gray-300 font-medium">
+                <div className="w-6 h-6 rounded-lg bg-cyan-500/10 flex items-center justify-center text-cyan-400">
+                  <Users className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-semibold">Host Pool ({Number(callPricing?.providerPercentage) || 70}% Net)</span>
+              </div>
+
+              <div className="mt-3">
+                <span className="text-3xl font-black text-white font-sans block">
+                  ₹{liveHostTotal.toFixed(2)}
+                </span>
+                <span className="text-xs text-gray-400 mt-1 block">
+                  {Number(callPricing?.providerPercentage) || 70}% of Net call settlement ({periodLabelLower})
+                </span>
+                <span className="text-[11px] text-pink-300 font-mono mt-1 block">
+                  Host Cashouts Paid: ₹{Number(incomeData?.totalHostWithdrawnINR || 0).toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            {/* Right Card: Client Deposits & Bank Settlement */}
+            <div className="md:col-span-6 lg:col-span-3 rounded-2xl bg-[#070e17] border border-[#1b2636] p-5 flex flex-col justify-between">
+              <div className="flex items-center gap-2 text-xs text-gray-300 font-medium">
+                <div className="w-6 h-6 rounded-lg bg-cyan-500/10 flex items-center justify-center text-cyan-400">
+                  <Wallet className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-semibold">Gross / Net Deposits</span>
+              </div>
+
+              <div className="mt-3">
+                <span className="text-3xl font-black text-white font-sans block">
+                  ₹{clientDepositGross.toFixed(2)}
+                </span>
+                <span className="text-xs text-emerald-400 font-mono mt-1 block">
+                  Net Bank Settlement: ₹{clientDepositNet.toFixed(2)}
+                </span>
+                <span className="text-[11px] text-amber-300 font-mono mt-1 block">
+                  Payout Fees Absorbed: ₹{totalPayoutFeesINR.toFixed(2)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Compact 3-Column Cashflow Reconciliation Bar */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="rounded-2xl bg-[#070e17] border border-[#1b2636] px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-gray-200 block">
+                    Reward Fund ({Number(callPricing?.rewardsPercentage) || 5}% Net)
+                  </span>
+                  <span className="text-[11px] text-gray-400 block">
+                    Available: ₹{liveRewardFundAvailable.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+              <span className="text-lg font-black text-amber-300 font-mono shrink-0">
+                ₹{liveRewardFundTotal.toFixed(2)}
+              </span>
+            </div>
+
+            <div className="rounded-2xl bg-[#070e17] border border-[#1b2636] px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 shrink-0">
+                  <CreditCard className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-gray-200 block">
+                    Cashfree PG + Payout Fees
+                  </span>
+                  <span className="text-[11px] text-gray-400 block">
+                    PG: ₹{liveCashfreeFeesTotal.toFixed(2)} • Payouts: ₹
+                    {totalPayoutFeesINR.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+              <span className="text-lg font-black text-cyan-300 font-mono shrink-0">
+                ₹{(liveCashfreeFeesTotal + totalPayoutFeesINR).toFixed(2)}
+              </span>
+            </div>
+
+            <div className="rounded-2xl bg-[#070e17] border border-[#1b2636] px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-gray-200 block">
+                    Unspent Wallet Liability
+                  </span>
+                  <span className="text-[11px] text-gray-400 block">
+                    Admin Pending: ₹{totalAdminPendingWithdrawINR.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+              <span className="text-lg font-black text-emerald-300 font-mono shrink-0">
+                ₹{unspentWalletLiability.toFixed(2)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* SECTION SWITCHER TABS (4 CARDS) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(12);
+              setActiveTab("my_income");
+            }}
+            className={`p-4 rounded-2xl border-2 transition-all cursor-pointer text-left flex flex-col justify-center ${
+              activeTab === "my_income"
+                ? "bg-[#05151c] border-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.2)] text-white"
+                : "bg-[#070e17] border-[#182332] hover:border-gray-700 text-gray-400"
+            }`}
+          >
+            <span
+              className={`text-[11px] font-mono uppercase font-black tracking-wider ${
+                activeTab === "my_income" ? "text-cyan-400" : "text-gray-400"
+              }`}
+            >
+              SECTION 1
+            </span>
+            <h3 className="text-base font-black text-white mt-1">My Income</h3>
+            <span
+              className={`text-xs font-medium mt-0.5 ${
+                activeTab === "my_income" ? "text-cyan-400" : "text-gray-400"
+              }`}
+            >
+              (Admin Share)
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(12);
+              setActiveTab("host_income");
+            }}
+            className={`p-4 rounded-2xl border-2 transition-all cursor-pointer text-left flex flex-col justify-center ${
+              activeTab === "host_income"
+                ? "bg-[#05151c] border-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.2)] text-white"
+                : "bg-[#070e17] border-[#182332] hover:border-gray-700 text-gray-400"
+            }`}
+          >
+            <span
+              className={`text-[11px] font-mono uppercase font-black tracking-wider ${
+                activeTab === "host_income" ? "text-cyan-400" : "text-gray-400"
+              }`}
+            >
+              SECTION 2
+            </span>
+            <h3 className="text-base font-black text-white mt-1">
+              Service Host (Lady) Income
+            </h3>
+            <span
+              className={`text-xs font-medium mt-0.5 ${
+                activeTab === "host_income" ? "text-cyan-400" : "text-gray-400"
+              }`}
+            >
+              (Host Pool)
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(12);
+              setActiveTab("deposit_income");
+            }}
+            className={`p-4 rounded-2xl border-2 transition-all cursor-pointer text-left flex flex-col justify-center ${
+              activeTab === "deposit_income"
+                ? "bg-[#05151c] border-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.2)] text-white"
+                : "bg-[#070e17] border-[#182332] hover:border-gray-700 text-gray-400"
+            }`}
+          >
+            <span
+              className={`text-[11px] font-mono uppercase font-black tracking-wider ${
+                activeTab === "deposit_income" ? "text-cyan-400" : "text-gray-400"
+              }`}
+            >
+              SECTION 3
+            </span>
+            <h3 className="text-base font-black text-white mt-1">
+              Client Deposit Income
+            </h3>
+            <span className="text-xs font-medium mt-0.5 text-gray-400">
+              (Cashfree PG Orders)
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(12);
+              setActiveTab("payouts_ledger");
+            }}
+            className={`p-4 rounded-2xl border-2 transition-all cursor-pointer text-left flex flex-col justify-center relative ${
+              activeTab === "payouts_ledger"
+                ? "bg-[#05151c] border-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.2)] text-white"
+                : "bg-[#070e17] border-[#182332] hover:border-gray-700 text-gray-400"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-[11px] font-mono uppercase font-black tracking-wider ${
+                  activeTab === "payouts_ledger" ? "text-emerald-400" : "text-gray-400"
+                }`}
+              >
+                SECTION 4
+              </span>
+              {pendingReviewCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black">
+                  {pendingReviewCount} REVIEW
+                </span>
+              )}
+            </div>
+            <h3 className="text-base font-black text-white mt-1">
+              Payouts &amp; Instant Transfers
+            </h3>
+            <span
+              className={`text-xs font-medium mt-0.5 ${
+                activeTab === "payouts_ledger" ? "text-emerald-400" : "text-gray-400"
+              }`}
+            >
+              (Cashfree Payouts V2)
+            </span>
+          </button>
+        </div>
+
+        {/* TAB 1: MY INCOME */}
+        {activeTab === "my_income" && (
+          <div className="space-y-4 animate-in fade-in duration-200">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <h3 className="text-xs font-black text-white uppercase tracking-wider font-mono flex items-center gap-1.5">
+                  <span>REGISTERED SERVICE LADIES</span>
+                  <span className="text-cyan-400">•</span>
+                  <span>ACTIVE CALLS &amp; EARNINGS ({periodLabelUpper})</span>
+                </h3>
+
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-emerald-500/40 bg-emerald-950/20 text-emerald-400 text-xs font-mono font-bold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>
+                    {activeHostsList.length} ACTIVE • {periodLabelUpper}
+                  </span>
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowInactiveHosts((prev) => !prev)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#08101a] border border-[#1b2636] hover:border-gray-600 text-xs font-medium text-gray-300 hover:text-white transition-all cursor-pointer self-start sm:self-auto"
+              >
+                <User className="w-4 h-4 text-gray-400" />
+                <span>
+                  {showInactiveHosts
+                    ? "Hide Inactive Hosts"
+                    : `Show Inactive Hosts (${inactiveHostsList.length})`}
+                </span>
+              </button>
+            </div>
+
+            {activeHostsList.length === 0 && (
+              <div className="rounded-2xl bg-[#050b13] border border-[#14202e] p-12 text-center flex flex-col items-center justify-center min-h-[220px]">
+                <div className="w-16 h-16 rounded-full bg-[#0f1724] border border-[#1c283a] flex items-center justify-center text-gray-500 mb-3.5">
+                  <UserX className="w-8 h-8 text-gray-500" />
+                </div>
+                <h4 className="text-sm font-bold text-gray-200 mb-1">
+                  No active hosts served calls ({periodLabelLower}).
+                </h4>
+                <p className="text-xs text-gray-400 max-w-lg leading-relaxed">
+                  When service ladies are on calls, their live earnings and your admin
+                  commission share will appear here in real-time.
+                </p>
+              </div>
+            )}
+
+            {activeHostsList.length > 0 && (
+              <div className="space-y-3">
+                {activeHostsList.map((host) => {
+                  const liveCoinsThisHost = Number(
+                    host.liveCoins || host.coinsEarnedToday || 0
+                  );
+                  const grossRupees = liveCoinsThisHost * callPricing.coinToRupeeRatio;
+                  const liveHostCash = Number(
+                    host.hostEarnings !== undefined
+                      ? host.hostEarnings
+                      : grossRupees * (callPricing.providerPercentage / 100)
+                  );
+                  const liveOwnerCash = Number(
+                    host.ownerEarnings !== undefined
+                      ? host.ownerEarnings
+                      : grossRupees * (callPricing.platformPercentage / 100)
+                  );
+
+                  return (
+                    <div
+                      key={host.hostId}
+                      className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] hover:border-cyan-500/40 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="relative shrink-0">
+                          <img
+                            src={host.avatar}
+                            alt={host.name}
+                            className="w-12 h-12 rounded-2xl object-cover border border-white/20"
+                          />
+                          <span
+                            className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-[#03060c] ${
+                              host.status === "online"
+                                ? "bg-emerald-500 animate-pulse"
+                                : host.status === "busy"
+                                ? "bg-amber-500"
+                                : "bg-gray-500"
+                            }`}
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-base font-bold text-white">{host.name}</h4>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase border ${
+                                host.status === "online"
+                                  ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+                                  : host.status === "busy"
+                                  ? "bg-amber-500/20 text-amber-400 border-amber-500/30"
+                                  : "bg-gray-800 text-gray-400 border-gray-700"
+                              }`}
+                            >
+                              {host.status}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-xs text-gray-400 font-mono mt-0.5">
+                            <span>ID: {host.hostId}</span>
+                            <span>•</span>
+                            <span>
+                              Rate:{" "}
+                              {host.videoRate
+                                ? `₹${Number(host.videoRate)}/min`
+                                : `${callPricing.videoCoinsPerMinute} coins/min`}
+                            </span>
+                            <span>•</span>
+                            <span className="text-cyan-400">
+                              {host.callCount || 0} calls ({periodLabelLower})
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 bg-black/40 p-3 rounded-xl border border-white/5">
+                        <div>
+                          <span className="text-[10px] text-gray-400 block font-mono">
+                            Live Call Coins
+                          </span>
+                          <span className="text-sm font-black text-amber-400 font-mono flex items-center gap-1">
+                            🪙 {liveCoinsThisHost} coins
+                          </span>
+                        </div>
+
+                        <div className="h-6 w-px bg-white/10 hidden sm:block" />
+
+                        <div>
+                          <span className="text-[10px] text-pink-400 block font-mono">
+                            Host Share
+                          </span>
+                          <span className="text-sm font-black text-pink-300 font-mono">
+                            ₹{liveHostCash.toFixed(2)}
+                          </span>
+                        </div>
+
+                        <div className="h-6 w-px bg-white/10 hidden sm:block" />
+
+                        <div>
+                          <span className="text-[10px] text-cyan-400 block font-mono">
+                            Admin Share
+                          </span>
+                          <span className="text-base font-black text-cyan-300 font-mono">
+                            ₹{liveOwnerCash.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {showInactiveHosts && (
+              <div className="mt-6 pt-4 border-t border-[#1b2636] space-y-3">
+                <h4 className="text-xs font-mono uppercase font-bold text-gray-400 flex items-center gap-2">
+                  <span>Inactive Hosts ({periodLabel}) / Newly Registered Hosts</span>
+                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-gray-300 text-[10px]">
+                    {inactiveHostsList.length} Hosts
+                  </span>
+                </h4>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {inactiveHostsList.map((host) => (
+                    <div
+                      key={host.hostId}
+                      className="p-3.5 rounded-xl bg-[#070e17] border border-[#1b2636] flex items-center justify-between gap-3 opacity-75 hover:opacity-100 transition-opacity"
+                    >
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={host.avatar}
+                          alt={host.name}
+                          className="w-10 h-10 rounded-xl object-cover grayscale"
+                        />
+                        <div>
+                          <h5 className="text-xs font-bold text-white">{host.name}</h5>
+                          <span className="text-[10px] text-gray-400 font-mono">
+                            ID: {host.hostId} • Status: {host.status}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono text-gray-500">
+                        No calls ({periodLabelLower})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: HOST INCOME */}
+        {activeTab === "host_income" && (
+          <div className="space-y-4 animate-in fade-in duration-200">
+            <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Female Service Providers Payout Directory
+                </h3>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Host call earnings ({Number(callPricing?.providerPercentage) || 70}% of Net Settlement) with automatic instant payouts.
+                </p>
+              </div>
+              <span className="text-xl font-black text-pink-400 font-mono">
+                Total: ₹{liveHostTotal.toFixed(2)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {!hosts || hosts.length === 0 ? (
+                <div className="col-span-full rounded-2xl bg-[#050b13] border border-[#14202e] p-12 text-center flex flex-col items-center justify-center min-h-[200px]">
+                  <UserX className="w-8 h-8 text-gray-500 mb-2" />
+                  <h4 className="text-sm font-bold text-gray-200 mb-1">
+                    No registered hosts found in payout ledger
+                  </h4>
+                  <p className="text-xs text-gray-400">
+                    Host earnings will automatically accumulate here once calls are initiated.
+                  </p>
+                </div>
+              ) : (
+                hosts.map((host) => (
+                  <div
+                    key={host.id || host.hostId}
+                    className="p-4 rounded-2xl bg-[#070e17] border border-[#182332] space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={host.image || host.avatar}
+                          alt={host.name}
+                          className="w-11 h-11 rounded-xl object-cover"
+                        />
+                        <div>
+                          <h4 className="text-sm font-bold text-white">{host.name}</h4>
+                          <span className="text-xs text-gray-400 font-mono">
+                            {host.bankDetails?.accountNumber
+                              ? `Bank: ••••${String(host.bankDetails.accountNumber).slice(-4)} (${host.bankDetails.ifsc || ""})`
+                              : host.upiId
+                              ? `UPI: ${host.upiId}`
+                              : "Payout Method Not Linked"}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-pink-500/20 text-pink-300 font-mono text-xs font-bold border border-pink-500/30">
+                        ₹{Number(host.earningsPending ?? host.walletBalance ?? 0).toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs text-gray-400 border-t border-white/5 pt-2.5 font-mono">
+                      <span>Total Earned: ₹{Number(host.earningsTotal || 0).toFixed(2)}</span>
+                      <span>
+                        Rate:{" "}
+                        {host.videoRate
+                          ? `₹${Number(host.videoRate)}/min`
+                          : `${callPricing.videoCoinsPerMinute} coins/min`}
+                      </span>
+                      <span className="text-emerald-400 font-semibold font-sans">
+                        Auto-Payout Ready
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: CLIENT DEPOSIT INCOME */}
+        {activeTab === "deposit_income" && (
+          <div className="space-y-4 animate-in fade-in duration-200">
+            <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white">Client Coin Recharge Inflow</h3>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Gross deposits, Cashfree PG fees, and Net Bank Settlement via Cashfree Checkout.
+                </p>
+              </div>
+              <div className="text-right font-mono">
+                <span className="text-xl font-black text-emerald-400 block">
+                  Gross: ₹{clientDepositGross.toFixed(2)}
+                </span>
+                <span className="text-xs text-cyan-300 block">
+                  Net: ₹{clientDepositNet.toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#070e17] border border-[#182332] overflow-hidden">
+              <div className="p-4 border-b border-white/10 font-mono text-xs font-bold text-gray-400 grid grid-cols-5">
+                <span>ORDER / USER</span>
+                <span>PACK</span>
+                <span>GROSS / FEE</span>
+                <span>NET BANK</span>
+                <span className="text-right">STATUS</span>
+              </div>
+              <div className="divide-y divide-white/5">
+                {(incomeData?.depositTransactions || []).length === 0 ? (
+                  <div className="p-8 text-center text-gray-500 font-mono text-xs">
+                    No client deposit orders processed yet.
+                  </div>
+                ) : (
+                  (incomeData?.depositTransactions || []).map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-4 text-xs font-mono grid grid-cols-5 items-center gap-2"
+                    >
+                      <div>
+                        <span className="text-white font-bold block truncate">{item.user}</span>
+                        <span className="text-[10px] text-gray-500 block truncate">{item.id}</span>
+                      </div>
+                      <span className="text-gray-300">{item.pack}</span>
+                      <div>
+                        <span className="text-white font-bold block">{item.amount}</span>
+                        <span className="text-[10px] text-cyan-400">
+                          Fee: ₹{Number(item.gatewayFeeINR || 0).toFixed(2)}
+                        </span>
+                      </div>
+                      <span className="text-emerald-400 font-bold">
+                        ₹{Number(item.netAmountINR ?? item.grossAmount ?? 0).toFixed(2)}
+                      </span>
+                      <span className="text-right">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
+                          {item.status}
+                        </span>
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: PAYOUTS & INSTANT TRANSFERS */}
+        {activeTab === "payouts_ledger" && (
+          <div className="space-y-4 animate-in fade-in duration-200">
+            {payoutActionMessage && (
+              <div
+                className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+                  payoutActionMessage.type === "success"
+                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                    : payoutActionMessage.type === "warning"
+                    ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                    : "bg-rose-500/15 border-rose-500/30 text-rose-300"
+                }`}
+              >
+                <span>{payoutActionMessage.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setPayoutActionMessage(null)}
+                  className="text-white/70 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Pending Admin Review Queue */}
+            {pendingReviewPayouts.length > 0 && (
+              <div className="rounded-2xl bg-[#130d05] border border-amber-500/40 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 font-mono">
+                      Pending Admin Review Queue ({pendingReviewPayouts.length})
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-amber-200/80">
+                    Triggered by daily auto-limit or emergency pause
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {pendingReviewPayouts.map((p) => (
+                    <div
+                      key={p.payoutId}
+                      className="p-3 rounded-xl bg-black/40 border border-amber-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-black text-white">
+                            {p.hostName} — ₹{Number(p.amount || 0).toFixed(2)}
+                          </span>
+                          <AdminPayoutStatusBadge status={p.status} refundedAt={p.refundedAt} />
+                        </div>
+                        <span className="text-[11px] text-gray-400 font-mono block">
+                          {p.paymentMethod} • {p.reviewReason || "Admin Review Required"}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={payoutActionBusyId === p.payoutId}
+                          onClick={() => handleTriggerPendingPayout(p.payoutId)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          {payoutActionBusyId === p.payoutId
+                            ? "Processing..."
+                            : "Approve & Transfer"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={payoutActionBusyId === p.payoutId}
+                          onClick={() => handleRejectPendingPayout(p.payoutId)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          Reject &amp; Refund
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Ledger Header & Filter */}
+            <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Cashfree Payouts V2 Transfer Ledger
+                </h3>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Real-time instant withdrawals for Hosts (0% fee deducted) and Admin bank settlements.
+                </p>
+              </div>
+
+              <div className="flex items-center bg-[#040911] p-1 rounded-xl border border-[#1b2636] text-xs self-start sm:self-auto">
+                {[
+                  { key: "all", label: "All Transfers" },
+                  { key: "host", label: "Hosts" },
+                  { key: "admin", label: "Admin" },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setPayoutFilter(opt.key)}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                      payoutFilter === opt.key
+                        ? "bg-emerald-500 text-slate-950"
+                        : "text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Payouts Table */}
+            <div className="rounded-2xl bg-[#070e17] border border-[#182332] overflow-x-auto">
+              <div className="min-w-[680px]">
+                <div className="p-4 border-b border-white/10 font-mono text-xs font-bold text-gray-400 grid grid-cols-6 gap-2">
+                  <span>RECIPIENT</span>
+                  <span>DESTINATION</span>
+                  <span>AMOUNT</span>
+                  <span>ADMIN FEE</span>
+                  <span>UTR / REF</span>
+                  <span className="text-right">STATUS</span>
+                </div>
+                <div className="divide-y divide-white/5">
+                  {filteredPayouts.length === 0 ? (
+                    <div className="p-8 text-center text-gray-500 font-mono text-xs">
+                      No instant payout transfers recorded yet.
+                    </div>
+                  ) : (
+                    filteredPayouts.map((p) => (
+                      <div
+                        key={p.payoutId || p._id}
+                        className="p-4 text-xs font-mono grid grid-cols-6 items-center gap-2"
+                      >
+                        <div>
+                          <span className="text-white font-bold block truncate">
+                            {p.hostName || (p.recipientType === "admin" ? "Admin" : "Host")}
+                          </span>
+                          <span className="text-[10px] text-cyan-400 uppercase">
+                            {p.recipientType || "host"} • {p.payoutId}
+                          </span>
+                        </div>
+                        <span className="text-gray-300 truncate">{p.paymentMethod}</span>
+                        <span className="text-white font-black">
+                          ₹{Number(p.amount || 0).toFixed(2)}
+                        </span>
+                        <span className="text-amber-300">
+                          ₹{Number(p.payoutFeeINR || 0).toFixed(2)}
+                        </span>
+                        <div className="truncate">
+                          <span className="text-gray-200 block truncate">
+                            {p.utr || "—"}
+                          </span>
+                          <span className="text-[10px] text-gray-500 block">
+                            {p.createdAt
+                              ? new Date(p.createdAt).toLocaleString([], {
+                                  day: "2-digit",
+                                  month: "short",
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })
+                              : ""}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <AdminPayoutStatusBadge status={p.status} refundedAt={p.refundedAt} />
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ADMIN INSTANT WITHDRAWAL MODAL */}
+      {showAdminWithdrawModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="max-w-sm w-full bg-[#070e17] border border-emerald-500/40 rounded-3xl p-5 shadow-2xl relative space-y-4">
+            <button
+              type="button"
+              disabled={isWithdrawingAdmin}
+              onClick={() => setShowAdminWithdrawModal(false)}
+              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-2.5 pr-7">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                <Send className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-white">Withdraw Admin Earnings</h3>
+                <p className="text-[11px] text-gray-400">
+                  Instant Cashfree Payouts V2 Bank Transfer
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-[#040911] border border-white/10 space-y-1">
+              <span className="text-[10px] text-gray-400 uppercase font-mono block">
+                Destination Account
+              </span>
+              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                <span className="text-white font-bold truncate">
+                  {adminPayoutAccount?.preferredMethod === "upi" && adminPayoutAccount?.upiId
+                    ? adminPayoutAccount.upiId
+                    : adminPayoutAccount?.maskedBankAccount
+                    ? `${adminPayoutAccount.maskedBankAccount} (${adminPayoutAccount.ifsc})`
+                    : "Not Configured"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAdminWithdrawModal(false);
+                    openSettingsModal();
+                  }}
+                  className="text-cyan-400 underline font-bold shrink-0"
+                >
+                  Edit
+                </button>
+              </div>
+            </div>
+
+            {adminWithdrawError && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{adminWithdrawError}</span>
+              </div>
+            )}
+
+            {adminWithdrawSuccess && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>{adminWithdrawSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAdminWithdrawSubmit} className="space-y-3">
+              <div>
+                <label className="text-[11px] font-semibold text-gray-300 block mb-1">
+                  Amount (in ₹, min ₹{payoutMinAmount}) *
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-sm">
+                    ₹
+                  </span>
+                  <input
+                    type="number"
+                    min={payoutMinAmount}
+                    max={maxAdminWithdrawable}
+                    step="1"
+                    placeholder={`Enter amount (min ₹${payoutMinAmount})`}
+                    value={adminWithdrawAmount}
+                    onChange={(e) => {
+                      setAdminWithdrawAmount(e.target.value);
+                      setAdminWithdrawError("");
+                    }}
+                    disabled={isWithdrawingAdmin}
+                    required
+                    className="w-full bg-[#040911] border border-white/15 focus:border-emerald-400 rounded-xl pl-8 pr-3 py-2 text-sm text-white placeholder-gray-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {[payoutMinAmount, 500, 1000]
+                  .filter((v, i, arr) => v > 0 && v <= maxAdminWithdrawable && arr.indexOf(v) === i)
+                  .map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setAdminWithdrawAmount(String(val))}
+                      className="flex-1 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-gray-300 border border-white/10"
+                    >
+                      ₹{val}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  disabled={maxAdminWithdrawable < payoutMinAmount}
+                  onClick={() => setAdminWithdrawAmount(String(maxAdminWithdrawable))}
+                  className="flex-1 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-xs font-bold text-emerald-300 border border-emerald-500/40 disabled:opacity-40"
+                >
+                  Max
+                </button>
+              </div>
+
+              <div className="text-[11px] text-gray-400 flex items-center justify-between">
+                <span>Available Withdrawable:</span>
+                <span className="font-bold text-emerald-400 font-mono">
+                  ₹{adminWithdrawableINR.toFixed(2)}
+                </span>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isWithdrawingAdmin || maxAdminWithdrawable < payoutMinAmount}
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-slate-950 font-black text-xs shadow-lg active:scale-95 transition-all disabled:opacity-40"
+              >
+                {isWithdrawingAdmin ? "Transferring..." : "Confirm Bank Transfer"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN PAYOUT SETTINGS MODAL */}
+      {showSettingsModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="max-w-sm w-full bg-[#070e17] border border-cyan-500/40 rounded-3xl p-5 shadow-2xl relative space-y-4">
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(false)}
+              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div>
+              <h3 className="text-base font-black text-white">Admin Payout Settings</h3>
+              <p className="text-[11px] text-gray-400">
+                Configure bank account or UPI ID for Admin settlements.
+              </p>
+            </div>
+
+            {settingsError && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{settingsError}</span>
+              </div>
+            )}
+
+            {settingsSuccess && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{settingsSuccess}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 p-1 bg-white/5 rounded-2xl border border-white/10">
+              <button
+                type="button"
+                onClick={() => setSettingsMethod("bank")}
+                className={`py-1.5 rounded-xl text-xs font-bold ${
+                  settingsMethod === "bank"
+                    ? "bg-cyan-600 text-white"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                Bank Account
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsMethod("upi")}
+                className={`py-1.5 rounded-xl text-xs font-bold ${
+                  settingsMethod === "upi"
+                    ? "bg-cyan-600 text-white"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                UPI ID
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAdminSettings} className="space-y-3">
+              <div>
+                <label className="text-[11px] font-semibold text-gray-300 block mb-1">
+                  Account Holder Name *
+                </label>
+                <input
+                  type="text"
+                  value={settingsAccountName}
+                  onChange={(e) => setSettingsAccountName(e.target.value)}
+                  required
+                  className="w-full bg-[#040911] border border-white/15 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                />
+              </div>
+
+              {settingsMethod === "bank" ? (
+                <>
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-300 block mb-1">
+                      Bank Account Number{" "}
+                      {adminPayoutAccount?.maskedBankAccount
+                        ? `(Current: ${adminPayoutAccount.maskedBankAccount})`
+                        : "*"}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder={
+                        adminPayoutAccount?.maskedBankAccount
+                          ? "Leave blank to keep existing"
+                          : "Enter 9-18 digit account number"
+                      }
+                      value={settingsBankAccount}
+                      onChange={(e) => setSettingsBankAccount(e.target.value)}
+                      autoComplete="off"
+                      className="w-full bg-[#040911] border border-white/15 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-300 block mb-1">
+                      Bank IFSC Code *
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={11}
+                      placeholder="e.g., UBIN0567035"
+                      value={settingsIfsc}
+                      onChange={(e) => setSettingsIfsc(e.target.value.toUpperCase())}
+                      required
+                      className="w-full bg-[#040911] border border-white/15 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none font-mono uppercase"
+                    />
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-300 block mb-1">
+                    UPI ID *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g., admin@okaxis"
+                    value={settingsUpiId}
+                    onChange={(e) => setSettingsUpiId(e.target.value)}
+                    required
+                    className="w-full bg-[#040911] border border-white/15 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSavingSettings}
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 font-black text-xs shadow-lg active:scale-95 transition-all disabled:opacity-40"
+              >
+                {isSavingSettings ? "Saving..." : "Save Admin Payout Settings"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Official Call Timing & Revenue Breakdown Benchmarks */}
+      <div className="mt-8">
+        <CallTimingSection />
+      </div>
+
+      {/* Footer */}
+      <footer className="mt-8 py-4 border-t border-white/5 text-center text-xs text-gray-500">
+        RoseSparke Real-Time Income Architecture • Net-Amount Split ({Number(callPricing?.providerPercentage) || 70}% Host •{" "}
+        {Number(callPricing?.platformPercentage) || 25}% Admin •{" "}
+        {Number(callPricing?.rewardsPercentage) || 5}% Rewards after PG Fees)
+      </footer>
+    </div>
+  );
+}

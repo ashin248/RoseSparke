@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "RoseSparke",
+  "short_name": "RoseSparke",
+  "description": "RoseSparke Social Discovery & Calling App",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070712",
+  "theme_color": "#070712",
+  "icons": [
+    {
+      "src": "/app_logo.png",
+      "sizes": "1254x1254",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/app_logo.png",
+      "sizes": "1254x1254",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

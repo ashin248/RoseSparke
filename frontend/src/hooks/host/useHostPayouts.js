@@ -1,0 +1,448 @@
+/**
+ * RoseSparke Host Payouts Hook
+ * Handles backend-authoritative instant withdrawals, real-time Socket.IO payout updates,
+ * payout history synchronization, and bank/UPI payment method configurations.
+ */
+
+import { useState, useEffect, useCallback, useRef } from "react";
+import { triggerHaptic } from "../../utils/haptics";
+import { playCoinPurchaseSound } from "../../utils/soundEffects";
+import hostApi from "../../services/hostApi";
+import hostSocket from "../../services/host/hostSocket";
+import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
+import {
+  IFSC_REGEX,
+  BANK_ACCOUNT_REGEX,
+  UPI_VPA_REGEX,
+} from "../../utils/payoutValidation";
+
+const formatPayoutForCard = (p) => {
+  if (!p) return null;
+  return {
+    id: p.payoutId || p._id || p.id,
+    payoutId: p.payoutId || p._id || p.id,
+    amount: p.amount,
+    method: p.paymentMethod || "UPI",
+    status: p.status || "pending",
+    utr: p.utr || null,
+    failureReason: p.failureReason || null,
+    requiresAdminReview: Boolean(p.requiresAdminReview),
+    reviewReason: p.reviewReason || null,
+    refundedAt: p.refundedAt || null,
+    isDevSandbox: Boolean(p.isDevSandbox),
+    createdAt: p.createdAt || null,
+    time: p.createdAt
+      ? new Date(p.createdAt).toLocaleString([], {
+          day: "2-digit",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "Just now",
+  };
+};
+
+export function useHostPayouts({
+  activeHost,
+  hostWithdraw,
+  updateHostProfile,
+  syncHostBalance,
+  setCurrentHost,
+} = {}) {
+  const storeConfig = useRoseSparkeStore();
+  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState("");
+  const [withdrawError, setWithdrawError] = useState("");
+  const [isSubmittingPayout, setIsSubmittingPayout] = useState(false);
+  const [activePayoutRequest, setActivePayoutRequest] = useState(null);
+  const [payoutHistory, setPayoutHistory] = useState([]);
+  const [payoutMinAmount, setPayoutMinAmount] = useState(() => Number(storeConfig?.payoutMinAmount) || 0);
+  const [dailyAutoLimitINR, setDailyAutoLimitINR] = useState(() => Number(storeConfig?.dailyAutoLimitINR) || 0);
+  const [todayWithdrawnINR, setTodayWithdrawnINR] = useState(0);
+  const [autoPayoutsPaused, setAutoPayoutsPaused] = useState(false);
+  const [isLoadingPayouts, setIsLoadingPayouts] = useState(false);
+
+  const [showEditPayoutModal, setShowEditPayoutModal] = useState(false);
+  const [payoutFormMethod, setPayoutFormMethod] = useState("upi");
+  const [editGpayNumber, setEditGpayNumber] = useState("");
+  const [editBankAccount, setEditBankAccount] = useState("");
+  const [editIfsc, setEditIfsc] = useState("");
+  const [editAccountName, setEditAccountName] = useState("");
+  const [payoutSaveSuccess, setPayoutSaveSuccess] = useState(false);
+  const [payoutSaveError, setPayoutSaveError] = useState("");
+  const [isSavingPayout, setIsSavingPayout] = useState(false);
+
+  const isSubmittingPayoutRef = useRef(false);
+  const isSavingPayoutRef = useRef(false);
+  const saveModalTimeoutRef = useRef(null);
+  const activeHostRef = useRef(activeHost);
+  activeHostRef.current = activeHost;
+  const syncHostBalanceRef = useRef(syncHostBalance);
+  syncHostBalanceRef.current = syncHostBalance;
+  const setCurrentHostRef = useRef(setCurrentHost);
+  setCurrentHostRef.current = setCurrentHost;
+  const prevShowEditModalRef = useRef(false);
+  const prevHostIdRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveModalTimeoutRef.current) {
+        clearTimeout(saveModalTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Number(storeConfig?.payoutMinAmount) > 0) {
+      setPayoutMinAmount((prev) => (prev > 0 ? prev : Number(storeConfig.payoutMinAmount)));
+    }
+    if (Number(storeConfig?.dailyAutoLimitINR) > 0) {
+      setDailyAutoLimitINR((prev) => (prev > 0 ? prev : Number(storeConfig.dailyAutoLimitINR)));
+    }
+  }, [storeConfig?.payoutMinAmount, storeConfig?.dailyAutoLimitINR]);
+
+  // Load Host payout history & authoritative balance from backend
+  const refreshHostPayouts = useCallback(async (hostId) => {
+    if (!hostId) return;
+    setIsLoadingPayouts(true);
+    try {
+      const [payoutsRes, dashRes] = await Promise.all([
+        hostApi.getPayouts(hostId).catch(() => null),
+        hostApi.getHostDashboard(hostId).catch(() => null),
+      ]);
+
+      if (payoutsRes?.success && Array.isArray(payoutsRes.payouts)) {
+        const formatted = payoutsRes.payouts.map(formatPayoutForCard).filter(Boolean);
+        setPayoutHistory(formatted);
+        if (formatted.length > 0) {
+          setActivePayoutRequest(formatted[0]);
+        }
+        if (Number.isFinite(Number(payoutsRes.payoutMinAmount))) {
+          setPayoutMinAmount(Number(payoutsRes.payoutMinAmount));
+        }
+        if (Number.isFinite(Number(payoutsRes.dailyAutoLimitINR))) {
+          setDailyAutoLimitINR(Number(payoutsRes.dailyAutoLimitINR));
+        }
+        if (Number.isFinite(Number(payoutsRes.todayWithdrawnINR))) {
+          setTodayWithdrawnINR(Number(payoutsRes.todayWithdrawnINR));
+        }
+        setAutoPayoutsPaused(Boolean(payoutsRes.autoPayoutsPaused));
+      }
+
+      if (dashRes?.success && dashRes.host) {
+        if (typeof dashRes.host.walletBalance === "number") {
+          syncHostBalanceRef.current?.(hostId, dashRes.host.walletBalance);
+        }
+        setCurrentHostRef.current?.((prev) =>
+          prev && String(prev.id) === String(hostId)
+            ? {
+                ...prev,
+                phone: dashRes.host.phone ?? prev.phone,
+                upiId: dashRes.host.upiId ?? prev.upiId,
+                gpayNumber: dashRes.host.gpayNumber ?? prev.gpayNumber,
+                bankAccount: dashRes.host.bankAccount ?? prev.bankAccount,
+                bankAccountLast4: dashRes.host.bankAccountLast4 ?? prev.bankAccountLast4,
+                bankAccountName: dashRes.host.bankAccountName ?? prev.bankAccountName,
+                ifsc: dashRes.host.ifsc ?? prev.ifsc,
+              }
+            : prev
+        );
+        if (Number.isFinite(Number(dashRes.payoutMinAmount))) {
+          setPayoutMinAmount(Number(dashRes.payoutMinAmount));
+        }
+      }
+    } finally {
+      setIsLoadingPayouts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const hostId = activeHost?.id;
+    if (!hostId) {
+      setPayoutHistory([]);
+      setActivePayoutRequest(null);
+      return;
+    }
+
+    refreshHostPayouts(hostId);
+
+    const unsubPayout = hostSocket.subscribePayoutUpdated((data) => {
+      if (!data) return;
+      const evtHostId = data.hostId ? String(data.hostId) : null;
+      if (evtHostId && evtHostId !== String(hostId)) return;
+
+      if (typeof data.remainingBalance === "number") {
+        syncHostBalanceRef.current?.(hostId, data.remainingBalance);
+      }
+
+      if (data.payout) {
+        const card = formatPayoutForCard(data.payout);
+        if (card) {
+          setActivePayoutRequest(card);
+          setPayoutHistory((prev) => [
+            card,
+            ...prev.filter((item) => item.payoutId !== card.payoutId),
+          ]);
+        }
+      }
+    });
+
+    return () => {
+      unsubPayout();
+    };
+  }, [activeHost?.id, refreshHostPayouts]);
+
+  // Sync payout form inputs only when the edit modal opens or activeHost.id changes
+  useEffect(() => {
+    const currentHostId = activeHostRef.current?.id || null;
+    const modalOpened = showEditPayoutModal && !prevShowEditModalRef.current;
+    const hostChanged = currentHostId !== prevHostIdRef.current;
+
+    if ((modalOpened || (showEditPayoutModal && hostChanged)) && activeHostRef.current) {
+      const host = activeHostRef.current;
+      const savedUpi = host.upiId || (UPI_VPA_REGEX.test(String(host.gpayNumber || "")) ? host.gpayNumber : "");
+      setEditGpayNumber(savedUpi || "");
+      const unmaskedBank =
+        host.bankAccount && !String(host.bankAccount).includes("•")
+          ? host.bankAccount
+          : "";
+      setEditBankAccount(unmaskedBank);
+      setEditIfsc(host.ifsc || "");
+      setEditAccountName(host.bankAccountName || host.bankDetails?.accountName || host.name || "");
+      setPayoutFormMethod(String(host.bankAccount || "").trim() ? "bank" : "upi");
+      setPayoutSaveError("");
+      setPayoutSaveSuccess(false);
+    }
+
+    prevShowEditModalRef.current = showEditPayoutModal;
+    prevHostIdRef.current = currentHostId;
+  }, [showEditPayoutModal, activeHost?.id]);
+
+  // Request Payout Submit
+  const handleRequestPayoutSubmit = useCallback(
+    async (e) => {
+      if (e) e.preventDefault();
+      if (isSubmittingPayoutRef.current) return;
+
+      setWithdrawError("");
+
+      const bankAccount = String(activeHost?.bankAccount || "").trim();
+      const upiVpa = String(
+        activeHost?.upiId ||
+          (UPI_VPA_REGEX.test(String(activeHost?.gpayNumber || ""))
+            ? activeHost.gpayNumber
+            : "")
+      ).trim();
+      const ifsc = String(activeHost?.ifsc || "").trim();
+
+      if (!bankAccount && !upiVpa) {
+        setWithdrawError(
+          "Please link your Bank Account + IFSC or a valid UPI ID (e.g., name@okaxis) before withdrawing."
+        );
+        triggerHaptic(20);
+        return;
+      }
+
+      const trimmedAmount = String(withdrawAmount ?? "").trim();
+      const requestedNum = Number(trimmedAmount);
+      const balance = Number(activeHost?.walletBalance) || 0;
+
+      if (!trimmedAmount || !Number.isFinite(requestedNum) || requestedNum <= 0) {
+        setWithdrawError("Please enter a valid amount to request.");
+        triggerHaptic(20);
+        return;
+      }
+
+      if (!Number.isInteger(requestedNum)) {
+        setWithdrawError("Please enter a whole rupee amount.");
+        triggerHaptic(20);
+        return;
+      }
+
+      if (payoutMinAmount > 0 && requestedNum < payoutMinAmount) {
+        setWithdrawError(`Minimum withdrawal amount is ₹${payoutMinAmount}.`);
+        triggerHaptic(20);
+        return;
+      }
+
+      if (requestedNum > balance) {
+        setWithdrawError(`Amount exceeds available balance of ₹${balance.toFixed(2)}.`);
+        triggerHaptic(20);
+        return;
+      }
+
+      if (!hostWithdraw || !activeHost?.id) {
+        setWithdrawError("Withdrawal service unavailable. Please try again.");
+        return;
+      }
+
+      triggerHaptic([20, 40]);
+      const methodDesc = bankAccount
+        ? `Bank Account: ••••${bankAccount.slice(-4)}${ifsc ? ` (${ifsc})` : ""}`
+        : `UPI: ${upiVpa}`;
+
+      isSubmittingPayoutRef.current = true;
+      setIsSubmittingPayout(true);
+
+      try {
+        const res = await hostWithdraw(activeHost.id, requestedNum, methodDesc);
+
+        if (res?.payout) {
+          const card = formatPayoutForCard(res.payout);
+          if (card) {
+            setActivePayoutRequest(card);
+            setPayoutHistory((prev) => [
+              card,
+              ...prev.filter((item) => item.payoutId !== card.payoutId),
+            ]);
+          }
+        }
+
+        if (res?.success) {
+          playCoinPurchaseSound();
+          setShowWithdrawModal(false);
+          setWithdrawAmount("");
+          refreshHostPayouts(activeHost.id);
+        } else {
+          setWithdrawError(res?.message || "Failed to process withdrawal request.");
+        }
+      } catch (err) {
+        setWithdrawError(err?.message || "Failed to process withdrawal request.");
+      } finally {
+        isSubmittingPayoutRef.current = false;
+        setIsSubmittingPayout(false);
+      }
+    },
+    [withdrawAmount, activeHost, hostWithdraw, payoutMinAmount, refreshHostPayouts]
+  );
+
+  // Save Updated Payout Details
+  const handleSavePayoutDetails = useCallback(
+    async (e) => {
+      if (e) e.preventDefault();
+      if (isSavingPayoutRef.current) return;
+
+      triggerHaptic(15);
+      setPayoutSaveError("");
+      setPayoutSaveSuccess(false);
+
+      if (!updateHostProfile || !activeHost?.id) {
+        setPayoutSaveError("Unable to save payout details right now. Please try again.");
+        return;
+      }
+
+      let payload;
+      if (payoutFormMethod === "upi") {
+        const cleanUpi = editGpayNumber.trim();
+        if (!UPI_VPA_REGEX.test(cleanUpi)) {
+          setPayoutSaveError("Please enter a valid UPI ID (e.g., yourname@okicici or mobile@ybl).");
+          triggerHaptic(20);
+          return;
+        }
+        payload = {
+          upiId: cleanUpi,
+          gpayNumber: cleanUpi,
+          bankAccount: "",
+          ifsc: "",
+        };
+      } else {
+        const cleanAccount = editBankAccount.trim();
+        const cleanIfsc = editIfsc.trim().toUpperCase();
+        const cleanAccountName = editAccountName.trim() || activeHost?.name || "Host";
+
+        if (!BANK_ACCOUNT_REGEX.test(cleanAccount)) {
+          setPayoutSaveError("Bank account number must be 9 to 18 digits.");
+          triggerHaptic(20);
+          return;
+        }
+        if (!IFSC_REGEX.test(cleanIfsc)) {
+          setPayoutSaveError("Please enter a valid 11-character bank IFSC code (e.g., UBIN0567035).");
+          triggerHaptic(20);
+          return;
+        }
+        payload = {
+          bankAccount: cleanAccount,
+          ifsc: cleanIfsc,
+          bankAccountName: cleanAccountName,
+          upiId: "",
+          gpayNumber: "",
+        };
+      }
+
+      isSavingPayoutRef.current = true;
+      setIsSavingPayout(true);
+
+      try {
+        const res = await updateHostProfile(activeHost.id, payload);
+        if (res?.success === false) {
+          setPayoutSaveError(res.message || "Failed to save payout details. Please try again.");
+          return;
+        }
+
+        setPayoutSaveSuccess(true);
+        if (saveModalTimeoutRef.current) {
+          clearTimeout(saveModalTimeoutRef.current);
+        }
+        saveModalTimeoutRef.current = setTimeout(() => {
+          setPayoutSaveSuccess(false);
+          setShowEditPayoutModal(false);
+          saveModalTimeoutRef.current = null;
+        }, 1200);
+      } catch (err) {
+        setPayoutSaveError(err?.message || "Failed to save payout details. Please try again.");
+      } finally {
+        isSavingPayoutRef.current = false;
+        setIsSavingPayout(false);
+      }
+    },
+    [
+      payoutFormMethod,
+      editGpayNumber,
+      editBankAccount,
+      editIfsc,
+      editAccountName,
+      activeHost?.id,
+      activeHost?.name,
+      updateHostProfile,
+    ]
+  );
+
+  return {
+    showWithdrawModal,
+    setShowWithdrawModal,
+    withdrawAmount,
+    setWithdrawAmount,
+    withdrawError,
+    setWithdrawError,
+    isSubmittingPayout,
+    activePayoutRequest,
+    setActivePayoutRequest,
+    payoutHistory,
+    payoutMinAmount,
+    dailyAutoLimitINR,
+    todayWithdrawnINR,
+    autoPayoutsPaused,
+    isLoadingPayouts,
+    refreshHostPayouts,
+    showEditPayoutModal,
+    setShowEditPayoutModal,
+    payoutFormMethod,
+    setPayoutFormMethod,
+    editGpayNumber,
+    setEditGpayNumber,
+    editBankAccount,
+    setEditBankAccount,
+    editIfsc,
+    setEditIfsc,
+    editAccountName,
+    setEditAccountName,
+    payoutSaveSuccess,
+    payoutSaveError,
+    setPayoutSaveError,
+    isSavingPayout,
+    handleRequestPayoutSubmit,
+    handleSavePayoutDetails,
+  };
+}
+
+export default useHostPayouts;

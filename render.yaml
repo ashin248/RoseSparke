@@ -1,0 +1,78 @@
+services:
+  - type: web
+    name: rosesparke-backend
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: INVITE_TOKEN_SECRET
+        generateValue: true
+      - key: MONGO_URI
+        sync: false
+      - key: CLIENT_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: ADMIN_DEFAULT_USERNAME
+        value: admin
+      - key: ADMIN_DEFAULT_PASSWORD
+        sync: false
+      - key: CASHFREE_ENV
+        value: sandbox
+      - key: CASHFREE_API_VERSION
+        value: "2023-08-01"
+      - key: CASHFREE_APP_ID
+        sync: false
+      - key: CASHFREE_SECRET_KEY
+        sync: false
+      - key: CASHFREE_RETURN_URL
+        sync: false
+      - key: CASHFREE_WEBHOOK_URL
+        sync: false
+      - key: CASHFREE_PAYOUT_ENV
+        value: sandbox
+      - key: CASHFREE_PAYOUT_API_VERSION
+        value: "2024-01-01"
+      - key: CASHFREE_PAYOUT_CLIENT_ID
+        sync: false
+      - key: CASHFREE_PAYOUT_SECRET_KEY
+        sync: false
+      - key: PAYOUT_MIN_AMOUNT
+        value: "300"
+      - key: PAYOUT_DAILY_AUTO_LIMIT_INR
+        value: "10000"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      - key: METERED_TURN_DOMAIN
+        sync: false
+      - key: METERED_TURN_API_KEY
+        sync: false
+      - key: TURN_CREDENTIAL_TTL_SECONDS
+        value: "3600"
+      - key: WEBRTC_ICE_TRANSPORT_POLICY
+        value: all
+      - key: MOBILE_ONLY_MODE
+        value: "false"
+      - key: SCREEN_PROTECTION_ENABLED
+        value: "false"

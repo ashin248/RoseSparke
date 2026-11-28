@@ -1,0 +1,238 @@
+
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Playfair Display", "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --color-brand-bg: #080811;
+  --color-brand-surface: #070712;
+  --color-brand-card: #0F0F22;
+
+  --shadow-glow-gold: 0 0 25px -3px rgba(245, 158, 11, 0.35);
+  --shadow-glow-purple: 0 0 25px -3px rgba(147, 51, 234, 0.4);
+  --shadow-glow-chest:
+    0 0 35px -2px rgba(168, 85, 247, 0.45),
+    0 0 15px 0 rgba(245, 158, 11, 0.3);
+
+  --animate-float-subtle: float 4s ease-in-out infinite;
+}
+
+/* Animations */
+@keyframes float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes mobileWatermarkFloat {
+  0% {
+    top: 16%;
+    left: 8%;
+    transform: rotate(-3deg);
+    opacity: 0.40;
+  }
+
+  20% {
+    top: 58%;
+    left: 36%;
+    transform: rotate(2deg);
+    opacity: 0.46;
+  }
+
+  40% {
+    top: 30%;
+    left: 48%;
+    transform: rotate(-2deg);
+    opacity: 0.38;
+  }
+
+  60% {
+    top: 74%;
+    left: 12%;
+    transform: rotate(3deg);
+    opacity: 0.44;
+  }
+
+  80% {
+    top: 44%;
+    left: 28%;
+    transform: rotate(-1deg);
+    opacity: 0.40;
+  }
+
+  100% {
+    top: 16%;
+    left: 8%;
+    transform: rotate(-3deg);
+    opacity: 0.40;
+  }
+}
+
+@keyframes downloadBob {
+  0%, 100% {
+    transform: translateY(-1.5px);
+  }
+
+  50% {
+    transform: translateY(2px);
+  }
+}
+
+/* Base Styles */
+@layer base {
+  *,
+  *::before,
+  *::after {
+    -webkit-user-select: none !important;
+    -moz-user-select: none !important;
+    -ms-user-select: none !important;
+    user-select: none !important;
+
+    -webkit-touch-callout: none !important;
+    -webkit-user-drag: none !important;
+  }
+
+  html {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+
+    background-color: #070712;
+    color: #F8F7FF;
+
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+
+    overflow-x: hidden;
+    overscroll-behavior-y: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #root {
+    display: flex;
+    flex-direction: column;
+
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  img,
+  video,
+  canvas {
+    pointer-events: auto;
+    -webkit-user-drag: none !important;
+    -webkit-touch-callout: none !important;
+    user-select: none !important;
+  }
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0d0d1a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2a45;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4a4a75;
+}
+
+/* Watermark Animation */
+.animate-floating-watermark {
+  position: absolute;
+  z-index: 35;
+  animation: mobileWatermarkFloat 20s ease-in-out infinite;
+
+  pointer-events: none;
+  user-select: none;
+
+  will-change: top, left, transform, opacity;
+}
+
+/* Tailwind Custom Utilities */
+@utility pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+}
+
+@utility pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+@utility glass-panel {
+  background: rgba(22, 22, 36, 0.7);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@utility glass-panel-light {
+  background: rgba(30, 30, 48, 0.6);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+@utility glass-card {
+  background: linear-gradient(
+    180deg,
+    rgba(28, 28, 44, 0.7) 0%,
+    rgba(18, 18, 30, 0.85) 100%
+  );
+
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+@utility glass-pill {
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+@utility glow-gold {
+  box-shadow: 0 0 25px -3px rgba(245, 158, 11, 0.35);
+}
+
+@utility glow-purple {
+  box-shadow: 0 0 25px -3px rgba(147, 51, 234, 0.4);
+}
+
+@utility glow-chest {
+  box-shadow:
+    0 0 35px -2px rgba(168, 85, 247, 0.45),
+    0 0 15px 0 rgba(245, 158, 11, 0.3);
+}
+
+/* Download Animation */
+.animate-download-bob {
+  animation: downloadBob 1.35s ease-in-out infinite;
+}

@@ -1,0 +1,250 @@
+import React from "react";
+import {
+  Ban,
+  Unlock,
+  Coins,
+  CheckCircle2,
+  FileText,
+  Eye,
+  Phone,
+  Video,
+  Clock,
+} from "lucide-react";
+import { getReasonTagBadgeClass } from "../utils/reportFormatters";
+import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
+
+export default function ReportsTableRow({
+  report,
+  client,
+  isLoadingDossier,
+  onBanUser,
+  onUnbanUser,
+  onFreezeWallet,
+  onUnfreezeWallet,
+  onResolveReport,
+  onExportDossier,
+  onInspectIncident,
+}) {
+  const isBanned = report.status === "banned" || Boolean(client?.isBanned);
+  const isFrozen = report.status === "frozen" || Boolean(client?.isWalletFrozen);
+  const isPending = report.status === "pending" && !isBanned;
+
+  return (
+    <tr
+      onClick={() => onInspectIncident(report)}
+      className={`hover:bg-white/[0.03] transition-colors cursor-pointer ${
+        isPending ? "bg-rose-950/15" : ""
+      }`}
+    >
+      {/* 1. Status & Priority */}
+      <td className="py-4 px-4 align-top whitespace-nowrap">
+        {isPending ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-[10px] font-mono font-bold text-rose-300">
+            <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping" />
+            <span>PENDING</span>
+          </span>
+        ) : isBanned ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-950/60 border border-rose-600/40 text-[10px] font-mono font-bold text-rose-300">
+            <Ban className="w-3 h-3 text-rose-400" />
+            <span>BANNED</span>
+          </span>
+        ) : isFrozen ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/60 border border-cyan-500/40 text-[10px] font-mono font-bold text-cyan-300">
+            <Coins className="w-3 h-3 text-cyan-400" />
+            <span>FROZEN</span>
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-300">
+            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+            <span>RESOLVED</span>
+          </span>
+        )}
+        <div className="text-[10px] text-gray-500 font-mono mt-1">
+          #{report.id}
+        </div>
+      </td>
+
+      {/* 2. Reporting Host */}
+      <td className="py-4 px-4 align-top">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-pink-600 to-purple-600 border border-white/20 flex items-center justify-center font-bold text-white text-xs shrink-0">
+            {(report.hostName || "H").charAt(0).toUpperCase()}
+          </div>
+          <div>
+            <div className="font-bold text-white text-xs">{report.hostName}</div>
+            <div className="text-[10px] text-pink-400 font-mono">Verified Creator</div>
+          </div>
+        </div>
+      </td>
+
+      {/* 3. Offending Caller / Account */}
+      <td className="py-4 px-4 align-top">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            {(report.userAvatar || client?.avatar) ? (
+              <img
+                src={report.userAvatar || client?.avatar}
+                onError={(e) => {
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = DEFAULT_APP_AVATAR;
+                }}
+                alt={report.userName}
+                className="w-7 h-7 rounded-xl object-cover border border-white/20"
+              />
+            ) : (
+              <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-600 border border-white/20 flex items-center justify-center font-bold text-white text-xs shrink-0">
+                {(report.userName || "U").charAt(0).toUpperCase()}
+              </div>
+            )}
+            <div>
+              <div className="font-black text-white text-xs">{report.userName}</div>
+              <div className="text-[10px] text-gray-400 font-mono">
+                ID: {report.userId}
+              </div>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-gray-400 pl-9 space-y-0.5">
+            {report.userPhone && <div>📱 {report.userPhone}</div>}
+            {report.userEmail && <div>✉️ {report.userEmail}</div>}
+            <div className="text-[10px] text-amber-400/90 font-mono">
+              Balance: 🪙 {client?.coinBalance ?? "0"} Coins
+            </div>
+          </div>
+        </div>
+      </td>
+
+      {/* 4. Incident Meta & Duration */}
+      <td className="py-4 px-4 align-top whitespace-nowrap">
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5 text-xs text-gray-300">
+            {report.callType === "audio" ? (
+              <Phone className="w-3 h-3 text-cyan-400" />
+            ) : (
+              <Video className="w-3 h-3 text-purple-400" />
+            )}
+            <span className="capitalize">{report.callType || "Video"}</span>
+            <span>• {report.callDuration} mins</span>
+          </div>
+
+          <div className="flex items-center gap-1 text-[11px] text-gray-400">
+            <Clock className="w-3 h-3 text-gray-500" />
+            <span>{report.timestamp}</span>
+          </div>
+        </div>
+      </td>
+
+      {/* 5. Violation Reason & Notes */}
+      <td className="py-4 px-4 align-top max-w-xs">
+        <div className="space-y-1.5">
+          <span
+            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase font-mono tracking-wider ${getReasonTagBadgeClass(
+              report.reasonTag
+            )}`}
+          >
+            {report.reasonTag || "Violation"}
+          </span>
+
+          <div className="text-xs text-gray-200 line-clamp-2 leading-relaxed">
+            {report.reason}
+          </div>
+
+          {report.notes && (
+            <p className="text-[11px] text-gray-400 italic bg-white/5 p-2 rounded-xl border border-white/5 line-clamp-2">
+              &ldquo;{report.notes}&rdquo;
+            </p>
+          )}
+        </div>
+      </td>
+
+      {/* 6. Moderation Actions */}
+      <td className="py-4 px-4 align-top text-right">
+        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+          {/* One-Click Permanent Ban */}
+          {!isBanned ? (
+            <button
+              type="button"
+              onClick={(e) => onBanUser(report, e)}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-[11px] flex items-center gap-1 shadow-md shadow-rose-950/40 cursor-pointer active:scale-95 transition-all"
+              title="Permanently ban user, terminate session & block future logins"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              <span>Ban User</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => onUnbanUser(report, e)}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              title="Reverse ban & pardon user"
+            >
+              <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Unban</span>
+            </button>
+          )}
+
+          {/* Freeze Coins/Wallet */}
+          {!isFrozen ? (
+            <button
+              type="button"
+              onClick={(e) => onFreezeWallet(report, e)}
+              className="px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              title="Confiscate and freeze remaining coin balance"
+            >
+              <Coins className="w-3.5 h-3.5" />
+              <span>Freeze</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => onUnfreezeWallet(report, e)}
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              title="Restore and unfreeze coin balance"
+            >
+              <Unlock className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Unfreeze</span>
+            </button>
+          )}
+
+          {/* Dismiss / Mark Resolved */}
+          {report.status !== "resolved" && (
+            <button
+              type="button"
+              onClick={(e) => onResolveReport(report, e)}
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              title="Dismiss as false alarm or mark as resolved"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Resolve</span>
+            </button>
+          )}
+
+          {/* Law Enforcement Dossier */}
+          <button
+            type="button"
+            onClick={(e) => onExportDossier(report.userId, e)}
+            disabled={isLoadingDossier}
+            className="px-2.5 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+            title="Export Section 79 IT Act Law Enforcement Compliance Audit Dossier"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Dossier</span>
+          </button>
+
+          {/* Details Button */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspectIncident(report);
+            }}
+            className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-400 hover:text-white cursor-pointer"
+            title="Inspect Incident Details"
+          >
+            <Eye className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+}

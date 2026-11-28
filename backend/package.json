@@ -1,0 +1,43 @@
+{
+  "name": "rosesparke-backend",
+  "version": "1.0.0",
+  "description": "RoseSparke Real-Time Video & Voice Calling Backend",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "test": "node test/runAllTests.js",
+    "build:frontend": "npm run build --prefix ../frontend",
+    "lint": "npx oxlint src"
+  },
+  "keywords": [
+    "rosesparke",
+    "webrtc",
+    "socket.io",
+    "express",
+    "mongodb"
+  ],
+  "author": "RoseSparke Team",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.5",
+    "google-auth-library": "^11.3.4",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "morgan": "^1.10.0",
+    "multer": "^1.4.5-lts.1",
+    "nodemailer": "^10.4.0",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9",
+    "oxlint": "^1.94.0"
+  }
+}

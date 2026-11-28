@@ -1,0 +1,74 @@
+import React from "react";
+import { AlertTriangle, RefreshCw, Home } from "lucide-react";
+
+export default class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error, errorInfo) {
+    console.error("RoseSparke Application Error Boundary Caught:", error, errorInfo);
+  }
+
+  handleReload = () => {
+    window.location.reload();
+  };
+
+  handleGoHome = () => {
+    window.location.href = "/";
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#030308] text-white flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-[#070712] border border-rose-500/40 rounded-3xl p-6 sm:p-8 text-center space-y-4 shadow-2xl shadow-rose-950/40">
+            <div className="w-16 h-16 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto text-rose-400">
+              <AlertTriangle className="w-8 h-8 animate-pulse" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-black text-white">Something went wrong</h2>
+              <p className="text-xs text-gray-400 leading-relaxed">
+                An unexpected interface issue occurred. Your data and account balance are safe.
+              </p>
+            </div>
+
+            {import.meta.env.DEV && this.state.error?.message && (
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-left font-mono text-[11px] text-rose-300 break-all max-h-32 overflow-y-auto">
+                {this.state.error.message}
+              </div>
+            )}
+
+            <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={this.handleReload}
+                className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-95 transition-all"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Reload Page</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={this.handleGoHome}
+                className="py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 hover:text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
+              >
+                <Home className="w-4 h-4" />
+                <span>Go to Home</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}

@@ -1,0 +1,103 @@
+/**
+ * Central Frontend API URL & Fetch Helper
+ *
+ * Resolves `VITE_API_BASE_URL` for split deployments (e.g. Vercel frontend -> Render backend)
+ * while preserving relative `/api` proxy support in Vite dev and localhost:5858 fallback.
+ */
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function isLoopbackHost(host) {
+  return LOOPBACK_HOSTS.has(String(host || "").toLowerCase());
+}
+
+export function isLocalDevHost() {
+  return (
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+    window.location.port !== "5858"
+  );
+}
+
+/**
+ * Resolves the API gateway base URL (ending in `/api`, without trailing slash).
+ */
+export function resolveApiBaseUrl() {
+  const configured = import.meta.env?.VITE_API_BASE_URL?.trim();
+
+  if (typeof window !== "undefined") {
+    const { hostname, port, origin, protocol } = window.location;
+    const isPageLoopback = isLoopbackHost(hostname);
+    const isProxiedOrBackendPort = port === "5173" || port === "8956" || port === "5858";
+
+    if (configured) {
+      try {
+        const parsed = new URL(configured, origin);
+        const isTargetLoopback = isLoopbackHost(parsed.hostname);
+        const isMixedContent = protocol === "https:" && parsed.protocol === "http:";
+        if (!(isTargetLoopback && !isPageLoopback) && !isMixedContent) {
+          const normalized = parsed.toString().replace(/\/+$/, "");
+          return normalized.endsWith("/api") ? normalized : `${normalized}/api`;
+        }
+      } catch {
+        // Invalid VITE_API_BASE_URL; fall back to origin-relative routing
+      }
+    }
+
+    if (isPageLoopback && !isProxiedOrBackendPort) {
+      return "http://localhost:5858/api";
+    }
+    return "/api";
+  }
+
+  if (configured) {
+    const normalized = configured.replace(/\/+$/, "");
+    return normalized.endsWith("/api") ? normalized : `${normalized}/api`;
+  }
+  return "/api";
+}
+
+/**
+ * Builds a full API URL from a route relative to `/api` (e.g. `/auth/login` -> `${base}/auth/login`).
+ */
+export function buildApiUrl(routePath = "") {
+  const base = resolveApiBaseUrl();
+  const suffix = String(routePath || "");
+  if (!suffix) return base;
+  return suffix.startsWith("/") ? `${base}${suffix}` : `${base}/${suffix}`;
+}
+
+/**
+ * Executes `fetch` against the resolved API URL with localhost:5858 fallback when Vite proxy is absent.
+ */
+export async function fetchApi(routePath, options = {}) {
+  const primaryUrl = buildApiUrl(routePath);
+  const cleanSuffix = String(routePath || "").startsWith("/")
+    ? routePath
+    : `/${routePath}`;
+  const fallbackUrl = `http://localhost:5858/api${cleanSuffix}`;
+  const fetchOptions = {
+    credentials: "include",
+    ...options,
+  };
+
+  try {
+    const res = await fetch(primaryUrl, fetchOptions);
+    if (res.status === 404 && isLocalDevHost() && primaryUrl !== fallbackUrl) {
+      return await fetch(fallbackUrl, fetchOptions);
+    }
+    return res;
+  } catch (err) {
+    if (isLocalDevHost() && primaryUrl !== fallbackUrl) {
+      return await fetch(fallbackUrl, fetchOptions);
+    }
+    throw err;
+  }
+}
+
+export default {
+  isLocalDevHost,
+  resolveApiBaseUrl,
+  buildApiUrl,
+  fetchApi,
+};

@@ -1,0 +1,334 @@
+/**
+ * RoseSparke Admin API Service
+ * Handles administrative operations: metrics, real-time income, host onboarding, moderation, and payouts
+ */
+
+import { extractRetryAfterSeconds } from "../utils/rateLimitHelper";
+import { fetchApi } from "../utils/apiClient";
+
+const API_BASE = "/admin";
+const ADMIN_TOKEN_KEY = "rosesparke_admin_token";
+
+export const adminTokenStorage = {
+  get: () => {
+    try {
+      return sessionStorage.getItem(ADMIN_TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  },
+  set: (token) => {
+    try {
+      localStorage.removeItem(ADMIN_TOKEN_KEY);
+    } catch {}
+    try {
+      if (token) {
+        sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+      } else {
+        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+      }
+    } catch {}
+  },
+  clear: () => {
+    try {
+      sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    } catch {}
+    try {
+      localStorage.removeItem(ADMIN_TOKEN_KEY);
+    } catch {}
+  },
+};
+
+async function apiFetch(endpoint, options = {}) {
+  const token = adminTokenStorage.get();
+
+  const headers = {
+    ...options.headers,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  return fetchApi(`${API_BASE}${endpoint}`, {
+    ...options,
+    headers,
+    credentials: "include",
+  });
+}
+
+async function parseAdminResponse(res) {
+  if (res.status === 401) {
+    adminTokenStorage.clear();
+  }
+
+  let data;
+  try {
+    const parsed = await res.json();
+    data = parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    data = null;
+  }
+
+  const retryAfterSeconds = extractRetryAfterSeconds(res, data);
+  const errorMeta = !res.ok
+    ? {
+        status: res.status,
+        ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
+        ...(res.status === 429 && !data?.code ? { code: "RATE_LIMITED" } : {}),
+      }
+    : {};
+
+  if (!data) {
+    return {
+      success: false,
+      ...errorMeta,
+      message: !res.ok
+        ? `Request failed with status ${res.status}`
+        : "Invalid server response format",
+    };
+  }
+
+  if (!res.ok) {
+    return {
+      ...data,
+      success: false,
+      ...errorMeta,
+      message: data.message || `Request failed with status ${res.status}`,
+    };
+  }
+
+  return data;
+}
+
+export const adminApi = {
+  async login(username, password) {
+    const res = await apiFetch("/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await parseAdminResponse(res);
+    if (res.ok && data.token) {
+      adminTokenStorage.set(data.token);
+    }
+    return data;
+  },
+
+  async logout() {
+    try {
+      await apiFetch("/logout", { method: "POST" }).catch(() => {});
+    } finally {
+      adminTokenStorage.clear();
+    }
+  },
+
+  async changePassword(currentPassword, newPassword, username = "admin") {
+    const res = await apiFetch("/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, newPassword, username }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getMetrics() {
+    const res = await apiFetch("/metrics");
+    return parseAdminResponse(res);
+  },
+
+  async getDashboard() {
+    const res = await apiFetch("/dashboard");
+    return parseAdminResponse(res);
+  },
+
+  async getIncome(filter = "today", date = null) {
+    let url = `/income?filter=${encodeURIComponent(filter)}`;
+    if (date) url += `&date=${encodeURIComponent(date)}`;
+    const res = await apiFetch(url);
+    return parseAdminResponse(res);
+  },
+
+  async registerLady(ladyData) {
+    const res = await apiFetch("/register-lady", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ladyData),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getHostInvites() {
+    const res = await apiFetch("/invites");
+    return parseAdminResponse(res);
+  },
+
+  async revokeHostInvite(inviteId) {
+    const res = await apiFetch(`/invites/${encodeURIComponent(inviteId)}/revoke`, {
+      method: "PUT",
+    });
+    return parseAdminResponse(res);
+  },
+
+  async deleteHostInvite(inviteId) {
+    const res = await apiFetch(`/invites/${encodeURIComponent(inviteId)}`, {
+      method: "DELETE",
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getLadies() {
+    const res = await apiFetch("/ladies");
+    return parseAdminResponse(res);
+  },
+
+  async getLadiesList() {
+    const res = await apiFetch("/ladies-list");
+    return parseAdminResponse(res);
+  },
+
+  async updateLady(hostId, updateData) {
+    const res = await apiFetch(`/ladies/${encodeURIComponent(hostId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updateData),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async deleteLady(hostId) {
+    const res = await apiFetch(`/ladies/${encodeURIComponent(hostId)}`, {
+      method: "DELETE",
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getClients() {
+    const res = await apiFetch("/clients");
+    return parseAdminResponse(res);
+  },
+
+  async getClientsList() {
+    const res = await apiFetch("/clients-list");
+    return parseAdminResponse(res);
+  },
+
+  async updateClientCoins(userId, coinBalance, adjustment) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/coins`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coinBalance, adjustment }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async banClient(userId, isBanned, reason) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/ban`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isBanned, reason }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async freezeClient(userId, reason = "Wallet frozen by Administrator") {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/freeze`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async unfreezeClient(userId) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/unfreeze`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async deleteClient(userId) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getReports() {
+    const res = await apiFetch("/reports");
+    return parseAdminResponse(res);
+  },
+
+  async resolveReport(reportId, actionTaken) {
+    const res = await apiFetch(`/reports/${encodeURIComponent(reportId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "resolved", actionTaken }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async warnReport(reportId, actionTaken = "Official Warning Issued by Moderator") {
+    const res = await apiFetch(`/reports/${encodeURIComponent(reportId)}/warn`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actionTaken }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getUserAuditTrail(userId) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/audit-trail`);
+    return parseAdminResponse(res);
+  },
+
+  async getPayouts(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(query ? `/payouts?${query}` : "/payouts");
+    return parseAdminResponse(res);
+  },
+
+  async updatePayoutStatus(payoutId, status, adminNotes = "") {
+    const res = await apiFetch(`/payouts/${encodeURIComponent(payoutId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, adminNotes }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async triggerPayout(payoutId, adminNotes = "") {
+    const res = await apiFetch(`/payouts/${encodeURIComponent(payoutId)}/trigger`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adminNotes }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getPayoutSettings() {
+    const res = await apiFetch("/payout-settings");
+    return parseAdminResponse(res);
+  },
+
+  async updatePayoutSettings(settings) {
+    const res = await apiFetch("/payout-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async withdraw(amount) {
+    const res = await apiFetch("/withdraw", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount }),
+    });
+    return parseAdminResponse(res);
+  },
+};
+
+export default adminApi;

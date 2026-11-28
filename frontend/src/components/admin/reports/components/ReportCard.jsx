@@ -1,0 +1,222 @@
+import React from "react";
+import {
+  Ban,
+  Coins,
+  Unlock,
+  CheckCircle2,
+  FileText,
+  Phone,
+  Video,
+  Clock,
+  Eye,
+} from "lucide-react";
+import { getReasonTagBadgeClass } from "../utils/reportFormatters";
+import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
+
+export default function ReportCard({
+  report,
+  client,
+  isLoadingDossier,
+  onBanUser,
+  onUnbanUser,
+  onFreezeWallet,
+  onUnfreezeWallet,
+  onResolveReport,
+  onExportDossier,
+  onInspectIncident,
+}) {
+  const isBanned = report.status === "banned" || Boolean(client?.isBanned);
+  const isFrozen = report.status === "frozen" || Boolean(client?.isWalletFrozen);
+  const isPending = report.status === "pending" && !isBanned;
+
+  return (
+    <div
+      onClick={() => onInspectIncident(report)}
+      className={`p-5 rounded-3xl bg-[#0b0b1a]/95 backdrop-blur-xl border transition-all cursor-pointer flex flex-col justify-between space-y-4 hover:scale-[1.01] ${
+        isPending
+          ? "border-rose-500/50 shadow-xl shadow-rose-950/40 bg-gradient-to-b from-[#160814]/80 to-[#0b0b1a]"
+          : isBanned
+          ? "border-rose-600/30"
+          : "border-white/10 hover:border-white/20"
+      }`}
+    >
+      {/* Top Status & Reason */}
+      <div>
+        <div className="flex items-center justify-between gap-2 mb-3">
+          {isPending ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-[10px] font-mono font-bold text-rose-300">
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
+              <span>RED ALERT PENDING</span>
+            </div>
+          ) : isBanned ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-950/60 border border-rose-600/40 text-[10px] font-mono font-bold text-rose-300">
+              <Ban className="w-3 h-3 text-rose-400" />
+              <span>BANNED</span>
+            </div>
+          ) : isFrozen ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/60 border border-cyan-500/40 text-[10px] font-mono font-bold text-cyan-300">
+              <Coins className="w-3 h-3 text-cyan-400" />
+              <span>FROZEN</span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-300">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+              <span>RESOLVED</span>
+            </div>
+          )}
+
+          <span
+            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase font-mono tracking-wider ${getReasonTagBadgeClass(
+              report.reasonTag
+            )}`}
+          >
+            {report.reasonTag || "Violation"}
+          </span>
+        </div>
+
+        {/* Offending Caller Card */}
+        <div className="p-3 rounded-2xl bg-white/5 border border-white/5 flex items-center justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {(report.userAvatar || client?.avatar) ? (
+              <img
+                src={report.userAvatar || client?.avatar}
+                onError={(e) => {
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = DEFAULT_APP_AVATAR;
+                }}
+                alt={report.userName}
+                className="w-10 h-10 rounded-xl object-cover border border-white/20 shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-600 border border-white/20 flex items-center justify-center font-bold text-white text-sm shrink-0">
+                {(report.userName || "U").charAt(0).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="font-black text-white text-sm truncate">{report.userName}</div>
+              <div className="text-[10px] text-gray-400 font-mono">
+                ID: {report.userId}
+              </div>
+            </div>
+          </div>
+
+          <div className="text-right shrink-0 font-mono text-[11px] text-amber-300 font-bold">
+            🪙 {client?.coinBalance ?? 0}
+          </div>
+        </div>
+
+        {/* Incident Details & Statement */}
+        <div className="space-y-2 text-xs">
+          <div className="flex items-center justify-between text-gray-400 text-[11px]">
+            <span className="flex items-center gap-1">
+              {report.callType === "audio" ? (
+                <Phone className="w-3 h-3 text-cyan-400" />
+              ) : (
+                <Video className="w-3 h-3 text-purple-400" />
+              )}
+              <span className="capitalize">{report.callType || "Video"}</span> • {report.callDuration} mins
+            </span>
+            <span className="flex items-center gap-1 font-mono">
+              <Clock className="w-3 h-3 text-gray-500" />
+              {report.timestamp}
+            </span>
+          </div>
+
+          <div className="text-gray-300 line-clamp-2 leading-relaxed">
+            {report.reason}
+          </div>
+
+          {report.notes && (
+            <p className="text-[11px] text-gray-400 italic bg-black/40 p-2 rounded-xl border border-white/5 line-clamp-2">
+              &ldquo;{report.notes}&rdquo;
+            </p>
+          )}
+
+          <div className="pt-2 border-t border-white/5 flex items-center justify-between text-[11px]">
+            <span className="text-gray-400">Flagged by:</span>
+            <span className="text-pink-400 font-bold">{report.hostName}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Action Buttons */}
+      <div className="pt-2 border-t border-white/10 flex items-center gap-1.5 flex-wrap">
+        {!isBanned ? (
+          <button
+            type="button"
+            onClick={(e) => onBanUser(report, e)}
+            className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-md shadow-rose-950/40 cursor-pointer active:scale-95"
+            title="Permanently Ban User"
+          >
+            <Ban className="w-3.5 h-3.5" />
+            <span>Ban User</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => onUnbanUser(report, e)}
+            className="flex-1 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+            title="Unban User"
+          >
+            <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Unban</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => onExportDossier(report.userId, e)}
+          disabled={isLoadingDossier}
+          className="py-2 px-3 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 font-bold text-xs flex items-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50"
+          title="Export Legal Compliance Dossier"
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Dossier</span>
+        </button>
+
+        {!isFrozen ? (
+          <button
+            type="button"
+            onClick={(e) => onFreezeWallet(report, e)}
+            className="py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-xs cursor-pointer active:scale-95"
+            title="Freeze User's Coins"
+          >
+            <Coins className="w-3.5 h-3.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => onUnfreezeWallet(report, e)}
+            className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer active:scale-95"
+            title="Unfreeze User's Coins"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {report.status !== "resolved" && (
+          <button
+            type="button"
+            onClick={(e) => onResolveReport(report, e)}
+            className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer active:scale-95"
+            title="Mark Resolved"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspectIncident(report);
+          }}
+          className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-400 hover:text-white cursor-pointer"
+          title="Inspect Details"
+        >
+          <Eye className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}

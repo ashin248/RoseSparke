@@ -1,0 +1,281 @@
+import crypto from "crypto";
+
+/**
+ * Cashfree Payouts V2 API (2024-01-01) Configuration & Native Fetch Client
+ *
+ * Supports Sandbox, Production, and Local Dev Sandbox mode (strictly outside production).
+ */
+
+export const CASHFREE_PAYOUT_API_VERSION = "2024-01-01";
+
+const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const BANK_ACCOUNT_REGEX = /^\d{9,18}$/;
+const UPI_VPA_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
+
+/**
+ * Minimum withdrawal amount in whole INR (default ₹300, configurable via PAYOUT_MIN_AMOUNT).
+ */
+export function getPayoutMinAmount() {
+  const raw = process.env.PAYOUT_MIN_AMOUNT;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return 300;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return 300;
+  }
+  return Math.floor(parsed);
+}
+
+/**
+ * Daily automatic instant payout limit per Host in INR (default ₹10,000).
+ */
+export function getPayoutDailyAutoLimit() {
+  const raw = process.env.PAYOUT_DAILY_AUTO_LIMIT_INR;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return 10000;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return 10000;
+  }
+  return Number(parsed.toFixed(2));
+}
+
+/**
+ * Estimates Cashfree Payouts transfer fee (inclusive of 18% GST) absorbed by Admin.
+ */
+export function estimateCashfreePayoutFeeINR(amountINR) {
+  const amt = Number(amountINR) || 0;
+  if (amt <= 0) return 0;
+  if (amt <= 1000) return 7.08;
+  if (amt <= 25000) return 9.44;
+  return 17.7;
+}
+
+/**
+ * Masks a bank account number, revealing only the last 4 digits.
+ */
+export function maskBankAccount(accountNumber) {
+  const clean = String(accountNumber || "").trim();
+  if (!clean) return "";
+  const bulletCount = Math.max(4, clean.length - 4);
+  return `${"•".repeat(bulletCount)}${clean.slice(-4)}`;
+}
+
+export function isValidIfsc(ifsc) {
+  return IFSC_REGEX.test(String(ifsc || "").trim().toUpperCase());
+}
+
+export function isValidBankAccount(accountNumber) {
+  return BANK_ACCOUNT_REGEX.test(String(accountNumber || "").trim());
+}
+
+export function isValidUpiVpa(vpa) {
+  return UPI_VPA_REGEX.test(String(vpa || "").trim());
+}
+
+/**
+ * Resolves Cashfree Payouts V2 configuration lazily from process.env.
+ * Throws a configuration error in production if credentials are missing or placeholders.
+ */
+export function getCashfreePayoutConfig() {
+  const clientId = String(process.env.CASHFREE_PAYOUT_CLIENT_ID || "").trim();
+  const clientSecret = String(process.env.CASHFREE_PAYOUT_SECRET_KEY || "").trim();
+
+  const explicitEnv = String(process.env.CASHFREE_PAYOUT_ENV || "")
+    .trim()
+    .toLowerCase();
+  const isProductionNode = process.env.NODE_ENV === "production";
+
+  let environment;
+  if (
+    explicitEnv === "production" ||
+    explicitEnv === "prod" ||
+    explicitEnv === "live"
+  ) {
+    environment = "production";
+  } else if (
+    explicitEnv === "sandbox" ||
+    explicitEnv === "test" ||
+    explicitEnv === "development"
+  ) {
+    environment = "sandbox";
+  } else if (isProductionNode) {
+    environment = "production";
+  } else {
+    environment = "sandbox";
+  }
+
+  const baseUrl =
+    environment === "production"
+      ? "https://api.cashfree.com/payout"
+      : "https://sandbox.cashfree.com/payout";
+
+  const isProductionMode = isProductionNode || environment === "production";
+  const isPlaceholder = (value) => !value || /^your_cashfree_/i.test(value);
+  const isConfigured = !isPlaceholder(clientId) && !isPlaceholder(clientSecret);
+
+  if (!isConfigured && isProductionMode) {
+    throw new Error(
+      "Cashfree Payouts configuration error: Missing CASHFREE_PAYOUT_CLIENT_ID or CASHFREE_PAYOUT_SECRET_KEY in production."
+    );
+  }
+
+  return {
+    clientId: isConfigured ? clientId : "",
+    clientSecret: isConfigured ? clientSecret : "",
+    environment,
+    baseUrl,
+    apiVersion:
+      String(process.env.CASHFREE_PAYOUT_API_VERSION || "").trim() ||
+      CASHFREE_PAYOUT_API_VERSION,
+    isConfigured,
+    isProductionMode,
+    isDevSandbox: !isConfigured && !isProductionMode,
+  };
+}
+
+export function buildCashfreePayoutHeaders(config) {
+  return {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "x-api-version": config.apiVersion || CASHFREE_PAYOUT_API_VERSION,
+    "x-client-id": config.clientId,
+    "x-client-secret": config.clientSecret,
+  };
+}
+
+/**
+ * Executes an authenticated JSON request against the Cashfree Payouts V2 API.
+ */
+export async function cashfreePayoutRequest(
+  endpoint,
+  { method = "GET", body = null, config = getCashfreePayoutConfig() } = {}
+) {
+  if (!config.isConfigured) {
+    throw new Error("Cashfree Payouts API credentials are not configured.");
+  }
+
+  const response = await fetch(`${config.baseUrl}${endpoint}`, {
+    method,
+    headers: buildCashfreePayoutHeaders(config),
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const rawText = await response.text();
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = { message: rawText };
+    }
+  }
+
+  if (!response.ok) {
+    const err = new Error(
+      data?.message ||
+        data?.code ||
+        `Cashfree Payouts API request failed (${response.status})`
+    );
+    err.status = response.status;
+    err.code = data?.code || null;
+    err.gatewayResponse = data;
+    throw err;
+  }
+
+  return data;
+}
+
+export function createCashfreeBeneficiary(payload, config = getCashfreePayoutConfig()) {
+  return cashfreePayoutRequest("/beneficiary", {
+    method: "POST",
+    body: payload,
+    config,
+  });
+}
+
+export function getCashfreeBeneficiary(beneficiaryId, config = getCashfreePayoutConfig()) {
+  return cashfreePayoutRequest(
+    `/beneficiary?beneficiary_id=${encodeURIComponent(beneficiaryId)}`,
+    {
+      method: "GET",
+      config,
+    }
+  );
+}
+
+export function createCashfreeTransfer(payload, config = getCashfreePayoutConfig()) {
+  return cashfreePayoutRequest("/transfers", {
+    method: "POST",
+    body: payload,
+    config,
+  });
+}
+
+export function getCashfreeTransferStatus(transferId, config = getCashfreePayoutConfig()) {
+  return cashfreePayoutRequest(
+    `/transfers?transfer_id=${encodeURIComponent(transferId)}`,
+    {
+      method: "GET",
+      config,
+    }
+  );
+}
+
+/**
+ * Verifies Cashfree Payouts webhook HMAC-SHA256 signature using timingSafeEqual.
+ */
+export function verifyCashfreePayoutWebhookSignature(
+  rawBody,
+  timestamp,
+  signature,
+  secret
+) {
+  if (
+    typeof rawBody !== "string" ||
+    !rawBody ||
+    typeof timestamp !== "string" ||
+    !timestamp ||
+    typeof signature !== "string" ||
+    !signature ||
+    typeof secret !== "string" ||
+    !secret
+  ) {
+    return false;
+  }
+
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`${timestamp}${rawBody}`)
+    .digest("base64");
+
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const signatureBuf = Buffer.from(signature.trim(), "utf8");
+  if (expectedBuf.length !== signatureBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuf, signatureBuf);
+}
+
+export default {
+  CASHFREE_PAYOUT_API_VERSION,
+  getPayoutMinAmount,
+  getPayoutDailyAutoLimit,
+  estimateCashfreePayoutFeeINR,
+  maskBankAccount,
+  isValidIfsc,
+  isValidBankAccount,
+  isValidUpiVpa,
+  getCashfreePayoutConfig,
+  buildCashfreePayoutHeaders,
+  cashfreePayoutRequest,
+  createCashfreeBeneficiary,
+  getCashfreeBeneficiary,
+  createCashfreeTransfer,
+  getCashfreeTransferStatus,
+  verifyCashfreePayoutWebhookSignature,
+};
