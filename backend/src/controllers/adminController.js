@@ -16,7 +16,6 @@ import {
 } from "../models/PlatformLedger.js";
 import {
   callPricing,
-  CASHFREE_FEE_PERCENT,
   getSplitConfig,
   round2,
 } from "../config/pricing.js";
@@ -443,26 +442,67 @@ export const getIncome = async (req, res, next) => {
 
     const paymentFilter = {
       status: "paid",
-      createdAt: createdAtFilter,
+      $or: [
+        { paidAt: createdAtFilter },
+        { paidAt: null, createdAt: createdAtFilter },
+      ],
     };
 
-    const [calls, payments, allHosts, mainLedger, walletAgg, pendingReviewPayoutsCount] =
-      await Promise.all([
-        CallTransaction.find(queryFilter).sort({ createdAt: -1 }),
-        PaymentOrder.find(paymentFilter).sort({ createdAt: -1 }),
-        Host.find({ status: "active" }),
-        PlatformLedger.findOne({ key: "main" }).lean(),
-        User.aggregate([
-          { $match: { isDeleted: { $ne: true } } },
-          {
-            $group: {
-              _id: null,
-              totalNetINR: { $sum: { $ifNull: ["$walletNetValueINR", 0] } },
-            },
+    const periodPayoutFilter = {
+      status: "completed",
+      $or: [
+        { processedAt: createdAtFilter },
+        { processedAt: null, createdAt: createdAtFilter },
+      ],
+    };
+
+    const [
+      calls,
+      payments,
+      allHosts,
+      mainLedger,
+      walletAgg,
+      pendingReviewPayoutsCount,
+      periodPayouts,
+      unreconciledOrdersCount,
+    ] = await Promise.all([
+      CallTransaction.find(queryFilter).sort({ createdAt: -1 }),
+      PaymentOrder.find(paymentFilter).sort({ paidAt: -1, createdAt: -1 }),
+      Host.find({ status: "active" }),
+      PlatformLedger.findOne({ key: "main" }).lean(),
+      User.aggregate([
+        { $match: { isDeleted: { $ne: true } } },
+        {
+          $group: {
+            _id: null,
+            totalNetINR: { $sum: { $ifNull: ["$walletNetValueINR", 0] } },
           },
-        ]),
-        Payout.countDocuments({ status: "pending", requiresAdminReview: true }),
-      ]);
+        },
+      ]),
+      Payout.countDocuments({ status: "pending", requiresAdminReview: true }),
+      Payout.find(periodPayoutFilter)
+        .select("recipientType amount payoutFeeINR")
+        .lean(),
+      PaymentOrder.countDocuments({
+        status: "paid",
+        feeReconciled: { $ne: true },
+        orderId: { $not: /^order_dev_/ },
+      }),
+    ]);
+
+    const periodPayoutFeesINR = round2(
+      periodPayouts.reduce((sum, p) => sum + (Number(p.payoutFeeINR) || 0), 0)
+    );
+    const periodHostWithdrawnINR = round2(
+      periodPayouts
+        .filter((p) => p.recipientType !== "admin")
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    );
+    const periodAdminWithdrawnINR = round2(
+      periodPayouts
+        .filter((p) => p.recipientType === "admin")
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    );
 
     const totalBilled = calls.reduce(
       (sum, c) =>
@@ -480,18 +520,26 @@ export const getIncome = async (req, res, next) => {
       0
     );
 
+    const activeSplitCfg = getSplitConfig();
+
     let clientDepositGross = 0;
     let cashfreeFeesActual = 0;
     let clientDepositNet = 0;
 
     const depositTransactions = payments.map((p) => {
       const gross = round2(p.amount || 0);
+      const hasExplicitNetOrReconciled =
+        Boolean(p.feeReconciled) ||
+        (p.netAmountINR !== undefined && p.netAmountINR !== null && p.netAmountINR > 0);
       const fee =
-        p.gatewayFeeINR !== undefined && p.gatewayFeeINR !== null && p.gatewayFeeINR > 0
+        hasExplicitNetOrReconciled &&
+        p.gatewayFeeINR !== undefined &&
+        p.gatewayFeeINR !== null &&
+        p.gatewayFeeINR >= 0
           ? round2(p.gatewayFeeINR)
           : p.netAmountINR !== undefined && p.netAmountINR !== null && p.netAmountINR > 0
           ? round2(Math.max(0, gross - p.netAmountINR))
-          : round2(gross * (CASHFREE_FEE_PERCENT / 100));
+          : round2(gross * (activeSplitCfg.cashfreeFeePercent / 100));
       const net =
         p.netAmountINR !== undefined && p.netAmountINR !== null && p.netAmountINR > 0
           ? round2(p.netAmountINR)
@@ -508,12 +556,16 @@ export const getIncome = async (req, res, next) => {
         amount: `₹${gross}`,
         grossAmount: gross,
         gatewayFeeINR: fee,
+        serviceChargeINR: round2(p.serviceChargeINR || 0),
+        serviceTaxINR: round2(p.serviceTaxINR || 0),
         netAmountINR: net,
+        feeSource: p.feeSource || "estimated_pending_settlement",
+        feeReconciled: Boolean(p.feeReconciled),
         paymentGroup: p.paymentGroup || null,
         bankReference: p.bankReference || null,
         gateway: p.gateway || "Cashfree",
         paymentMethod: p.paymentMethod || "Cashfree Checkout",
-        status: "Success",
+        status: p.refundStatus === "SUCCESS" ? "Refunded" : "Success",
         timestamp: p.paidAt || p.createdAt,
       };
     });
@@ -609,6 +661,10 @@ export const getIncome = async (req, res, next) => {
       totalAdminPendingWithdrawINR: round2(Number(mainLedger?.totalAdminPendingWithdrawINR) || 0),
       totalPayoutFeesINR: round2(Number(mainLedger?.totalPayoutFeesINR) || 0),
       totalHostWithdrawnINR: round2(Number(mainLedger?.totalHostWithdrawnINR) || 0),
+      periodPayoutFeesINR,
+      periodHostWithdrawnINR,
+      periodAdminWithdrawnINR,
+      unreconciledOrdersCount,
       autoPayoutsPaused: Boolean(mainLedger?.autoPayoutsPaused),
       autoPayoutsPausedReason: mainLedger?.autoPayoutsPausedReason || "",
       payoutMinAmount: getPayoutMinAmount(),
@@ -1294,7 +1350,7 @@ export const getClients = async (req, res, next) => {
 export const updateClientCoins = async (req, res, next) => {
   try {
     const { userId } = req.params;
-    const { coinBalance, adjustment } = req.body;
+    const { coinBalance, adjustment, netAmountINR } = req.body;
 
     let user = null;
     if (mongoose.isValidObjectId(userId)) {
@@ -1305,6 +1361,13 @@ export const updateClientCoins = async (req, res, next) => {
     }
 
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
+
+    const prevCoins = Math.max(0, Number(user.coinBalance) || 0);
+    const prevTotalNet = round2(Math.max(0, Number(user.walletNetValueINR) || 0));
+    const prevRewardCoins = Math.min(prevCoins, Math.max(0, Number(user.rewardCoinBalance) || 0));
+    const prevRewardNet = round2(
+      Math.min(prevTotalNet, Math.max(0, Number(user.rewardNetValueINR) || 0))
+    );
 
     if (coinBalance !== undefined) {
       const parsedBalance = Number(coinBalance);
@@ -1323,7 +1386,7 @@ export const updateClientCoins = async (req, res, next) => {
           message: "adjustment must be a valid number.",
         });
       }
-      user.coinBalance = Math.max(0, Math.round(user.coinBalance + parsedAdjustment));
+      user.coinBalance = Math.max(0, Math.round(prevCoins + parsedAdjustment));
     } else {
       return res.status(400).json({
         success: false,
@@ -1333,6 +1396,31 @@ export const updateClientCoins = async (req, res, next) => {
 
     if (user.coinBalance === 0) {
       user.walletNetValueINR = 0;
+      user.rewardCoinBalance = 0;
+      user.rewardNetValueINR = 0;
+    } else if (user.coinBalance < prevCoins && prevCoins > 0) {
+      // Scale walletNetValueINR & reward buckets proportionally on coin reduction so remaining coins never inflate ₹/coin
+      const ratio = user.coinBalance / prevCoins;
+      const nextRewardCoins = Math.min(user.coinBalance, Math.floor(prevRewardCoins * ratio));
+      const nextRewardNet = round2(prevRewardNet * ratio);
+      const nextTotalNet = round2(Math.max(nextRewardNet, prevTotalNet * ratio));
+      user.rewardCoinBalance = nextRewardCoins;
+      user.rewardNetValueINR = nextRewardNet;
+      user.walletNetValueINR = nextTotalNet;
+    }
+
+    // Optional explicit cash backing when Admin credits an offline/manual bank deposit
+    if (netAmountINR !== undefined && netAmountINR !== null) {
+      const parsedNet = Number(netAmountINR);
+      if (!Number.isFinite(parsedNet) || parsedNet < 0) {
+        return res.status(400).json({
+          success: false,
+          message: "netAmountINR must be a non-negative number.",
+        });
+      }
+      user.walletNetValueINR = round2(
+        Math.max(user.rewardNetValueINR || 0, (user.walletNetValueINR || 0) + parsedNet)
+      );
     }
 
     await user.save();

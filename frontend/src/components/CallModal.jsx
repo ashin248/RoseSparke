@@ -94,6 +94,10 @@ export default function CallModal({
 
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
 
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+
+  const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
+
   const [isReconnecting, setIsReconnecting] = useState(false);
 
   const [isMediaShielded, setIsMediaShielded] = useState(false);
@@ -113,6 +117,10 @@ export default function CallModal({
   // Real-time call deduction tracking refs
 
   const billedMinutesRef = useRef(0);
+
+  const billedSecondsRef = useRef(0);
+
+  const serverStartTimeRef = useRef(null);
 
   const totalCoinsDeductedRef = useRef(0);
 
@@ -244,6 +252,8 @@ export default function CallModal({
       remoteAudioRef.current.srcObject = null;
     }
     setHasRemoteStream(false);
+    setHasRemoteVideo(false);
+    setRemoteStreamVersion(0);
     // Stop local media stream tracks
     if (localStreamRef.current) {
       try {
@@ -457,7 +467,9 @@ export default function CallModal({
           webrtcManagerRef.current.localStream = stream;
           const vTrack = stream.getVideoTracks()[0];
           if (vTrack) {
-            await webrtcManagerRef.current.replaceTrack(vTrack).catch(() => {});
+            await webrtcManagerRef.current
+              .replaceTrack(vTrack, { renegotiateIfNeeded: true })
+              .catch(() => {});
           }
         }
         return;
@@ -513,16 +525,42 @@ export default function CallModal({
     const webrtc = new WebRTCManager({
       isInitiator: true,
       callId: resolvedCallIdRef.current,
-      onRemoteStream: (stream) => {
+      onRemoteStream: (stream, track) => {
         console.log("[WebRTC] Attached live remote stream from peer!");
         remoteStreamRef.current = stream;
+        const hasLiveVideo = Boolean(
+          stream?.getVideoTracks?.().some((t) => t.readyState === "live")
+        );
         setHasRemoteStream(true);
+        setHasRemoteVideo(hasLiveVideo);
+        setRemoteStreamVersion((v) => v + 1);
+
+        if (track && track.kind === "video") {
+          track.onunmute = () => {
+            setHasRemoteVideo(true);
+            setRemoteStreamVersion((v) => v + 1);
+            if (remoteVideoRef.current) {
+              remoteVideoRef.current.muted = true;
+              if (remoteVideoRef.current.srcObject !== stream) {
+                remoteVideoRef.current.srcObject = stream;
+              }
+              remoteVideoRef.current.play().catch(() => {});
+            }
+          };
+        }
+
         if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = stream;
+          // Keep <video> muted because dedicated <audio ref={remoteAudioRef}> plays audio cleanly without echo
+          remoteVideoRef.current.muted = true;
+          if (remoteVideoRef.current.srcObject !== stream) {
+            remoteVideoRef.current.srcObject = stream;
+          }
           remoteVideoRef.current.play().catch(() => {});
         }
         if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = stream;
+          if (remoteAudioRef.current.srcObject !== stream) {
+            remoteAudioRef.current.srcObject = stream;
+          }
           remoteAudioRef.current.play().catch(() => {});
         }
       },
@@ -615,9 +653,27 @@ export default function CallModal({
           (totalCustomerINRRef.current + data.minuteNetINR).toFixed(2)
         );
       }
-      if (typeof data?.minuteIndex === "number" && data.minuteIndex > 0) {
+      if (typeof data?.hostEarningsRupees === "number" && Number.isFinite(data.hostEarningsRupees)) {
+        totalHostINRRef.current = Number(data.hostEarningsRupees.toFixed(2));
+      }
+      if (typeof data?.adminCommissionRupees === "number" && Number.isFinite(data.adminCommissionRupees)) {
+        totalAdminINRRef.current = Number(data.adminCommissionRupees.toFixed(2));
+      }
+      if (typeof data?.rewardsRupees === "number" && Number.isFinite(data.rewardsRupees)) {
+        totalRewardsINRRef.current = Number(data.rewardsRupees.toFixed(2));
+      }
+      if (typeof data?.billedSeconds === "number" && data.billedSeconds > 0) {
+        billedSecondsRef.current = Math.max(billedSecondsRef.current, Math.floor(data.billedSeconds));
+        billedMinutesRef.current = Number((billedSecondsRef.current / 60).toFixed(2));
+      } else if (typeof data?.minuteIndex === "number" && data.minuteIndex > 0) {
         lastSyncedMinuteRef.current = Math.max(lastSyncedMinuteRef.current, data.minuteIndex);
         billedMinutesRef.current = Math.max(billedMinutesRef.current, data.minuteIndex);
+      }
+      if (typeof data?.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
+        serverStartTimeRef.current = data.serverStartTime;
+      }
+      if (typeof data?.elapsedSeconds === "number" && Number.isFinite(data.elapsedSeconds)) {
+        setDuration((prev) => Math.max(prev, Math.floor(data.elapsedSeconds)));
       }
       if (typeof data?.currentBalance === "number" && storeRef.current?.setUserBalance) {
         storeRef.current.setUserBalance(data.currentBalance);
@@ -629,6 +685,9 @@ export default function CallModal({
       }
       serverBalanceSyncedRef.current = true;
       settledSummaryRef.current = data;
+      if (typeof data?.billedSeconds === "number") {
+        billedSecondsRef.current = data.billedSeconds;
+      }
       if (typeof data?.billedMinutes === "number") {
         billedMinutesRef.current = data.billedMinutes;
       }
@@ -699,14 +758,29 @@ export default function CallModal({
     }
   }, [cameraActive, isCameraOff]);
 
+  // Callback ref to attach remote video stream immediately upon mount
+  const attachRemoteVideo = useCallback((element) => {
+    remoteVideoRef.current = element;
+    if (element && remoteStreamRef.current) {
+      element.muted = true;
+      if (element.srcObject !== remoteStreamRef.current) {
+        element.srcObject = remoteStreamRef.current;
+      }
+      element.play().catch(() => {});
+    }
+  }, []);
+
   // Ensure remote video element plays when remote stream attaches or updates
 
   useEffect(() => {
     if (hasRemoteStream && remoteStreamRef.current && remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      remoteVideoRef.current.muted = true;
+      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      }
       remoteVideoRef.current.play().catch(() => {});
     }
-  }, [hasRemoteStream]);
+  }, [hasRemoteStream, hasRemoteVideo, remoteStreamVersion]);
 
   // Handle camera flip toggle (Front <-> Back) without tearing down audio or re-emitting call:initiate
 
@@ -834,25 +908,18 @@ export default function CallModal({
     }
   };
 
-  // Handle speaker toggle (High Sound / Loudspeaker vs Normal Sound - audio is NEVER muted)
+  // Handle speaker toggle (High Sound / Loudspeaker vs Normal Sound - audio plays via remoteAudioRef only to prevent echo)
 
   const handleToggleSpeaker = () => {
     triggerHaptic(10);
     const nextSpeaker = !isSpeaker;
     setIsSpeaker(nextSpeaker);
     if (remoteVideoRef.current) {
-      remoteVideoRef.current.muted = false;
-      remoteVideoRef.current.volume = nextSpeaker ? 1.0 : 0.75;
-      if (typeof remoteVideoRef.current.setSinkId === "function") {
-        navigator.mediaDevices?.enumerateDevices?.().then((devices) => {
-          const outputs = devices.filter((d) => d.kind === "audiooutput");
-          const target = nextSpeaker
-            ? outputs.find((d) => d.label.toLowerCase().includes("speaker"))
-            : outputs.find((d) => d.label.toLowerCase().includes("earpiece") || d.label.toLowerCase().includes("receiver")) || outputs[0];
-          if (target && target.deviceId) {
-            remoteVideoRef.current.setSinkId(target.deviceId).catch(() => {});
-          }
-        }).catch(() => {});
+      if (remoteAudioRef.current) {
+        remoteVideoRef.current.muted = true;
+      } else {
+        remoteVideoRef.current.muted = false;
+        remoteVideoRef.current.volume = nextSpeaker ? 1.0 : 0.75;
       }
     }
     if (remoteAudioRef.current) {
@@ -1036,8 +1103,11 @@ export default function CallModal({
   useEffect(() => {
     let interval;
     if (callState === "connected" && !isExhausted) {
+      const localStartMs = Date.now();
       interval = setInterval(() => {
-        setDuration((prev) => prev + 1);
+        const baseStart = serverStartTimeRef.current || localStartMs;
+        const elapsed = Math.max(0, Math.floor((Date.now() - baseStart) / 1000));
+        setDuration((prev) => Math.max(prev + 1, elapsed));
       }, 1000);
     }
     return () => clearInterval(interval);
@@ -1066,7 +1136,16 @@ export default function CallModal({
       }
       const settled = settledSummaryRef.current;
       const isServerSynced = Boolean(settled || serverBalanceSyncedRef.current);
-      const billedMinutes = settled?.billedMinutes ?? billedMinutesRef.current;
+      const finalDurationSeconds =
+        typeof settled?.durationSeconds === "number" ? settled.durationSeconds : duration;
+      const billedSeconds =
+        settled?.billedSeconds ??
+        (billedSecondsRef.current > 0 ? billedSecondsRef.current : finalDurationSeconds);
+      const billedMinutes =
+        settled?.billedMinutes ??
+        (billedMinutesRef.current > 0
+          ? billedMinutesRef.current
+          : Number((billedSeconds / 60).toFixed(2)));
       const coinsDeducted =
         settled?.coinsDeducted ?? (isServerSynced ? totalCoinsDeductedRef.current : 0);
       const customerAmount =
@@ -1085,8 +1164,9 @@ export default function CallModal({
         callId: resolvedCallId || null,
         user: callData?.user || null,
         callType: callData?.type,
-        duration: formatTime(duration),
-        durationSeconds: duration,
+        duration: formatTime(finalDurationSeconds),
+        durationSeconds: finalDurationSeconds,
+        billedSeconds,
         billedMinutes,
         coinsDeducted,
         customerAmount,
@@ -1342,17 +1422,18 @@ export default function CallModal({
         <div className="relative w-full h-full flex flex-col justify-between overflow-hidden">
           {/* Full-Screen 100% Edge-to-Edge Remote Video Feed */}
           <div className="absolute inset-0 -z-10 overflow-hidden bg-black pointer-events-none">
-            {/* Real-Time WebRTC Remote Video Stream */}
+            {/* Real-Time WebRTC Remote Video Stream (muted: audio plays via remoteAudioRef) */}
             <video
-              ref={remoteVideoRef}
+              ref={attachRemoteVideo}
               autoPlay
               playsInline
+              muted
               className={`w-full h-full object-cover transition-all duration-300 ${
-                hasRemoteStream ? "opacity-100" : "opacity-0"
+                hasRemoteVideo ? "opacity-100" : "opacity-0"
               } ${isMediaShielded ? "filter blur-[60px] brightness-0 scale-105" : ""}`}
             />
             {/* Avatar fallback displayed before stream attaches */}
-            {!hasRemoteStream && (
+            {!hasRemoteVideo && (
               <img
                 src={resolveAvatarSrc(callData.user.image || callData.user.avatar)}
                 onError={(e) => {

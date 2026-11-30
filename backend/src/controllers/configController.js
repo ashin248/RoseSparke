@@ -2,6 +2,7 @@ import {
   rechargePackages,
   callPricing,
   getSplitConfig,
+  getMaxSecondsForCoins,
   calculatePaymentNetBreakdown,
   calculateNetAmountSplit,
   round2,
@@ -11,57 +12,44 @@ import {
   getPayoutDailyAutoLimit,
 } from "../config/cashfreePayout.js";
 
-const PACK_DISPLAY_META = {
-  1: {
-    iconType: "single",
-    audioTime: "3 Minutes",
-    audioTimeShort: "3 min",
-    videoTime: "1 min 40 sec",
-    videoTimeShort: "1m 40s",
-  },
-  2: {
-    iconType: "stack",
-    audioTime: "6.5 Minutes",
-    audioTimeShort: "6.5 min",
-    videoTime: "3.5 Minutes",
-    videoTimeShort: "3.5 min",
-  },
-  3: {
-    iconType: "bag",
-    badge: "12m Audio • 6.5m Video",
-    audioTime: "12 Minutes",
-    audioTimeShort: "12 min",
-    videoTime: "6.5 Minutes",
-    videoTimeShort: "6.5 min",
-  },
-  4: {
-    iconType: "chest",
-    audioTime: "25 Minutes",
-    audioTimeShort: "25 min",
-    videoTime: "14 Minutes",
-    videoTimeShort: "14 min",
-  },
-  5: {
-    iconType: "vault",
-    audioTime: "66 Minutes (1 hr 6 min)",
-    audioTimeShort: "66 min",
-    videoTime: "37 Minutes",
-    videoTimeShort: "37 min",
-  },
-  6: {
-    iconType: "crown",
-    audioTime: "144 Minutes (2 hr 24 min)",
-    audioTimeShort: "144 min",
-    videoTime: "80 Minutes (1 hr 20 min)",
-    videoTimeShort: "80 min",
-  },
-  7: {
-    iconType: "diamond",
-    audioTime: "320 Minutes (5 hr 20 min)",
-    audioTimeShort: "320 min",
-    videoTime: "177 Minutes (~3 Hours)",
-    videoTimeShort: "177 min",
-  },
+const PACK_ICON_META = {
+  1: { iconType: "single" },
+  2: { iconType: "stack" },
+  3: { iconType: "bag" },
+  4: { iconType: "chest" },
+  5: { iconType: "vault" },
+  6: { iconType: "crown" },
+  7: { iconType: "diamond" },
+};
+
+const formatDurationLong = (totalSeconds) => {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const hrs = Math.floor(secs / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  const remSecs = secs % 60;
+
+  if (hrs > 0) {
+    const totalMins = Math.floor(secs / 60);
+    const hrPart = `${hrs} hr${hrs > 1 ? "s" : ""}${mins > 0 ? ` ${mins} min` : ""}`;
+    return `${totalMins} min (${hrPart})`;
+  }
+  if (mins > 0 && remSecs > 0) {
+    return `${mins} min ${remSecs} sec`;
+  }
+  if (mins > 0) {
+    return `${mins} Minute${mins > 1 ? "s" : ""}`;
+  }
+  return `${remSecs} sec`;
+};
+
+const formatDurationShort = (totalSeconds) => {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(secs / 60);
+  const remSecs = secs % 60;
+  if (mins >= 60 || remSecs === 0) {
+    return `${mins}m`;
+  }
+  return `${mins}m ${remSecs}s`;
 };
 
 const parseEnvBoolean = (rawValue, defaultValue = false) => {
@@ -90,8 +78,16 @@ export const buildPublicPricingConfig = () => {
     gatewayFeeShareINR: videoRefBreakdown.gatewayFeeINR,
   });
 
+  // Compute exact per-second durations dynamically from coin count so displayed times match billing 100%
   const coinPackages = rechargePackages.map((pkg) => {
-    const meta = PACK_DISPLAY_META[pkg.id] || {};
+    const meta = PACK_ICON_META[pkg.id] || {};
+    const audioSeconds = getMaxSecondsForCoins(pkg.coins, "audio");
+    const videoSeconds = getMaxSecondsForCoins(pkg.coins, "video");
+    const audioTime = formatDurationLong(audioSeconds);
+    const audioTimeShort = formatDurationShort(audioSeconds);
+    const videoTime = formatDurationLong(videoSeconds);
+    const videoTimeShort = formatDurationShort(videoSeconds);
+
     return {
       id: pkg.id,
       coins: pkg.coins,
@@ -100,13 +96,15 @@ export const buildPublicPricingConfig = () => {
       label: pkg.label,
       highlight: Boolean(pkg.highlight),
       iconType: meta.iconType || "single",
-      ...(meta.badge ? { badge: meta.badge } : {}),
-      audioMinutes: pkg.audioMinutes,
-      videoMinutes: pkg.videoMinutes,
-      audioTime: meta.audioTime || `${pkg.audioMinutes} Minutes`,
-      audioTimeShort: meta.audioTimeShort || `${pkg.audioMinutes} min`,
-      videoTime: meta.videoTime || `${pkg.videoMinutes} Minutes`,
-      videoTimeShort: meta.videoTimeShort || `${pkg.videoMinutes} min`,
+      ...(pkg.highlight ? { badge: `${audioTimeShort} Audio • ${videoTimeShort} Video` } : {}),
+      audioSeconds,
+      videoSeconds,
+      audioMinutes: Number((audioSeconds / 60).toFixed(2)),
+      videoMinutes: Number((videoSeconds / 60).toFixed(2)),
+      audioTime,
+      audioTimeShort,
+      videoTime,
+      videoTimeShort,
     };
   });
 
@@ -119,22 +117,22 @@ export const buildPublicPricingConfig = () => {
 
   const hourlyRevenueSplitTable = [
     {
-      beneficiary: `👩‍💼 Host Share (${splitConfig.hostPercent}% of Net Settlement)`,
+      beneficiary: `👩‍💼 Host Share (${splitConfig.hostPercent}% Paid Net • ${splitConfig.rewardSpendHostPercent}% Reward Net)`,
       audioAmount: formatRupeeValue(audioRefSplit.hostEarningsRupees),
       videoAmount: formatRupeeValue(videoRefSplit.hostEarningsRupees),
     },
     {
-      beneficiary: `👑 Admin Commission (${splitConfig.adminPercent}% of Net Settlement)`,
+      beneficiary: `👑 Admin Commission (${splitConfig.adminPercent}% Paid Net • ${splitConfig.rewardSpendAdminPercent}% Reward Net)`,
       audioAmount: formatRupeeValue(audioRefSplit.adminCommissionRupees),
       videoAmount: formatRupeeValue(videoRefSplit.adminCommissionRupees),
     },
     {
-      beneficiary: `🎁 Scratch Card Rewards Fund (${splitConfig.rewardsPercent}% of Net)`,
+      beneficiary: `🎁 Rewards Pool (${splitConfig.rewardsPercent}% Paid Net Only — 0% on Reward Spend)`,
       audioAmount: formatRupeeValue(audioRefSplit.rewardsRupees),
       videoAmount: formatRupeeValue(videoRefSplit.rewardsRupees),
     },
     {
-      beneficiary: `💳 Cashfree PG Reserve (~${splitConfig.cashfreeFeePercent}% Gross)`,
+      beneficiary: `💳 Cashfree PG Commission (Synced Directly from Cashfree)`,
       audioAmount: formatRupeeValue(audioRefBreakdown.gatewayFeeINR),
       videoAmount: formatRupeeValue(videoRefBreakdown.gatewayFeeINR),
     },
@@ -147,6 +145,7 @@ export const buildPublicPricingConfig = () => {
   ];
 
   return {
+    billingMode: "per-second",
     coinPackages,
     callTimingTable,
     hourlyRevenueSplitTable,

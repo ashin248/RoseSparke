@@ -14,7 +14,7 @@ export default function InsufficientBalanceModal({
   const effectiveMinRequired =
     Number(minRequired) > 0
       ? Number(minRequired)
-      : Number(callPricing?.audioCoinsPerMinute) || 0;
+      : Number(callPricing?.audioMinStartCoins) || 1;
   const handleBuy = () => {
     triggerHaptic(10);
     onClose?.();

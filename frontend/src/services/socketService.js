@@ -219,10 +219,11 @@ class SocketService {
   /**
    * Host: Reject or Ignore Incoming Call
    */
-  rejectCall({ toCallerId, reason = "Host is busy" }) {
+  rejectCall({ toCallerId, callId = null, reason = "Host is busy" }) {
     if (!this.socket) return;
     this.socket.emit("call:reject", {
-      toCallerId: String(toCallerId),
+      toCallerId: toCallerId ? String(toCallerId) : undefined,
+      callId: callId || undefined,
       reason,
     });
   }

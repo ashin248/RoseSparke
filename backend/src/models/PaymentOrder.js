@@ -48,7 +48,15 @@ const paymentOrderSchema = new mongoose.Schema(
     },
     gatewayFeePercent: {
       type: Number,
-      default: 2.5,
+      default: 0,
+    },
+    serviceChargeINR: {
+      type: Number,
+      default: 0,
+    },
+    serviceTaxINR: {
+      type: Number,
+      default: 0,
     },
     gatewayFeeINR: {
       type: Number,
@@ -57,6 +65,43 @@ const paymentOrderSchema = new mongoose.Schema(
     netAmountINR: {
       type: Number,
       default: 0,
+    },
+    feeSource: {
+      type: String,
+      enum: [
+        "cashfree_settlement_api",
+        "cashfree_payment_api",
+        "cashfree_webhook",
+        "estimated_pending_settlement",
+        "dev_sandbox",
+      ],
+      default: "estimated_pending_settlement",
+    },
+    feeReconciled: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    feeReconciledAt: {
+      type: Date,
+      default: null,
+    },
+    coinsCredited: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    coinsCreditedAt: {
+      type: Date,
+      default: null,
+    },
+    refundedAmountINR: {
+      type: Number,
+      default: 0,
+    },
+    refundStatus: {
+      type: String,
+      default: null,
     },
     bankReference: {
       type: String,

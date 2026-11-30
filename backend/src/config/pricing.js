@@ -1,13 +1,18 @@
 /**
  * Central pricing and monetization configuration for RoseSparke Backend.
  *
- * 100% Backend-Authoritative Net-Amount Split:
- * - Payment deposits deduct Cashfree PG fee (default 2.5%, configurable via CASHFREE_FEE_PERCENT / CASHFREE_UPI_FEE_PERCENT)
- *   to compute exact Net INR credited to User.walletNetValueINR.
- * - Call billing splits exact Net INR spent across:
+ * 100% Backend-Authoritative Net-Amount Split & Per-Second Billing:
+ * - Payment deposits sync Cashfree's exact transaction fee/commission directly from Cashfree
+ *   Settlements/Payments API (or webhook) to compute exact Net INR credited to User.walletNetValueINR.
+ * - Paid call spend splits exact Net INR across 3 parts:
  *   * Host Share: SPLIT_HOST_PERCENT (default 70%)
  *   * Admin Share: SPLIT_ADMIN_PERCENT (default 25%, assigned exact rounding remainder)
  *   * Rewards Fund: SPLIT_REWARDS_PERCENT (default 5%)
+ * - Reward-coin call spend splits directly in a 3:2 ratio with ZERO feedback loop back to Rewards:
+ *   * Host Share: 60% (3/5) — ₹3 out of every ₹5
+ *   * Admin Share: 40% (2/5) — ₹2 out of every ₹5
+ *   * Rewards Fund: 0%
+ * - Per-second billing charges users strictly for exact seconds talked so zero coins or time are wasted.
  */
 
 export function round2(value) {
@@ -29,6 +34,9 @@ function parseEnvPercent(envKey, defaultValue) {
   return parsed;
 }
 
+export const REWARD_SPLIT_HOST_PERCENT = 60; // 3/5 of reward spend -> ₹3 per ₹5
+export const REWARD_SPLIT_ADMIN_PERCENT = 40; // 2/5 of reward spend -> ₹2 per ₹5
+
 export function getSplitConfig() {
   const hostPercent = parseEnvPercent("SPLIT_HOST_PERCENT", 70);
   const adminPercent = parseEnvPercent("SPLIT_ADMIN_PERCENT", 25);
@@ -46,6 +54,8 @@ export function getSplitConfig() {
     hostPercent,
     adminPercent,
     rewardsPercent,
+    rewardSpendHostPercent: REWARD_SPLIT_HOST_PERCENT,
+    rewardSpendAdminPercent: REWARD_SPLIT_ADMIN_PERCENT,
     cashfreeFeePercent,
   };
 }
@@ -61,14 +71,17 @@ export const SPLIT_REWARDS_PERCENT = initialSplitConfig.rewardsPercent;
 export const COIN_TO_INR_RATIO = 840 / 5400; // ~0.15555555555555556 INR per coin
 export const INR_TO_COIN_RATIO = 5400 / 840; // ~6.428571428571429 coins per INR
 
+export const AUDIO_COINS_PER_MINUTE = 50;
+export const VIDEO_COINS_PER_MINUTE = 90;
+
 export const rechargePackages = [
-  { id: 1, priceINR: 29, coins: 150, audioMinutes: 3, videoMinutes: 1.5, label: "Starter" },
-  { id: 2, priceINR: 59, coins: 320, audioMinutes: 6.5, videoMinutes: 3.5, label: "Basic" },
-  { id: 3, priceINR: 99, coins: 580, audioMinutes: 12, videoMinutes: 6.5, label: "Popular", highlight: true },
-  { id: 4, priceINR: 199, coins: 1250, audioMinutes: 25, videoMinutes: 14, label: "Value" },
-  { id: 5, priceINR: 499, coins: 3300, audioMinutes: 66, videoMinutes: 37, label: "Pro" },
+  { id: 1, priceINR: 29, coins: 150, audioMinutes: 3, videoMinutes: 1.67, label: "Starter" },
+  { id: 2, priceINR: 59, coins: 320, audioMinutes: 6.4, videoMinutes: 3.55, label: "Basic" },
+  { id: 3, priceINR: 99, coins: 580, audioMinutes: 11.6, videoMinutes: 6.43, label: "Popular", highlight: true },
+  { id: 4, priceINR: 199, coins: 1250, audioMinutes: 25, videoMinutes: 13.88, label: "Value" },
+  { id: 5, priceINR: 499, coins: 3300, audioMinutes: 66, videoMinutes: 36.67, label: "Pro" },
   { id: 6, priceINR: 999, coins: 7200, audioMinutes: 144, videoMinutes: 80, label: "VIP" },
-  { id: 7, priceINR: 1999, coins: 16000, audioMinutes: 320, videoMinutes: 177, label: "Elite" },
+  { id: 7, priceINR: 1999, coins: 16000, audioMinutes: 320, videoMinutes: 177.77, label: "Elite" },
 ];
 
 export function findRechargePackage(packId) {
@@ -85,32 +98,70 @@ export function findRechargePackage(packId) {
 
 /**
  * Computes Cashfree PG fee & exact Net INR received for a verified gross deposit.
+ * Prefers exactFeeINR fetched directly from Cashfree Settlement/Payment API.
+ * Falls back to UPI 0% (or configured CASHFREE_UPI_FEE_PERCENT) / CASHFREE_FEE_PERCENT
+ * only while settlement is pending.
  */
 export function calculatePaymentNetBreakdown(
   grossAmountINR,
   paymentGroup = null,
-  { exactFeeINR = null } = {}
+  {
+    exactFeeINR = null,
+    serviceChargeINR = null,
+    serviceTaxINR = null,
+    feeSource = null,
+    defaultUpiZero = false,
+  } = {}
 ) {
   const gross = round2(Math.max(0, Number(grossAmountINR) || 0));
   let feePct = parseEnvPercent("CASHFREE_FEE_PERCENT", 2.5);
 
   const isUpi = Boolean(paymentGroup && /upi/i.test(String(paymentGroup)));
   const rawUpiFee = process.env.CASHFREE_UPI_FEE_PERCENT;
-  if (isUpi && rawUpiFee !== undefined && rawUpiFee !== null && String(rawUpiFee).trim() !== "") {
-    const parsedUpiFee = Number(rawUpiFee);
-    if (Number.isFinite(parsedUpiFee) && parsedUpiFee >= 0 && parsedUpiFee < 100) {
-      feePct = parsedUpiFee;
+  if (isUpi) {
+    if (rawUpiFee !== undefined && rawUpiFee !== null && String(rawUpiFee).trim() !== "") {
+      const parsedUpiFee = Number(rawUpiFee);
+      if (Number.isFinite(parsedUpiFee) && parsedUpiFee >= 0 && parsedUpiFee < 100) {
+        feePct = parsedUpiFee;
+      }
+    } else if (defaultUpiZero) {
+      feePct = 0;
     }
   }
 
   let gatewayFeePercent = feePct;
   let gatewayFeeINR;
+  let resolvedServiceCharge = 0;
+  let resolvedServiceTax = 0;
+  let resolvedFeeSource = feeSource || "estimated_pending_settlement";
+  let feeReconciled = false;
 
-  if (exactFeeINR !== null && exactFeeINR !== undefined && Number.isFinite(Number(exactFeeINR)) && Number(exactFeeINR) >= 0) {
+  if (
+    exactFeeINR !== null &&
+    exactFeeINR !== undefined &&
+    Number.isFinite(Number(exactFeeINR)) &&
+    Number(exactFeeINR) >= 0
+  ) {
     gatewayFeeINR = round2(Math.min(gross, Number(exactFeeINR)));
     gatewayFeePercent = gross > 0 ? round2((gatewayFeeINR / gross) * 100) : 0;
+    resolvedServiceCharge =
+      serviceChargeINR !== null &&
+      serviceChargeINR !== undefined &&
+      Number.isFinite(Number(serviceChargeINR))
+        ? round2(Math.max(0, Number(serviceChargeINR)))
+        : gatewayFeeINR;
+    resolvedServiceTax =
+      serviceTaxINR !== null &&
+      serviceTaxINR !== undefined &&
+      Number.isFinite(Number(serviceTaxINR))
+        ? round2(Math.max(0, Number(serviceTaxINR)))
+        : 0;
+    resolvedFeeSource = feeSource || "cashfree_settlement_api";
+    feeReconciled = true;
   } else {
     gatewayFeeINR = round2(gross * (gatewayFeePercent / 100));
+    resolvedServiceCharge = gatewayFeeINR;
+    resolvedServiceTax = 0;
   }
 
   const netAmountINR = round2(Math.max(0, gross - gatewayFeeINR));
@@ -118,13 +169,18 @@ export function calculatePaymentNetBreakdown(
   return {
     grossAmountINR: gross,
     gatewayFeePercent,
+    serviceChargeINR: resolvedServiceCharge,
+    serviceTaxINR: resolvedServiceTax,
     gatewayFeeINR,
     netAmountINR,
+    feeSource: resolvedFeeSource,
+    feeReconciled,
   };
 }
 
 /**
- * Splits net INR spent during a call strictly according to configured Host/Admin/Rewards percentages.
+ * Splits PAID net INR spent during a call strictly according to configured Host/Admin/Rewards percentages
+ * (default 70% Host / 25% Admin / 5% Rewards).
  * Assigns any rounding remainder to Admin share so host + admin + rewards === netSpentINR to the exact paisa.
  */
 export function calculateNetAmountSplit(netSpentINR, { gatewayFeeShareINR = 0 } = {}) {
@@ -145,6 +201,102 @@ export function calculateNetAmountSplit(netSpentINR, { gatewayFeeShareINR = 0 } 
   };
 }
 
+/**
+ * Splits REWARD-COIN net INR spent during a call directly in a 3:2 ratio
+ * (60% Host / 40% Admin / 0% Rewards) — preventing any infinite loop back into the Rewards pool.
+ * For every ₹5 spent from rewards: ₹3 goes to Host and ₹2 goes to Admin.
+ */
+export function calculateRewardAmountSplit(rewardNetSpentINR) {
+  const net = round2(Math.max(0, Number(rewardNetSpentINR) || 0));
+  const hostEarningsRupees = round2(net * (REWARD_SPLIT_HOST_PERCENT / 100));
+  const adminCommissionRupees = round2(net - hostEarningsRupees);
+
+  return {
+    rewardNetSpentINR: net,
+    hostEarningsRupees,
+    adminCommissionRupees,
+    rewardsRupees: 0,
+  };
+}
+
+/**
+ * Combines PAID net spend (70% Host / 25% Admin / 5% Rewards) and
+ * REWARD net spend (60% Host / 40% Admin / 0% Rewards) with exact paisa reconciliation.
+ */
+export function calculateCombinedCallSplit({
+  paidNetSpentINR = 0,
+  rewardNetSpentINR = 0,
+  gatewayFeeShareINR = 0,
+} = {}) {
+  const paidSplit = calculateNetAmountSplit(paidNetSpentINR, { gatewayFeeShareINR });
+  const rewardSplit = calculateRewardAmountSplit(rewardNetSpentINR);
+
+  const netSpentINR = round2(paidSplit.netSpentINR + rewardSplit.rewardNetSpentINR);
+  const hostEarningsRupees = round2(
+    paidSplit.hostEarningsRupees + rewardSplit.hostEarningsRupees
+  );
+  const adminCommissionRupees = round2(
+    paidSplit.adminCommissionRupees + rewardSplit.adminCommissionRupees
+  );
+  const rewardsRupees = paidSplit.rewardsRupees;
+
+  return {
+    paidNetSpentINR: paidSplit.netSpentINR,
+    rewardNetSpentINR: rewardSplit.rewardNetSpentINR,
+    netSpentINR,
+    hostEarningsRupees,
+    adminCommissionRupees,
+    rewardsRupees,
+    gatewayRupees: paidSplit.gatewayRupees,
+  };
+}
+
+function isVideoCallType(callType) {
+  return ["video", "videocall"].includes(String(callType || "").trim().toLowerCase());
+}
+
+export function getCallCoinsForMinute(callType = "voice", _minuteIndex = 1) {
+  const isVideo = isVideoCallType(callType);
+  return isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE;
+}
+
+export function getCallCoinsPerSecond(callType = "voice", customRate = null) {
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1);
+  return Number((ratePerMin / 60).toFixed(6));
+}
+
+/**
+ * Cumulative coins charged for `durationSeconds` under per-second billing.
+ * Uses exact cumulative Math.ceil((seconds * ratePerMin) / 60) so there is zero drift:
+ * - Video (90/min = 1.5/s): 1s=2, 2s=3, 10s=15, 60s=90, 100s=150
+ * - Audio (50/min = 5/6/s): 1s=1, 6s=5, 30s=25, 60s=50, 180s=150
+ */
+export function getCallCoinsForSeconds(callType = "voice", durationSeconds = 0, customRate = null) {
+  const secs = Math.max(0, Math.floor(Number(durationSeconds) || 0));
+  if (secs <= 0) return 0;
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1);
+  if (ratePerMin <= 0) return 0;
+  return Math.max(1, Math.ceil((secs * ratePerMin) / 60));
+}
+
+/**
+ * Minimum coins required to start a call (at least 1 second of talktime).
+ * Audio: 1 coin, Video: 2 coins.
+ */
+export function getMinCoinsToStartCall(callType = "voice", customRate = null) {
+  return getCallCoinsForSeconds(callType, 1, customRate);
+}
+
+/**
+ * Exact maximum whole seconds affordable for a given coinBalance under per-second billing.
+ */
+export function getMaxSecondsForCoins(coinBalance, callType = "voice", customRate = null) {
+  const balance = Math.max(0, Number(coinBalance) || 0);
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1);
+  if (balance <= 0 || ratePerMin <= 0) return 0;
+  return Math.floor((balance * 60) / ratePerMin);
+}
+
 const audioRefBreakdown = calculatePaymentNetBreakdown(500);
 const audioRefSplit = calculateNetAmountSplit(audioRefBreakdown.netAmountINR, {
   gatewayFeeShareINR: audioRefBreakdown.gatewayFeeINR,
@@ -155,11 +307,16 @@ const videoRefSplit = calculateNetAmountSplit(videoRefBreakdown.netAmountINR, {
 });
 
 export const callPricing = {
-  audioCoinsPerMinute: 50,
-  videoCoinsPerMinute: 90,
+  billingMode: "per-second",
+  audioCoinsPerMinute: AUDIO_COINS_PER_MINUTE,
+  videoCoinsPerMinute: VIDEO_COINS_PER_MINUTE,
+  audioCoinsPerSecond: getCallCoinsPerSecond("audio"),
+  videoCoinsPerSecond: getCallCoinsPerSecond("video"),
+  audioMinCoinsToStart: getMinCoinsToStartCall("audio"),
+  videoMinCoinsToStart: getMinCoinsToStartCall("video"),
 
-  audio3MinCoins: 150,
-  video3MinCoins: 270,
+  audio3MinCoins: AUDIO_COINS_PER_MINUTE * 3,
+  video3MinCoins: VIDEO_COINS_PER_MINUTE * 3,
 
   standardPackPriceINR: 99,
   standardPackCoins: 580,
@@ -189,6 +346,8 @@ export const callPricing = {
   providerPercentage: SPLIT_HOST_PERCENT,
   platformPercentage: SPLIT_ADMIN_PERCENT,
   rewardsPercentage: SPLIT_REWARDS_PERCENT,
+  rewardHostPercentage: REWARD_SPLIT_HOST_PERCENT,
+  rewardAdminPercentage: REWARD_SPLIT_ADMIN_PERCENT,
   cashfreePercentage: CASHFREE_FEE_PERCENT,
 };
 
@@ -202,18 +361,9 @@ export function convertINRToCoins(inr) {
   return Math.round(r * INR_TO_COIN_RATIO);
 }
 
-function isVideoCallType(callType) {
-  return ["video", "videocall"].includes(String(callType || "").trim().toLowerCase());
-}
-
-export function getCallCoinsForMinute(callType = "voice", _minuteIndex = 1) {
-  const isVideo = isVideoCallType(callType);
-  return isVideo ? callPricing.videoCoinsPerMinute : callPricing.audioCoinsPerMinute;
-}
-
 export function getMinuteBilling(callType = "voice", _minuteIndex = 1, { netSpentINR = null } = {}) {
   const isVideo = isVideoCallType(callType);
-  const coins = isVideo ? callPricing.videoCoinsPerMinute : callPricing.audioCoinsPerMinute;
+  const coins = isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE;
 
   let split;
   let inrValue;
@@ -257,15 +407,24 @@ export function calculateCallBilling({
   isConnected = true,
   customRate = null,
   netSpentINR = null,
+  paidNetSpentINR = null,
+  rewardNetSpentINR = null,
 }) {
-  if (!isConnected || durationSeconds <= 0) {
+  const billedSeconds = Math.max(0, Math.floor(Number(durationSeconds) || 0));
+
+  if (!isConnected || billedSeconds <= 0) {
     return {
+      billingMode: "per-second",
       ratePerMin: 0,
+      coinsPerSecond: 0,
+      billedSeconds: 0,
       billedMinutes: 0,
       durationSeconds: 0,
       coinsDeducted: 0,
       customerAmount: 0,
       netBilledRupees: 0,
+      paidNetBilledRupees: 0,
+      rewardNetBilledRupees: 0,
       providerAmount: 0,
       platformAmount: 0,
       rewardsAmount: 0,
@@ -285,36 +444,58 @@ export function calculateCallBilling({
   }
 
   const isVideo = isVideoCallType(callType);
-  const ratePerMin = customRate ?? (isVideo ? callPricing.videoCoinsPerMinute : callPricing.audioCoinsPerMinute);
-  const billedMinutes = Math.max(1, Math.ceil(durationSeconds / 60));
-  const coinsDeducted = billedMinutes * ratePerMin;
+  const ratePerMin = customRate ?? (isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE);
+  const coinsPerSecond = getCallCoinsPerSecond(callType, ratePerMin);
+  const billedMinutes = Number((billedSeconds / 60).toFixed(2));
+  const coinsDeducted = getCallCoinsForSeconds(callType, billedSeconds, ratePerMin);
 
   let customerAmount;
   let gatewayAmount = 0;
   let split;
+  let resolvedPaidNet = 0;
+  let resolvedRewardNet = 0;
 
-  if (netSpentINR !== null && netSpentINR !== undefined && Number.isFinite(Number(netSpentINR))) {
+  if (
+    (paidNetSpentINR !== null && paidNetSpentINR !== undefined && Number.isFinite(Number(paidNetSpentINR))) ||
+    (rewardNetSpentINR !== null && rewardNetSpentINR !== undefined && Number.isFinite(Number(rewardNetSpentINR)))
+  ) {
+    split = calculateCombinedCallSplit({
+      paidNetSpentINR: Number(paidNetSpentINR) || 0,
+      rewardNetSpentINR: Number(rewardNetSpentINR) || 0,
+    });
+    customerAmount = split.netSpentINR;
+    resolvedPaidNet = split.paidNetSpentINR;
+    resolvedRewardNet = split.rewardNetSpentINR;
+    gatewayAmount = 0;
+  } else if (netSpentINR !== null && netSpentINR !== undefined && Number.isFinite(Number(netSpentINR))) {
     split = calculateNetAmountSplit(netSpentINR);
     customerAmount = split.netSpentINR;
+    resolvedPaidNet = split.netSpentINR;
     gatewayAmount = 0;
   } else {
     const grossRatePerMin = isVideo ? 840 / 60 : 500 / 60;
-    const grossEstimate = round2(billedMinutes * grossRatePerMin);
+    const grossEstimate = round2((billedSeconds / 60) * grossRatePerMin);
     const paymentBreakdown = calculatePaymentNetBreakdown(grossEstimate);
     split = calculateNetAmountSplit(paymentBreakdown.netAmountINR, {
       gatewayFeeShareINR: paymentBreakdown.gatewayFeeINR,
     });
     customerAmount = grossEstimate;
+    resolvedPaidNet = split.netSpentINR;
     gatewayAmount = paymentBreakdown.gatewayFeeINR;
   }
 
   return {
+    billingMode: "per-second",
     ratePerMin,
+    coinsPerSecond,
+    billedSeconds,
     billedMinutes,
-    durationSeconds,
+    durationSeconds: billedSeconds,
     coinsDeducted,
     customerAmount,
     netBilledRupees: split.netSpentINR,
+    paidNetBilledRupees: resolvedPaidNet,
+    rewardNetBilledRupees: resolvedRewardNet,
     providerAmount: split.hostEarningsRupees,
     platformAmount: split.adminCommissionRupees,
     rewardsAmount: split.rewardsRupees,
@@ -335,16 +516,20 @@ export function calculateCallBilling({
 
 export function canStartCall(coinBalance, callType = "voice", customRate = null) {
   const isVideo = isVideoCallType(callType);
-  const minRequired =
-    customRate ?? (isVideo ? callPricing.videoCoinsPerMinute : callPricing.audioCoinsPerMinute);
-  const balance = Number(coinBalance) || 0;
+  const ratePerMin =
+    customRate ?? (isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE);
+  const minRequired = getMinCoinsToStartCall(callType, ratePerMin);
+  const balance = Math.max(0, Number(coinBalance) || 0);
+  const maxDurationSeconds = getMaxSecondsForCoins(balance, callType, ratePerMin);
 
   return {
     canStart: balance >= minRequired,
     minRequired,
-    ratePerMin: minRequired,
+    ratePerMin,
+    coinsPerSecond: getCallCoinsPerSecond(callType, ratePerMin),
     currentBalance: balance,
-    requiredFor3Min: minRequired * 3,
+    maxDurationSeconds,
+    requiredFor3Min: ratePerMin * 3,
   };
 }
 
@@ -355,16 +540,26 @@ export default {
   SPLIT_HOST_PERCENT,
   SPLIT_ADMIN_PERCENT,
   SPLIT_REWARDS_PERCENT,
+  REWARD_SPLIT_HOST_PERCENT,
+  REWARD_SPLIT_ADMIN_PERCENT,
+  AUDIO_COINS_PER_MINUTE,
+  VIDEO_COINS_PER_MINUTE,
   COIN_TO_INR_RATIO,
   INR_TO_COIN_RATIO,
   rechargePackages,
   findRechargePackage,
   calculatePaymentNetBreakdown,
   calculateNetAmountSplit,
+  calculateRewardAmountSplit,
+  calculateCombinedCallSplit,
   callPricing,
   convertCoinsToINR,
   convertINRToCoins,
   getCallCoinsForMinute,
+  getCallCoinsPerSecond,
+  getCallCoinsForSeconds,
+  getMinCoinsToStartCall,
+  getMaxSecondsForCoins,
   getMinuteBilling,
   calculateCallBilling,
   canStartCall,

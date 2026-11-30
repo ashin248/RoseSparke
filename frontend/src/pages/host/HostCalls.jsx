@@ -27,9 +27,11 @@ function HostCallsContent(props) {
   const localVideoRef = props.localVideoRef;
   const localStreamRef = props.localStreamRef;
   const remoteCallerVideoRef = props.remoteCallerVideoRef;
+  const attachRemoteCallerVideo = props.attachRemoteCallerVideo;
   const cameraActive = props.cameraActive ?? false;
   const cameraInUseConflict = props.cameraInUseConflict ?? false;
   const hasRemoteCallerStream = props.hasRemoteCallerStream ?? false;
+  const hasRemoteCallerVideo = props.hasRemoteCallerVideo;
   const isReconnecting = props.isReconnecting ?? false;
   const isVideoOff = props.isVideoOff ?? false;
   const isFrontCamera = props.isFrontCamera ?? true;
@@ -81,9 +83,11 @@ function HostCallsContent(props) {
       localVideoRef={localVideoRef}
       localStreamRef={localStreamRef}
       remoteCallerVideoRef={remoteCallerVideoRef}
+      attachRemoteCallerVideo={attachRemoteCallerVideo}
       cameraActive={cameraActive}
       cameraInUseConflict={cameraInUseConflict}
       hasRemoteCallerStream={hasRemoteCallerStream}
+      hasRemoteCallerVideo={hasRemoteCallerVideo}
       isReconnecting={isReconnecting}
       isVideoOff={isVideoOff}
       isFrontCamera={isFrontCamera}
@@ -143,9 +147,11 @@ function HostCallsStandalone(props) {
   const localVideoRef = props.localVideoRef ?? d?.hostWebRTC?.localVideoRef;
   const localStreamRef = props.localStreamRef ?? d?.hostWebRTC?.localStreamRef;
   const remoteCallerVideoRef = props.remoteCallerVideoRef ?? d?.hostWebRTC?.remoteCallerVideoRef;
+  const attachRemoteCallerVideo = props.attachRemoteCallerVideo ?? d?.hostWebRTC?.attachRemoteCallerVideo;
   const cameraActive = props.cameraActive ?? d?.hostWebRTC?.cameraActive ?? false;
   const cameraInUseConflict = props.cameraInUseConflict ?? d?.hostWebRTC?.cameraInUseConflict ?? false;
   const hasRemoteCallerStream = props.hasRemoteCallerStream ?? d?.hostWebRTC?.hasRemoteCallerStream ?? false;
+  const hasRemoteCallerVideo = props.hasRemoteCallerVideo ?? d?.hostWebRTC?.hasRemoteCallerVideo;
   const isReconnecting = props.isReconnecting ?? d?.hostWebRTC?.isReconnecting ?? false;
   const isVideoOff = props.isVideoOff ?? d?.hostWebRTC?.isVideoOff ?? false;
   const isFrontCamera = props.isFrontCamera ?? d?.hostWebRTC?.isFrontCamera ?? true;
@@ -219,9 +225,11 @@ function HostCallsStandalone(props) {
         localVideoRef={localVideoRef}
         localStreamRef={localStreamRef}
         remoteCallerVideoRef={remoteCallerVideoRef}
+        attachRemoteCallerVideo={attachRemoteCallerVideo}
         cameraActive={cameraActive}
         cameraInUseConflict={cameraInUseConflict}
         hasRemoteCallerStream={hasRemoteCallerStream}
+        hasRemoteCallerVideo={hasRemoteCallerVideo}
         isReconnecting={isReconnecting}
         isVideoOff={isVideoOff}
         isFrontCamera={isFrontCamera}

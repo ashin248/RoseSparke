@@ -240,14 +240,103 @@ export async function refundRewardFundINR(amountINR) {
 }
 
 /**
+ * Atomically adjusts gateway fees and net deposits when Cashfree Settlement API / Webhook
+ * reconciles the exact commission against an initial checkout estimate.
+ */
+export async function adjustLedgerSettlementFeeDelta({
+  feeDeltaINR = 0,
+  netDeltaINR = 0,
+} = {}) {
+  const feeDelta = round2(Number(feeDeltaINR) || 0);
+  const netDelta = round2(Number(netDeltaINR) || 0);
+  if (feeDelta === 0 && netDelta === 0) {
+    return getMainLedger();
+  }
+
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    [
+      {
+        $set: {
+          key: "main",
+          totalGatewayFeesINR: {
+            $max: [
+              0,
+              { $round: [{ $add: [{ $ifNull: ["$totalGatewayFeesINR", 0] }, feeDelta] }, 2] },
+            ],
+          },
+          totalNetDepositsINR: {
+            $max: [
+              0,
+              { $round: [{ $add: [{ $ifNull: ["$totalNetDepositsINR", 0] }, netDelta] }, 2] },
+            ],
+          },
+        },
+      },
+    ],
+    { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
+ * Atomically reduces deposit totals when a Cashfree payment refund succeeds.
+ */
+export async function recordRefundInLedger({
+  refundedGrossINR = 0,
+  refundedFeeINR = 0,
+  refundedNetINR = 0,
+} = {}) {
+  const gross = round2(Math.max(0, Number(refundedGrossINR) || 0));
+  const fee = round2(Math.max(0, Number(refundedFeeINR) || 0));
+  const net = round2(Math.max(0, Number(refundedNetINR) || 0));
+  if (gross === 0 && fee === 0 && net === 0) {
+    return getMainLedger();
+  }
+
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    [
+      {
+        $set: {
+          key: "main",
+          totalGrossDepositsINR: {
+            $max: [
+              0,
+              { $round: [{ $subtract: [{ $ifNull: ["$totalGrossDepositsINR", 0] }, gross] }, 2] },
+            ],
+          },
+          totalGatewayFeesINR: {
+            $max: [
+              0,
+              { $round: [{ $subtract: [{ $ifNull: ["$totalGatewayFeesINR", 0] }, fee] }, 2] },
+            ],
+          },
+          totalNetDepositsINR: {
+            $max: [
+              0,
+              { $round: [{ $subtract: [{ $ifNull: ["$totalNetDepositsINR", 0] }, net] }, 2] },
+            ],
+          },
+        },
+      },
+    ],
+    { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
  * Atomically reserves Admin withdrawable balance into totalAdminPendingWithdrawINR.
+ * Ensures withdrawable balance covers both the withdrawal amount AND estimated Cashfree transfer fee.
  * Returns null if insufficient withdrawable balance.
  */
-export async function reserveAdminWithdrawalINR(amountINR) {
+export async function reserveAdminWithdrawalINR(amountINR, estimatedFeeINR = 0) {
   const amt = round2(Math.max(0, Number(amountINR) || 0));
+  const feeBuffer = round2(Math.max(0, Number(estimatedFeeINR) || 0));
   if (amt <= 0) return null;
 
   await getMainLedger();
+
+  const requiredTotal = round2(amt + feeBuffer);
 
   const withdrawableExpr = {
     $round: [
@@ -270,7 +359,7 @@ export async function reserveAdminWithdrawalINR(amountINR) {
   return PlatformLedger.findOneAndUpdate(
     {
       key: "main",
-      $expr: { $gte: [withdrawableExpr, amt] },
+      $expr: { $gte: [withdrawableExpr, requiredTotal] },
     },
     [
       {

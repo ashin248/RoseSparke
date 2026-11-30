@@ -228,13 +228,18 @@ export class WebRTCManager {
       console.log("[WebRTC] Received remote track:", event.track?.kind);
       if (event.streams && event.streams[0]) {
         this.remoteStream = event.streams[0];
+        if (event.track && !this.remoteStream.getTracks().some((t) => t.id === event.track.id)) {
+          this.remoteStream.addTrack(event.track);
+        }
       } else if (event.track) {
         this.remoteStream = this.remoteStream || new MediaStream();
-        this.remoteStream.addTrack(event.track);
+        if (!this.remoteStream.getTracks().some((t) => t.id === event.track.id)) {
+          this.remoteStream.addTrack(event.track);
+        }
       }
 
       if (this.remoteStream && this.onRemoteStream) {
-        this.onRemoteStream(this.remoteStream);
+        this.onRemoteStream(this.remoteStream, event.track || null);
       }
     };
 
@@ -485,35 +490,92 @@ export class WebRTCManager {
   }
 
   /**
-   * Replace an outgoing audio or video track on the active RTCPeerConnection
+   * Renegotiate SDP after adding/upgrading a local media track (e.g., enabling camera mid-call)
    */
-  async replaceTrack(newTrack) {
+  async renegotiateMedia() {
+    if (this.isClosed || !this.peerConnection || !this.peerId) return false;
+    if (this.peerConnection.signalingState !== "stable") return false;
+    try {
+      const offer = await this.peerConnection.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+      });
+      if (this.isClosed || !this.peerConnection) return false;
+      await this.peerConnection.setLocalDescription(offer);
+      socketService.sendRenegotiateOffer({
+        to: this.peerId,
+        offer,
+        callId: this.callId,
+        iceRestart: false,
+      });
+      return true;
+    } catch (err) {
+      console.warn("[WebRTC] Media renegotiation failed:", err?.message || err);
+      return false;
+    }
+  }
+
+  /**
+   * Replace an outgoing audio or video track on the active RTCPeerConnection.
+   * Automatically upgrades recvonly transceivers or adds a new track and renegotiates SDP if needed.
+   */
+  async replaceTrack(newTrack, { renegotiateIfNeeded = true } = {}) {
     if (!this.peerConnection || !newTrack) return false;
+
+    const transceivers =
+      typeof this.peerConnection.getTransceivers === "function"
+        ? this.peerConnection.getTransceivers()
+        : [];
+
+    const matchedTransceiver = transceivers.find(
+      (t) =>
+        t.sender?.track?.kind === newTrack.kind ||
+        t.receiver?.track?.kind === newTrack.kind
+    );
 
     const senders =
       typeof this.peerConnection.getSenders === "function"
         ? this.peerConnection.getSenders()
         : [];
 
-    let sender = senders.find((s) => s.track?.kind === newTrack.kind);
+    const sender =
+      senders.find((s) => s.track?.kind === newTrack.kind) ||
+      matchedTransceiver?.sender ||
+      null;
 
-    if (!sender && typeof this.peerConnection.getTransceivers === "function") {
-      const transceiver = this.peerConnection
-        .getTransceivers()
-        .find(
-          (t) =>
-            t.sender?.track?.kind === newTrack.kind ||
-            t.receiver?.track?.kind === newTrack.kind
-        );
-      sender = transceiver?.sender;
+    if (sender && typeof sender.replaceTrack === "function") {
+      await sender.replaceTrack(newTrack);
+      let needsRenegotiation = false;
+      if (
+        matchedTransceiver &&
+        (matchedTransceiver.direction === "recvonly" ||
+          matchedTransceiver.direction === "inactive")
+      ) {
+        try {
+          matchedTransceiver.direction = "sendrecv";
+          needsRenegotiation = true;
+        } catch (err) {
+          console.warn("[WebRTC] Unable to update transceiver direction:", err);
+        }
+      }
+      if (needsRenegotiation && renegotiateIfNeeded) {
+        await this.renegotiateMedia();
+      }
+      return true;
     }
 
-    if (!sender || typeof sender.replaceTrack !== "function") {
+    // No sender/transceiver existed for this kind yet (e.g. started audio-only) — add track and renegotiate
+    try {
+      const targetStream = this.localStream || new MediaStream([newTrack]);
+      this.peerConnection.addTrack(newTrack, targetStream);
+      if (renegotiateIfNeeded) {
+        await this.renegotiateMedia();
+      }
+      return true;
+    } catch (err) {
+      console.warn("[WebRTC] Failed adding new track to peer connection:", err);
       return false;
     }
-
-    await sender.replaceTrack(newTrack);
-    return true;
   }
 
   /**

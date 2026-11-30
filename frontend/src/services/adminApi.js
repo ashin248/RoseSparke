@@ -329,6 +329,20 @@ export const adminApi = {
     });
     return parseAdminResponse(res);
   },
+
+  async reconcileSettlements(limit = 50) {
+    const token = adminTokenStorage.get();
+    const res = await fetchApi("/payments/reconcile-settlements", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: "include",
+      body: JSON.stringify({ limit }),
+    });
+    return parseAdminResponse(res);
+  },
 };
 
 export default adminApi;

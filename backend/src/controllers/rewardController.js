@@ -156,6 +156,15 @@ export const claimReward = async (req, res, next) => {
                   2,
                 ],
               },
+              rewardCoinBalance: {
+                $add: [{ $ifNull: ["$rewardCoinBalance", 0] }, coinsAdded],
+              },
+              rewardNetValueINR: {
+                $round: [
+                  { $add: [{ $ifNull: ["$rewardNetValueINR", 0] }, safeInrTransferred] },
+                  2,
+                ],
+              },
               lastActive: new Date(),
             },
           },

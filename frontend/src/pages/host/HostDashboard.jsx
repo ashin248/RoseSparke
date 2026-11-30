@@ -133,10 +133,12 @@ export function HostDashboard() {
     localVideoRef,
     localStreamRef,
     remoteCallerVideoRef,
+    attachRemoteCallerVideo,
     remoteAudioRef,
     cameraActive,
     cameraInUseConflict,
     hasRemoteCallerStream,
+    hasRemoteCallerVideo,
     isReconnecting,
     isMuted,
     isVideoOff,
@@ -242,9 +244,11 @@ export function HostDashboard() {
           localVideoRef={localVideoRef}
           localStreamRef={localStreamRef}
           remoteCallerVideoRef={remoteCallerVideoRef}
+          attachRemoteCallerVideo={attachRemoteCallerVideo}
           cameraActive={cameraActive}
           cameraInUseConflict={cameraInUseConflict}
           hasRemoteCallerStream={hasRemoteCallerStream}
+          hasRemoteCallerVideo={hasRemoteCallerVideo}
           isReconnecting={isReconnecting}
           isVideoOff={isVideoOff}
           isFrontCamera={isFrontCamera}

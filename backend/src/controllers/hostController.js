@@ -10,7 +10,8 @@ import { creditLedgerFromCall, getMainLedger } from "../models/PlatformLedger.js
 import {
   callPricing,
   getCallCoinsForMinute,
-  calculateNetAmountSplit,
+  getCallCoinsForSeconds,
+  calculateCombinedCallSplit,
   round2,
 } from "../config/pricing.js";
 import {
@@ -465,13 +466,24 @@ export const getHostDashboard = async (req, res, next) => {
       CallTransaction.find({
         hostId: String(host._id),
         createdAt: { $gte: startOfToday },
+        status: { $in: ["completed", "interrupted"] },
+        $or: [{ isSettled: true }, { isSettled: { $exists: false } }],
       }).sort({ createdAt: -1 }),
-      CallTransaction.find({ hostId: String(host._id) }).sort({ createdAt: -1 }).limit(25),
+      CallTransaction.find({
+        hostId: String(host._id),
+        status: { $in: ["completed", "interrupted"] },
+      })
+        .sort({ createdAt: -1 })
+        .limit(25),
       Payout.find({ recipientType: "host", hostId: host._id }).sort({ createdAt: -1 }).limit(10),
     ]);
 
     const todayEarnings = todayCalls.reduce((sum, c) => sum + (c.hostEarningsRupees || 0), 0);
-    const todayMinutes = todayCalls.reduce((sum, c) => sum + (c.billedMinutes || 0), 0);
+    const todaySeconds = todayCalls.reduce(
+      (sum, c) => sum + (Number(c.billedSeconds ?? c.durationSeconds) || 0),
+      0
+    );
+    const todayMinutes = Number((todaySeconds / 60).toFixed(2));
     const todayCoins = todayCalls.reduce((sum, c) => sum + (c.coinsDeducted || 0), 0);
     const hasProcessingPayout = recentPayouts.some((p) => p.status === "processing");
 
@@ -1347,37 +1359,53 @@ export const recordCallEnd = async (req, res, next) => {
 
     // Exclusive lock holder from this point onward
     const alreadyDeducted = preLockDoc ? Number(preLockDoc.coinsDeducted) || 0 : 0;
+    const alreadyRewardCoins = preLockDoc ? Number(preLockDoc.rewardCoinsDeducted) || 0 : 0;
+    const alreadyPaidCoins =
+      preLockDoc && preLockDoc.paidCoinsDeducted !== undefined && preLockDoc.paidCoinsDeducted !== null
+        ? Number(preLockDoc.paidCoinsDeducted) || 0
+        : Math.max(0, alreadyDeducted - alreadyRewardCoins);
+
     const alreadyNetINR = preLockDoc
       ? round2(Math.max(0, Number(preLockDoc.netBilledRupees) || 0))
       : 0;
+    const alreadyRewardNetINR = preLockDoc
+      ? round2(Math.min(alreadyNetINR, Math.max(0, Number(preLockDoc.rewardNetBilledRupees) || 0)))
+      : 0;
+    const alreadyPaidNetINR =
+      preLockDoc &&
+      preLockDoc.paidNetBilledRupees !== undefined &&
+      preLockDoc.paidNetBilledRupees !== null &&
+      (preLockDoc.paidNetBilledRupees > 0 || alreadyRewardNetINR > 0)
+        ? round2(Math.max(0, Number(preLockDoc.paidNetBilledRupees) || 0))
+        : round2(Math.max(0, alreadyNetINR - alreadyRewardNetINR));
 
-    let serverElapsedMinutes = null;
+    let serverElapsedSeconds = parsedDuration;
     if (preLockDoc && !isAdminRequester) {
       const rawStart = preLockDoc.startTime || preLockDoc.createdAt;
       const startMs = rawStart ? new Date(rawStart).getTime() : now.getTime();
-      const serverElapsedSeconds = Number.isFinite(startMs)
+      serverElapsedSeconds = Number.isFinite(startMs)
         ? Math.max(1, Math.round((now.getTime() - startMs) / 1000))
         : 1;
       authoritativeDurationSeconds = Math.min(
         Math.max(1, parsedDuration || serverElapsedSeconds),
         serverElapsedSeconds + 5
       );
-      serverElapsedMinutes = Math.max(1, Math.ceil(serverElapsedSeconds / 60));
     }
 
     const ratePerMin =
       effectiveCustomRate ?? getCallCoinsForMinute(normalizedCallType, 1);
-    const expectedMinutes =
+    const billableSeconds =
       preLockDoc && !isAdminRequester
-        ? serverElapsedMinutes
-        : parsedDuration > 0
-        ? Math.max(1, Math.ceil(parsedDuration / 60))
-        : 0;
-    const expectedCoins = expectedMinutes * ratePerMin;
+        ? Math.max(1, serverElapsedSeconds)
+        : Math.max(0, Math.floor(parsedDuration));
+    const expectedCoins = getCallCoinsForSeconds(normalizedCallType, billableSeconds, ratePerMin);
     const remainingCoinsToDeduct = Math.max(0, expectedCoins - alreadyDeducted);
 
     let extraCoins = 0;
-    let extraNetINR = 0;
+    let extraPaidCoins = 0;
+    let extraRewardCoins = 0;
+    let extraPaidNetINR = 0;
+    let extraRewardNetINR = 0;
     let callerRemainingBalance = callerUser?.coinBalance ?? null;
 
     if (callerUser && remainingCoinsToDeduct > 0) {
@@ -1387,7 +1415,10 @@ export const recordCallEnd = async (req, res, next) => {
         { allowPartial: true }
       );
       extraCoins = deduction.coinsDeducted || 0;
-      extraNetINR = deduction.netSpentINR || 0;
+      extraPaidCoins = deduction.paidCoinsDeducted || 0;
+      extraRewardCoins = deduction.rewardCoinsDeducted || 0;
+      extraPaidNetINR = deduction.paidNetSpentINR || 0;
+      extraRewardNetINR = deduction.rewardNetSpentINR || 0;
       callerRemainingBalance = deduction.currentBalance;
     } else if (callerUser) {
       const freshUser = await User.findById(callerUser._id).select("coinBalance").lean();
@@ -1395,21 +1426,19 @@ export const recordCallEnd = async (req, res, next) => {
     }
 
     const finalCoins = alreadyDeducted + extraCoins;
-    const finalNetINR = round2(alreadyNetINR + extraNetINR);
-    const paidMinutesEstimate =
-      extraCoins > 0
-        ? expectedMinutes
-        : remainingCoinsToDeduct === 0 && finalCoins > 0
-        ? Math.max(expectedMinutes, 1)
-        : finalCoins > 0
-        ? 1
-        : 0;
-    const finalBilledMinutes = Math.max(
-      Number(preLockDoc?.billedMinutes) || 0,
-      paidMinutesEstimate
-    );
+    const finalPaidCoins = alreadyPaidCoins + extraPaidCoins;
+    const finalRewardCoins = alreadyRewardCoins + extraRewardCoins;
+    const finalPaidNetINR = round2(alreadyPaidNetINR + extraPaidNetINR);
+    const finalRewardNetINR = round2(alreadyRewardNetINR + extraRewardNetINR);
 
-    const split = calculateNetAmountSplit(finalNetINR);
+    const finalBilledSeconds =
+      finalCoins > 0 ? Math.max(1, Number(preLockDoc?.billedSeconds) || billableSeconds) : 0;
+    const finalBilledMinutes = Number((finalBilledSeconds / 60).toFixed(2));
+
+    const split = calculateCombinedCallSplit({
+      paidNetSpentINR: finalPaidNetINR,
+      rewardNetSpentINR: finalRewardNetINR,
+    });
     const effectiveCoinRateINR =
       finalCoins > 0 ? Number((split.netSpentINR / finalCoins).toFixed(6)) : 0;
 
@@ -1423,8 +1452,14 @@ export const recordCallEnd = async (req, res, next) => {
           hostName: host.name,
           callType: normalizedCallType,
           durationSeconds: authoritativeDurationSeconds,
+          billedSeconds: finalBilledSeconds,
           billedMinutes: finalBilledMinutes,
+          billingMode: "per-second",
           coinsDeducted: finalCoins,
+          paidCoinsDeducted: finalPaidCoins,
+          rewardCoinsDeducted: finalRewardCoins,
+          paidNetBilledRupees: split.paidNetSpentINR,
+          rewardNetBilledRupees: split.rewardNetSpentINR,
           netBilledRupees: split.netSpentINR,
           totalBilledRupees: split.netSpentINR,
           effectiveCoinRateINR,
@@ -1445,14 +1480,27 @@ export const recordCallEnd = async (req, res, next) => {
 
     const updatedHost = await Host.findByIdAndUpdate(
       host._id,
-      {
-        $inc: {
-          earningsTotal: split.hostEarningsRupees,
-          earningsPending: split.hostEarningsRupees,
+      [
+        {
+          $set: {
+            isBusy: false,
+            currentCallWith: null,
+            earningsTotal: {
+              $round: [
+                { $add: [{ $ifNull: ["$earningsTotal", 0] }, split.hostEarningsRupees] },
+                2,
+              ],
+            },
+            earningsPending: {
+              $round: [
+                { $add: [{ $ifNull: ["$earningsPending", 0] }, split.hostEarningsRupees] },
+                2,
+              ],
+            },
+          },
         },
-        $set: { isBusy: false, currentCallWith: null },
-      },
-      { new: true }
+      ],
+      { new: true, updatePipeline: true }
     );
 
     await creditLedgerFromCall({
@@ -1462,12 +1510,14 @@ export const recordCallEnd = async (req, res, next) => {
     });
 
     let reward = null;
-    if (finalBilledMinutes >= 1 && callerUser?._id && !preLockDoc?.rewardIssued) {
+    if (finalBilledSeconds >= 60 && callerUser?._id && !preLockDoc?.rewardIssued) {
       reward = await createCappedCallReward({
         userId: callerUser._id,
         callId: effectiveCallId,
         hostName: host.name,
         billedMinutes: finalBilledMinutes,
+        billedSeconds: finalBilledSeconds,
+        coinsDeducted: finalCoins,
       }).catch((err) => {
         console.error("[recordCallEnd] Reward creation error:", err.message);
         return null;
@@ -1492,13 +1542,21 @@ export const recordCallEnd = async (req, res, next) => {
       }
       const settledPayload = {
         callId: effectiveCallId,
+        durationSeconds: authoritativeDurationSeconds,
+        billedSeconds: finalBilledSeconds,
         billedMinutes: finalBilledMinutes,
+        billingMode: "per-second",
         coinsDeducted: finalCoins,
+        paidCoinsDeducted: finalPaidCoins,
+        rewardCoinsDeducted: finalRewardCoins,
+        paidNetBilledRupees: split.paidNetSpentINR,
+        rewardNetBilledRupees: split.rewardNetSpentINR,
         netBilledRupees: split.netSpentINR,
         hostEarningsRupees: split.hostEarningsRupees,
         adminCommissionRupees: split.adminCommissionRupees,
         rewardsRupees: split.rewardsRupees,
         callerRemainingBalance,
+        hostWalletBalance: updatedHost?.earningsPending ?? null,
         rewardCreated: Boolean(reward),
         reward,
       };

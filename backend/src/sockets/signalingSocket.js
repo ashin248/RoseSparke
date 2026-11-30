@@ -5,7 +5,10 @@ import { Host } from "../models/Host.js";
 import { CallTransaction } from "../models/CallTransaction.js";
 import {
   getCallCoinsForMinute,
-  calculateNetAmountSplit,
+  getCallCoinsForSeconds,
+  getMinCoinsToStartCall,
+  getMaxSecondsForCoins,
+  calculateCombinedCallSplit,
   round2,
 } from "../config/pricing.js";
 import {
@@ -20,6 +23,8 @@ import { sanitizeSocketAvatarUrl } from "../utils/validationHelper.js";
  */
 const SERVER_INSTANCE_ID =
   process.env.SERVER_INSTANCE_ID || `srv_${process.pid}_${Date.now()}`;
+
+const DB_SYNC_INTERVAL_SECONDS = 5;
 
 const normalizeSocketServiceFields = (servicePreference, serviceType) => {
   const raw = String(servicePreference ?? serviceType ?? "Both").trim().toLowerCase();
@@ -72,7 +77,7 @@ const getSocketAuth = (socket) => {
 };
 
 /**
- * Server-Authoritative WebRTC Signaling & Call Heartbeat Session Manager
+ * Server-Authoritative WebRTC Signaling & Per-Second Call Billing Session Manager
  */
 export const initSignalingSocket = (io) => {
   if (
@@ -94,10 +99,10 @@ export const initSignalingSocket = (io) => {
   // callId -> { callId, callerId, callerName, callerSocketId, hostId, hostName, callType, createdAt }
   const pendingCalls = new Map();
 
-  // Server-Authoritative Active Call Sessions & Heartbeats
+  // Server-Authoritative Active Call Sessions & Per-Second Billing Heartbeats
   // callId -> Session
   const activeCallSessions = new Map();
-  // callId -> Promise (prevents concurrent start-session / call:accept double minute-1 deduction)
+  // callId -> Promise (prevents concurrent start-session / call:accept double deduction)
   const startingCallSessions = new Map();
   // userId -> callId
   const userActiveCalls = new Map();
@@ -166,36 +171,90 @@ export const initSignalingSocket = (io) => {
 
   /**
    * Stale Call Session Recovery Worker:
-   * Inspects MongoDB for active/in-progress calls abandoned due to backend restart or network drop.
-   * Atomically settles call billing up to last heartbeat, credits host earnings once, and resets Host isBusy flag.
+   * Inspects MongoDB ONLY for genuinely stale/abandoned in-progress calls (never live sessions
+   * tracked in `activeCallSessions` or `startingCallSessions`).
+   * - On startup (`isStartup: true`): recovers orphaned calls from the same static SERVER_INSTANCE_ID
+   *   as well as any call with a stale heartbeat (> 90s).
+   * - On periodic interval (`isStartup: false`): ONLY inspects calls whose `lastHeartbeat < staleThreshold`,
+   *   and explicitly skips any call currently active in memory.
    */
-  const recoverStaleCallSessions = async () => {
+  const recoverStaleCallSessions = async ({ isStartup = false } = {}) => {
     try {
       const staleThreshold = new Date(Date.now() - 90 * 1000); // 90 seconds without heartbeat
-      const staleSessions = await CallTransaction.find({
-        status: "in-progress",
-        isSettled: { $ne: true },
-        $or: [
-          { serverInstanceId: SERVER_INSTANCE_ID },
-          { lastHeartbeat: { $lt: staleThreshold } },
-        ],
-      });
+      const query = isStartup
+        ? {
+            status: "in-progress",
+            isSettled: { $ne: true },
+            $or: [
+              { serverInstanceId: SERVER_INSTANCE_ID },
+              { lastHeartbeat: { $lt: staleThreshold } },
+            ],
+          }
+        : {
+            status: "in-progress",
+            isSettled: { $ne: true },
+            lastHeartbeat: { $lt: staleThreshold },
+          };
 
-      if (staleSessions.length > 0) {
-        console.log(`[Session Recovery] Found ${staleSessions.length} stale/abandoned call session(s) to recover.`);
+      const staleSessions = await CallTransaction.find(query);
+      const trulyStale = staleSessions.filter(
+        (s) =>
+          s?.callId &&
+          !activeCallSessions.has(String(s.callId)) &&
+          !startingCallSessions.has(String(s.callId))
+      );
+
+      if (trulyStale.length > 0) {
+        console.log(
+          `[Session Recovery] Found ${trulyStale.length} stale/abandoned call session(s) to recover.`
+        );
       }
 
-      for (const session of staleSessions) {
+      for (const session of trulyStale) {
         try {
-          const lastHb = session.lastHeartbeat ? new Date(session.lastHeartbeat) : new Date(session.updatedAt);
-          const start = session.startTime ? new Date(session.startTime) : new Date(session.createdAt);
-          const durationSeconds = Math.max(1, Math.round((lastHb - start) / 1000));
-          const billedMinutes = Math.max(
-            Number(session.billedMinutes) || 0,
-            Math.max(1, Math.ceil(durationSeconds / 60))
+          // Double-check live memory registry right before settling
+          if (
+            activeCallSessions.has(String(session.callId)) ||
+            startingCallSessions.has(String(session.callId))
+          ) {
+            continue;
+          }
+
+          const lastHb = session.lastHeartbeat
+            ? new Date(session.lastHeartbeat)
+            : new Date(session.updatedAt);
+          const start = session.startTime
+            ? new Date(session.startTime)
+            : new Date(session.createdAt);
+          const elapsedFromHb = Math.max(1, Math.round((lastHb - start) / 1000));
+          const durationSeconds = Math.max(
+            Number(session.billedSeconds) || 0,
+            Number(session.durationSeconds) || 0,
+            elapsedFromHb
           );
+          const billedSeconds = Math.max(
+            Number(session.billedSeconds) || 0,
+            Number(session.durationSeconds) || 0,
+            1
+          );
+          const billedMinutes = Number((billedSeconds / 60).toFixed(2));
           const netSpentINR = round2(Math.max(0, Number(session.netBilledRupees) || 0));
+          const rewardNetSpentINR = round2(
+            Math.min(netSpentINR, Math.max(0, Number(session.rewardNetBilledRupees) || 0))
+          );
+          const paidNetSpentINR =
+            session.paidNetBilledRupees !== undefined &&
+            session.paidNetBilledRupees !== null &&
+            (session.paidNetBilledRupees > 0 || rewardNetSpentINR > 0)
+              ? round2(Math.max(0, Number(session.paidNetBilledRupees) || 0))
+              : round2(Math.max(0, netSpentINR - rewardNetSpentINR));
+
           const coinsDeducted = Math.max(0, Number(session.coinsDeducted) || 0);
+          const rewardCoinsDeducted = Math.max(0, Number(session.rewardCoinsDeducted) || 0);
+          const paidCoinsDeducted =
+            session.paidCoinsDeducted !== undefined && session.paidCoinsDeducted !== null
+              ? Math.max(0, Number(session.paidCoinsDeducted) || 0)
+              : Math.max(0, coinsDeducted - rewardCoinsDeducted);
 
           const [callerUser, hostUser] = await Promise.all([
             resolveCallerUser(session.callerId, session.callerId),
@@ -212,15 +271,24 @@ export const initSignalingSocket = (io) => {
             hostName: session.hostName,
             callType: session.callType,
             durationSeconds,
+            billedSeconds,
             billedMinutes,
+            billingMode: session.billingMode || "per-second",
             coinsDeducted,
+            paidCoinsDeducted,
+            rewardCoinsDeducted,
             netSpentINR,
+            paidNetSpentINR,
+            rewardNetSpentINR,
             status: "interrupted",
             settledBy: "recovery",
             io,
           });
         } catch (recItemErr) {
-          console.error(`[Session Recovery] Error recovering ${session.callId}:`, recItemErr.message);
+          console.error(
+            `[Session Recovery] Error recovering ${session.callId}:`,
+            recItemErr.message
+          );
         }
       }
     } catch (err) {
@@ -228,85 +296,155 @@ export const initSignalingSocket = (io) => {
     }
   };
 
-  // Run initial recovery upon startup
-  recoverStaleCallSessions();
+  // Run initial crash recovery upon startup
+  recoverStaleCallSessions({ isStartup: true });
 
-  // Periodic recovery interval every 60 seconds
+  // Periodic stale-call recovery interval every 60 seconds (never touches live activeCallSessions)
   const recoveryInterval = setInterval(() => {
     cleanupStalePendingCalls();
-    recoverStaleCallSessions();
+    recoverStaleCallSessions({ isStartup: false });
   }, 60000);
 
   /**
-   * Finalizes call session, clears server heartbeat, settles Net INR split atomically once,
+   * Finalizes a per-second call session: stops heartbeat, awaits any in-flight tick,
+   * deducts exact final delta seconds, settles Paid (70/25/5) + Reward (60/40/0) split once,
    * updates Host earnings + PlatformLedger + Reward, and emits `call:settled`.
    */
-  const finalizeCallSession = async (session, endReason = "normal") => {
+  const finalizeCallSession = async (
+    session,
+    endReason = "normal",
+    { skipFinalDeduction = false } = {}
+  ) => {
     if (!session) return null;
+    if (session.finalizing) return session.finalizePromise || null;
+    session.finalizing = true;
 
-    if (session.timer) {
-      clearInterval(session.timer);
-      session.timer = null;
-    }
-
-    const durationSeconds = Math.max(1, Math.round((Date.now() - session.startTime) / 1000));
-    const billedMinutes = Math.max(
-      Number(session.minuteIndex) || 0,
-      session.coinsDeducted > 0 ? 1 : 0
-    );
-
-    console.log(
-      `[Finalize Call Session] ID: ${session.callId} | Duration: ${durationSeconds}s | Coins: ${session.coinsDeducted} | NetINR: ${session.netSpentINR || 0} | Reason: ${endReason}`
-    );
-
-    try {
-      const [callerUser, hostUser] = await Promise.all([
-        resolveCallerUser(session.callerId, session.resolvedCallerId),
-        findHostByIdentifier(session.hostId).catch(() => null),
-      ]);
-
-      const settlement = await settleCallAtomically({
-        callId: session.callId,
-        callerUser,
-        callerId: session.resolvedCallerId || session.callerId,
-        callerName: session.callerName,
-        host: hostUser,
-        hostId: session.hostId,
-        hostName: session.hostName,
-        callType: session.callType,
-        durationSeconds,
-        billedMinutes,
-        coinsDeducted: session.coinsDeducted || 0,
-        netSpentINR: session.netSpentINR || 0,
-        status: "completed",
-        settledBy: "socket",
-        io,
-        emitCallerIds: [session.callerId, session.resolvedCallerId],
-      });
-
-      if (settlement?.alreadySettled && hostUser) {
-        await Host.findByIdAndUpdate(hostUser._id, {
-          $set: { isBusy: false, currentCallWith: null },
-        }).catch(() => {});
-        io.emit("host:status-changed", {
-          userId: String(hostUser._id),
-          hostId: String(hostUser._id),
-          isBusy: false,
-          online: hostUser.online,
-          isOnline: hostUser.isOnline,
-        });
+    const finalizeWork = (async () => {
+      if (session.timer) {
+        clearInterval(session.timer);
+        session.timer = null;
       }
 
-      return settlement;
-    } catch (err) {
-      console.error("[Finalize Call Settlement Error]", err);
-      return null;
-    }
+      // Wait for any in-flight per-second DB tick to complete before computing final delta
+      if (session.tickPromise) {
+        await session.tickPromise.catch(() => {});
+      }
+
+      const elapsedSeconds = Math.max(
+        session.billedSeconds || 1,
+        Math.floor((Date.now() - session.startTime) / 1000)
+      );
+
+      let callerUser = null;
+      let hostUser = null;
+      try {
+        [callerUser, hostUser] = await Promise.all([
+          resolveCallerUser(session.callerId, session.resolvedCallerId),
+          findHostByIdentifier(session.hostId).catch(() => null),
+        ]);
+      } catch {
+        // Proceed with cached session identifiers
+      }
+
+      // Deduct exact remaining delta coins for elapsed seconds since last DB sync
+      if (!skipFinalDeduction && callerUser?._id) {
+        const callTypeKey = session.callType === "video" ? "video" : "voice";
+        const targetTotalCoins = getCallCoinsForSeconds(callTypeKey, elapsedSeconds);
+        const remainingDelta = Math.max(0, targetTotalCoins - (session.coinsDeducted || 0));
+
+        if (remainingDelta > 0) {
+          try {
+            const finalDed = await deductUserCoinsAndNetValue(callerUser._id, remainingDelta, {
+              allowPartial: true,
+            });
+            if (finalDed.ok && finalDed.coinsDeducted > 0) {
+              session.coinsDeducted += finalDed.coinsDeducted;
+              session.paidCoinsDeducted += finalDed.paidCoinsDeducted || 0;
+              session.rewardCoinsDeducted += finalDed.rewardCoinsDeducted || 0;
+              session.paidNetSpentINR = round2(
+                (session.paidNetSpentINR || 0) + (finalDed.paidNetSpentINR || 0)
+              );
+              session.rewardNetSpentINR = round2(
+                (session.rewardNetSpentINR || 0) + (finalDed.rewardNetSpentINR || 0)
+              );
+              session.netSpentINR = round2(
+                (session.paidNetSpentINR || 0) + (session.rewardNetSpentINR || 0)
+              );
+              session.estimatedRemainingCoins = finalDed.currentBalance;
+            }
+          } catch (finalDedErr) {
+            console.error("[Finalize Final-Second Deduction Error]:", finalDedErr.message);
+          }
+        }
+
+        const maxPaidSecs = getMaxSecondsForCoins(session.coinsDeducted || 0, callTypeKey);
+        session.billedSeconds = Math.min(elapsedSeconds, Math.max(1, maxPaidSecs));
+      } else {
+        session.billedSeconds = Math.max(1, session.billedSeconds || elapsedSeconds);
+      }
+
+      const durationSeconds = Math.max(1, session.billedSeconds || elapsedSeconds);
+      const billedMinutes = Number((durationSeconds / 60).toFixed(2));
+
+      console.log(
+        `[Finalize Call Session] ID: ${session.callId} | Duration: ${durationSeconds}s | Coins: ${session.coinsDeducted} (paid:${session.paidCoinsDeducted || 0}, reward:${session.rewardCoinsDeducted || 0}) | NetINR: ${session.netSpentINR || 0} (paid:${session.paidNetSpentINR || 0}, reward:${session.rewardNetSpentINR || 0}) | Reason: ${endReason}`
+      );
+
+      try {
+        const settlement = await settleCallAtomically({
+          callId: session.callId,
+          callerUser,
+          callerId: session.resolvedCallerId || session.callerId,
+          callerName: session.callerName,
+          host: hostUser,
+          hostId: session.hostId,
+          hostName: session.hostName,
+          callType: session.callType,
+          durationSeconds,
+          billedSeconds: durationSeconds,
+          billedMinutes,
+          billingMode: "per-second",
+          coinsDeducted: session.coinsDeducted || 0,
+          paidCoinsDeducted: session.paidCoinsDeducted || 0,
+          rewardCoinsDeducted: session.rewardCoinsDeducted || 0,
+          netSpentINR: session.netSpentINR || 0,
+          paidNetSpentINR: session.paidNetSpentINR || 0,
+          rewardNetSpentINR: session.rewardNetSpentINR || 0,
+          status: "completed",
+          settledBy: "socket",
+          io,
+          emitCallerIds: [session.callerId, session.resolvedCallerId],
+        });
+
+        if (settlement?.alreadySettled && hostUser) {
+          await Host.findByIdAndUpdate(hostUser._id, {
+            $set: { isBusy: false, currentCallWith: null },
+          }).catch(() => {});
+          io.emit("host:status-changed", {
+            userId: String(hostUser._id),
+            hostId: String(hostUser._id),
+            isBusy: false,
+            online: hostUser.online,
+            isOnline: hostUser.isOnline,
+          });
+        }
+
+        return settlement;
+      } catch (err) {
+        console.error("[Finalize Call Settlement Error]", err);
+        return null;
+      }
+    })();
+
+    session.finalizePromise = finalizeWork;
+    return finalizeWork;
   };
 
   /**
-   * Starts a server-authoritative call session, deducts minute 1 atomically,
-   * persists CallTransaction, marks host busy, and schedules the 60s billing heartbeat.
+   * Starts a server-authoritative per-second call session:
+   * - Validates balance for at least 1 second (1 audio coin / 2 video coins)
+   * - Deducts Second 1 atomically (reward bucket first, then paid bucket)
+   * - Persists CallTransaction, marks host busy, and starts 1-second precision billing tick
    */
   const startAuthoritativeCallSession = async ({
     callId,
@@ -343,7 +481,9 @@ export const initSignalingSocket = (io) => {
       const isVideo = ["video", "videocall"].includes(
         String(callType || "").trim().toLowerCase()
       );
-      const firstMinCoins = getCallCoinsForMinute(isVideo ? "video" : "voice", 1);
+      const callTypeKey = isVideo ? "video" : "voice";
+      const ratePerMin = getCallCoinsForMinute(callTypeKey, 1);
+      const firstSecondCoins = getMinCoinsToStartCall(callTypeKey);
 
       const user = await resolveCallerUser(callerId, callerId);
 
@@ -438,12 +578,16 @@ export const initSignalingSocket = (io) => {
           reason: "caller_restricted",
           message: "Caller account is restricted. Call ended.",
         });
-        return { started: false, blocked: true, reason: isFrozen ? "wallet_frozen" : "account_banned" };
+        return {
+          started: false,
+          blocked: true,
+          reason: isFrozen ? "wallet_frozen" : "account_banned",
+        };
       }
 
-      if ((Number(user.coinBalance) || 0) < firstMinCoins) {
+      if ((Number(user.coinBalance) || 0) < firstSecondCoins) {
         console.warn(
-          `[Call Session Blocked] Caller ${callerId} has insufficient coins (${user.coinBalance} < ${firstMinCoins})`
+          `[Call Session Blocked] Caller ${callerId} has insufficient coins (${user.coinBalance} < ${firstSecondCoins})`
         );
 
         emitToCaller("call:force-disconnect", {
@@ -458,14 +602,14 @@ export const initSignalingSocket = (io) => {
         return { started: false, blocked: true, reason: "insufficient_balance" };
       }
 
-      // Deduct minute 1 atomically (coins + proportional walletNetValueINR) on the server
-      const deduction = await deductUserCoinsAndNetValue(user._id, firstMinCoins, {
+      // Deduct Second 1 atomically (reward coins first, then paid coins) on the server
+      const deduction = await deductUserCoinsAndNetValue(user._id, firstSecondCoins, {
         allowPartial: false,
       });
 
       if (!deduction.ok && deduction.insufficientBalance) {
         console.warn(
-          `[Call Session Blocked] Caller ${callerId} failed atomic minute-1 deduction (${deduction.currentBalance} < ${firstMinCoins})`
+          `[Call Session Blocked] Caller ${callerId} failed atomic second-1 deduction (${deduction.currentBalance} < ${firstSecondCoins})`
         );
         emitToCaller("call:force-disconnect", {
           reason: "insufficient_balance",
@@ -479,21 +623,50 @@ export const initSignalingSocket = (io) => {
         return { started: false, blocked: true, reason: "insufficient_balance" };
       }
 
+      const startMs = Date.now();
       const coinsDeducted = deduction.coinsDeducted;
-      const netSpentINR = deduction.netSpentINR;
+      const paidCoinsDeducted = deduction.paidCoinsDeducted || 0;
+      const rewardCoinsDeducted = deduction.rewardCoinsDeducted || 0;
+      const paidNetSpentINR = deduction.paidNetSpentINR || 0;
+      const rewardNetSpentINR = deduction.rewardNetSpentINR || 0;
+      const netSpentINR = deduction.netSpentINR || 0;
+      const remainingSeconds = getMaxSecondsForCoins(deduction.currentBalance, callTypeKey);
+
+      const initialSplit = calculateCombinedCallSplit({
+        paidNetSpentINR,
+        rewardNetSpentINR,
+      });
 
       const initBalancePayload = {
+        callId: normalizedCallId,
+        billingMode: "per-second",
+        serverStartTime: startMs,
         currentBalance: deduction.currentBalance,
+        elapsedSeconds: 1,
+        billedSeconds: 1,
+        remainingSeconds,
         minuteIndex: 1,
         coinsDeducted,
         totalDeducted: coinsDeducted,
         minuteNetINR: netSpentINR,
         totalNetSpentINR: netSpentINR,
+        paidNetSpentINR,
+        rewardNetSpentINR,
+        hostEarningsRupees: initialSplit.hostEarningsRupees,
+        adminCommissionRupees: initialSplit.adminCommissionRupees,
+        rewardsRupees: initialSplit.rewardsRupees,
       };
       emitToCaller("call:balance-updated", initBalancePayload);
+      emitToHost("call:earnings-updated", {
+        callId: normalizedCallId,
+        elapsedSeconds: 1,
+        billedSeconds: 1,
+        hostEarningsRupees: initialSplit.hostEarningsRupees,
+        coinsDeducted,
+      });
 
       console.log(
-        `[Call Session] Minute 1 deducted on server: ${coinsDeducted} coins (₹${netSpentINR} net). Remaining balance: ${deduction.currentBalance}`
+        `[Call Session] Per-second billing started: ${coinsDeducted} coin(s) (₹${netSpentINR} net) deducted for 1s. Remaining: ${deduction.currentBalance} coins (~${remainingSeconds}s)`
       );
 
       // Mark host as busy in DB and broadcast
@@ -523,16 +696,28 @@ export const initSignalingSocket = (io) => {
         hostId: String(hostId),
         hostName,
         callType: isVideo ? "video" : "audio",
-        startTime: Date.now(),
+        callTypeKey,
+        ratePerMin,
+        startTime: startMs,
+        billedSeconds: 1,
+        lastDbSyncSeconds: 1,
         minuteIndex: 1,
         coinsDeducted,
+        paidCoinsDeducted,
+        rewardCoinsDeducted,
+        paidNetSpentINR,
+        rewardNetSpentINR,
         netSpentINR,
+        estimatedRemainingCoins: deduction.currentBalance,
+        isTicking: false,
+        tickPromise: null,
+        finalizing: false,
+        finalizePromise: null,
         timer: null,
       };
 
       // Persist active call session to MongoDB for crash recovery
       try {
-        const initialSplit = calculateNetAmountSplit(session.netSpentINR);
         const initialRate =
           coinsDeducted > 0
             ? Number((initialSplit.netSpentINR / coinsDeducted).toFixed(6))
@@ -548,8 +733,14 @@ export const initSignalingSocket = (io) => {
               hostName: hostName || "Host",
               callType: session.callType,
               durationSeconds: 1,
-              billedMinutes: 1,
+              billedSeconds: 1,
+              billedMinutes: Number((1 / 60).toFixed(2)),
+              billingMode: "per-second",
               coinsDeducted,
+              paidCoinsDeducted,
+              rewardCoinsDeducted,
+              paidNetBilledRupees: initialSplit.paidNetSpentINR,
+              rewardNetBilledRupees: initialSplit.rewardNetSpentINR,
               netBilledRupees: initialSplit.netSpentINR,
               totalBilledRupees: initialSplit.netSpentINR,
               effectiveCoinRateINR: initialRate,
@@ -561,7 +752,7 @@ export const initSignalingSocket = (io) => {
               status: "in-progress",
               serverInstanceId: SERVER_INSTANCE_ID,
               lastHeartbeat: new Date(),
-              startTime: new Date(),
+              startTime: new Date(startMs),
             },
           },
           { upsert: true, new: true }
@@ -570,131 +761,221 @@ export const initSignalingSocket = (io) => {
         console.error("[Session Persistence Error]:", sessPersistErr.message);
       }
 
-      // 60-Second Server-Side Authoritative Heartbeat Interval
-      session.timer = setInterval(async () => {
-        try {
-          const active = activeCallSessions.get(normalizedCallId);
-          if (!active) return;
-
-          const nextMinuteIndex = active.minuteIndex + 1;
-          const nextRequired = getCallCoinsForMinute(
-            active.callType === "video" ? "video" : "voice",
-            nextMinuteIndex
-          );
-
-          const caller = await resolveCallerUser(active.callerId, active.resolvedCallerId);
-
-          if (caller) {
-            const heartbeatDeduction = await deductUserCoinsAndNetValue(caller._id, nextRequired, {
-              allowPartial: false,
-            });
-
-            if (!heartbeatDeduction.ok && heartbeatDeduction.insufficientBalance) {
-              console.log(
-                `[Server Heartbeat] Caller ${active.callerId} exhausted balance at minute ${nextMinuteIndex}. Forcing disconnect.`
-              );
-
-              clearInterval(active.timer);
-              active.timer = null;
-
-              deleteSessionMappings(normalizedCallId, active);
-
-              const disconnectPayload = {
-                reason: "insufficient_balance",
-                message: "Your coin balance has exhausted.",
-                currentBalance: heartbeatDeduction.currentBalance,
-              };
-              io.to(`user:${active.callerId}`).emit("call:force-disconnect", disconnectPayload);
-              if (active.resolvedCallerId && active.resolvedCallerId !== active.callerId) {
-                io.to(`user:${active.resolvedCallerId}`).emit(
-                  "call:force-disconnect",
-                  disconnectPayload
-                );
+      const emitCallerRoomEvent = (active, event, payload) => {
+        const distinctIds = Array.from(
+          new Set([active.resolvedCallerId, active.callerId].filter(Boolean).map(String))
+        );
+        const callerRooms = distinctIds.map((id) => `user:${id}`);
+        if (callerRooms.length === 1) {
+          io.to(callerRooms[0]).emit(event, payload);
+        } else if (callerRooms.length > 1) {
+          const firstTarget = io.to(callerRooms[0]);
+          if (typeof firstTarget?.to === "function") {
+            let chained = firstTarget;
+            for (let i = 1; i < callerRooms.length; i++) {
+              chained = chained.to(callerRooms[i]);
+            }
+            chained.emit(event, payload);
+          } else {
+            firstTarget.emit(event, payload);
+            const primarySocketId = userSockets.get(distinctIds[0]);
+            for (let i = 1; i < distinctIds.length; i++) {
+              const secondarySocketId = userSockets.get(distinctIds[i]);
+              if (secondarySocketId && secondarySocketId !== primarySocketId) {
+                io.to(callerRooms[i]).emit(event, payload);
               }
+            }
+          }
+        }
+      };
 
-              io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
-                reason: "caller_insufficient_balance",
-                message: "Caller ran out of coins. Call ended.",
+      const nearExhaustionCoinThreshold = Math.ceil(ratePerMin / 4); // last ~15 seconds -> 1s DB ticks
+
+      // 1-Second Precision Per-Second Billing Heartbeat
+      session.timer = setInterval(() => {
+        const active = activeCallSessions.get(normalizedCallId);
+        if (!active || active.isTicking || active.finalizing) return;
+
+        const elapsedSeconds = Math.max(1, Math.floor((Date.now() - active.startTime) / 1000));
+        if (elapsedSeconds <= active.billedSeconds) return;
+
+        const targetTotalCoins = getCallCoinsForSeconds(active.callTypeKey, elapsedSeconds);
+        const deltaCoins = Math.max(0, targetTotalCoins - active.coinsDeducted);
+
+        const nearExhaustion = active.estimatedRemainingCoins <= nearExhaustionCoinThreshold;
+        const syncDue = elapsedSeconds >= active.lastDbSyncSeconds + DB_SYNC_INTERVAL_SECONDS;
+        const wouldExhaust = deltaCoins > 0 && deltaCoins >= active.estimatedRemainingCoins;
+
+        if (!nearExhaustion && !syncDue && !wouldExhaust) {
+          return;
+        }
+
+        active.isTicking = true;
+        const tickWork = (async () => {
+          try {
+            if (active.finalizing) return;
+
+            const caller = await resolveCallerUser(active.callerId, active.resolvedCallerId);
+            if (!caller) return;
+
+            if (deltaCoins > 0) {
+              const ded = await deductUserCoinsAndNetValue(caller._id, deltaCoins, {
+                allowPartial: true,
               });
 
-              await finalizeCallSession(active, "insufficient_balance");
-              return;
-            }
+              if (ded.blocked) {
+                clearInterval(active.timer);
+                active.timer = null;
+                deleteSessionMappings(normalizedCallId, active);
 
-            active.minuteIndex = nextMinuteIndex;
-            active.coinsDeducted += heartbeatDeduction.coinsDeducted;
-            active.netSpentINR = round2(active.netSpentINR + heartbeatDeduction.netSpentINR);
+                emitCallerRoomEvent(active, "call:force-disconnect", {
+                  reason: ded.reason || "account_restricted",
+                  message: "Your account or wallet is restricted. Call ended.",
+                  currentBalance: ded.currentBalance,
+                });
+                io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
+                  reason: "caller_restricted",
+                  message: "Caller account is restricted. Call ended.",
+                });
 
-            const balancePayload = {
-              currentBalance: heartbeatDeduction.currentBalance,
-              minuteIndex: active.minuteIndex,
-              coinsDeducted: heartbeatDeduction.coinsDeducted,
-              totalDeducted: active.coinsDeducted,
-              minuteNetINR: heartbeatDeduction.netSpentINR,
-              totalNetSpentINR: active.netSpentINR,
-            };
-            const distinctIds = Array.from(
-              new Set([active.resolvedCallerId, active.callerId].filter(Boolean).map(String))
-            );
-            const callerRooms = distinctIds.map((id) => `user:${id}`);
-            if (callerRooms.length === 1) {
-              io.to(callerRooms[0]).emit("call:balance-updated", balancePayload);
-            } else if (callerRooms.length > 1) {
-              const firstTarget = io.to(callerRooms[0]);
-              if (typeof firstTarget?.to === "function") {
-                let chained = firstTarget;
-                for (let i = 1; i < callerRooms.length; i++) {
-                  chained = chained.to(callerRooms[i]);
-                }
-                chained.emit("call:balance-updated", balancePayload);
-              } else {
-                firstTarget.emit("call:balance-updated", balancePayload);
-                const primarySocketId = userSockets.get(distinctIds[0]);
-                for (let i = 1; i < distinctIds.length; i++) {
-                  const secondarySocketId = userSockets.get(distinctIds[i]);
-                  if (secondarySocketId && secondarySocketId !== primarySocketId) {
-                    io.to(callerRooms[i]).emit("call:balance-updated", balancePayload);
-                  }
-                }
+                await finalizeCallSession(active, ded.reason || "restricted", {
+                  skipFinalDeduction: true,
+                });
+                return;
               }
-            }
 
-            console.log(
-              `[Server Heartbeat] Minute ${active.minuteIndex} deducted: ${heartbeatDeduction.coinsDeducted} coins (₹${heartbeatDeduction.netSpentINR} net) from ${active.callerId}. Balance: ${heartbeatDeduction.currentBalance}`
-            );
-
-            const heartbeatSplit = calculateNetAmountSplit(active.netSpentINR);
-            const heartbeatRate =
-              active.coinsDeducted > 0
-                ? Number((heartbeatSplit.netSpentINR / active.coinsDeducted).toFixed(6))
-                : 0;
-
-            CallTransaction.updateOne(
-              { callId: normalizedCallId, isSettled: { $ne: true } },
-              {
-                $set: {
-                  callerId: String(caller._id),
-                  lastHeartbeat: new Date(),
-                  durationSeconds: active.minuteIndex * 60,
-                  billedMinutes: active.minuteIndex,
-                  coinsDeducted: active.coinsDeducted,
-                  netBilledRupees: heartbeatSplit.netSpentINR,
-                  totalBilledRupees: heartbeatSplit.netSpentINR,
-                  effectiveCoinRateINR: heartbeatRate,
-                  hostEarningsRupees: heartbeatSplit.hostEarningsRupees,
-                  adminCommissionRupees: heartbeatSplit.adminCommissionRupees,
-                  rewardsRupees: heartbeatSplit.rewardsRupees,
-                  gatewayRupees: 0,
-                },
+              if (ded.ok && ded.coinsDeducted > 0) {
+                active.coinsDeducted += ded.coinsDeducted;
+                active.paidCoinsDeducted += ded.paidCoinsDeducted || 0;
+                active.rewardCoinsDeducted += ded.rewardCoinsDeducted || 0;
+                active.paidNetSpentINR = round2(
+                  active.paidNetSpentINR + (ded.paidNetSpentINR || 0)
+                );
+                active.rewardNetSpentINR = round2(
+                  active.rewardNetSpentINR + (ded.rewardNetSpentINR || 0)
+                );
+                active.netSpentINR = round2(active.paidNetSpentINR + active.rewardNetSpentINR);
               }
-            ).catch((upErr) => console.warn("[Heartbeat Mongo Update Error]:", upErr.message));
-          } else {
-            active.minuteIndex = nextMinuteIndex;
+
+              active.estimatedRemainingCoins = ded.currentBalance;
+              active.lastDbSyncSeconds = elapsedSeconds;
+
+              const nextSecCoinsNeeded = Math.max(
+                1,
+                getCallCoinsForSeconds(active.callTypeKey, elapsedSeconds + 1) -
+                  active.coinsDeducted
+              );
+              const exhaustedNow =
+                ded.coinsDeducted < deltaCoins || ded.currentBalance < nextSecCoinsNeeded;
+
+              const affordableSecs = getMaxSecondsForCoins(
+                active.coinsDeducted,
+                active.callTypeKey
+              );
+              active.billedSeconds = Math.min(elapsedSeconds, Math.max(1, affordableSecs));
+              active.minuteIndex = Math.max(1, Math.ceil(active.billedSeconds / 60));
+
+              const liveSplit = calculateCombinedCallSplit({
+                paidNetSpentINR: active.paidNetSpentINR,
+                rewardNetSpentINR: active.rewardNetSpentINR,
+              });
+              const liveRemSeconds = getMaxSecondsForCoins(
+                ded.currentBalance,
+                active.callTypeKey
+              );
+
+              emitCallerRoomEvent(active, "call:balance-updated", {
+                callId: normalizedCallId,
+                billingMode: "per-second",
+                serverStartTime: active.startTime,
+                currentBalance: ded.currentBalance,
+                elapsedSeconds: active.billedSeconds,
+                billedSeconds: active.billedSeconds,
+                remainingSeconds: liveRemSeconds,
+                minuteIndex: active.minuteIndex,
+                coinsDeducted: ded.coinsDeducted,
+                totalDeducted: active.coinsDeducted,
+                minuteNetINR: ded.netSpentINR,
+                totalNetSpentINR: active.netSpentINR,
+                paidNetSpentINR: active.paidNetSpentINR,
+                rewardNetSpentINR: active.rewardNetSpentINR,
+                hostEarningsRupees: liveSplit.hostEarningsRupees,
+                adminCommissionRupees: liveSplit.adminCommissionRupees,
+                rewardsRupees: liveSplit.rewardsRupees,
+              });
+
+              io.to(`user:${active.hostId}`).emit("call:earnings-updated", {
+                callId: normalizedCallId,
+                elapsedSeconds: active.billedSeconds,
+                billedSeconds: active.billedSeconds,
+                hostEarningsRupees: liveSplit.hostEarningsRupees,
+                coinsDeducted: active.coinsDeducted,
+              });
+
+              if (exhaustedNow) {
+                console.log(
+                  `[Server Per-Second Billing] Caller ${active.callerId} exhausted balance at ${active.billedSeconds}s (${active.coinsDeducted} coins). Forcing disconnect.`
+                );
+
+                clearInterval(active.timer);
+                active.timer = null;
+                deleteSessionMappings(normalizedCallId, active);
+
+                emitCallerRoomEvent(active, "call:force-disconnect", {
+                  reason: "insufficient_balance",
+                  message: "Your coin balance has exhausted.",
+                  currentBalance: ded.currentBalance,
+                });
+                io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
+                  reason: "caller_insufficient_balance",
+                  message: "Caller ran out of coins. Call ended.",
+                });
+
+                await finalizeCallSession(active, "insufficient_balance", {
+                  skipFinalDeduction: true,
+                });
+                return;
+              }
+
+              const liveRate =
+                active.coinsDeducted > 0
+                  ? Number((liveSplit.netSpentINR / active.coinsDeducted).toFixed(6))
+                  : 0;
+
+              CallTransaction.updateOne(
+                { callId: normalizedCallId, isSettled: { $ne: true } },
+                {
+                  $set: {
+                    callerId: String(caller._id),
+                    lastHeartbeat: new Date(),
+                    durationSeconds: active.billedSeconds,
+                    billedSeconds: active.billedSeconds,
+                    billedMinutes: Number((active.billedSeconds / 60).toFixed(2)),
+                    coinsDeducted: active.coinsDeducted,
+                    paidCoinsDeducted: active.paidCoinsDeducted,
+                    rewardCoinsDeducted: active.rewardCoinsDeducted,
+                    paidNetBilledRupees: liveSplit.paidNetSpentINR,
+                    rewardNetBilledRupees: liveSplit.rewardNetSpentINR,
+                    netBilledRupees: liveSplit.netSpentINR,
+                    totalBilledRupees: liveSplit.netSpentINR,
+                    effectiveCoinRateINR: liveRate,
+                    hostEarningsRupees: liveSplit.hostEarningsRupees,
+                    adminCommissionRupees: liveSplit.adminCommissionRupees,
+                    rewardsRupees: liveSplit.rewardsRupees,
+                    gatewayRupees: 0,
+                  },
+                }
+              ).catch((upErr) => console.warn("[Heartbeat Mongo Update Error]:", upErr.message));
+            }
+          } catch (err) {
+            console.error("[Server Per-Second Heartbeat Error]", err);
+          } finally {
+            active.isTicking = false;
           }
-        } catch (err) {
-          console.error("[Server Heartbeat Error]", err);
-        }
-      }, 60000);
+        })();
+
+        active.tickPromise = tickWork;
+      }, 1000);
 
       activeCallSessions.set(normalizedCallId, session);
       userActiveCalls.set(socketCallerId, normalizedCallId);
@@ -722,7 +1003,8 @@ export const initSignalingSocket = (io) => {
       const verifiedRole = auth.role;
       const { name, avatar, online, isOnline, servicePreference, serviceType } = userData || {};
 
-      const normOnline = online !== undefined ? Boolean(online) : isOnline !== undefined ? Boolean(isOnline) : true;
+      const normOnline =
+        online !== undefined ? Boolean(online) : isOnline !== undefined ? Boolean(isOnline) : true;
       const serviceFields = normalizeSocketServiceFields(servicePreference, serviceType);
 
       const userRecord = {
@@ -734,7 +1016,7 @@ export const initSignalingSocket = (io) => {
         avatar: sanitizeSocketAvatarUrl(avatar),
         online: normOnline,
         isOnline: normOnline,
-        isBusy: false,
+        isBusy: userActiveCalls.has(verifiedUserId),
         servicePreference: serviceFields.servicePreference,
         serviceType: serviceFields.serviceType,
       };
@@ -748,7 +1030,9 @@ export const initSignalingSocket = (io) => {
         socket.join("admin");
       }
 
-      console.log(`[Socket Registered] User ${verifiedUserId} (${verifiedRole}) mapped to socket ${socket.id}`);
+      console.log(
+        `[Socket Registered] User ${verifiedUserId} (${verifiedRole}) mapped to socket ${socket.id}`
+      );
 
       // Broadcast host status updates only for verified host accounts
       if (verifiedRole === "host") {
@@ -822,9 +1106,9 @@ export const initSignalingSocket = (io) => {
       console.log(`[Call Initiate] From ${verifiedCallerId} to host ${toHostId} (${callType})`);
 
       const isVideo = ["video", "videocall"].includes(String(callType || "").trim().toLowerCase());
-      const firstMinCoins = getCallCoinsForMinute(isVideo ? "video" : "voice", 1);
+      const minStartCoins = getMinCoinsToStartCall(isVideo ? "video" : "voice");
 
-      // Verify caller exists, is not banned, and has enough coins for minute 1 BEFORE ringing Host
+      // Verify caller exists, is not banned, and has enough coins for at least 1 second BEFORE ringing Host
       let callerDoc = null;
       try {
         callerDoc = await resolveCallerUser(verifiedCallerId, verifiedCallerId);
@@ -844,7 +1128,7 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
-      if (!callerDoc || (Number(callerDoc.coinBalance) || 0) < firstMinCoins) {
+      if (!callerDoc || (Number(callerDoc.coinBalance) || 0) < minStartCoins) {
         socket.emit("call:unavailable", {
           reason: "Insufficient coin balance to start this call.",
           code: "INSUFFICIENT_BALANCE",
@@ -962,7 +1246,7 @@ export const initSignalingSocket = (io) => {
       }
     });
 
-    // Host: Accept Call with SDP Answer (Server starts billing BEFORE relaying call:accepted)
+    // Host: Accept Call with SDP Answer (Server starts per-second billing BEFORE relaying call:accepted)
     socket.on("call:accept", async (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || (auth.role !== "host" && auth.role !== "admin")) return;
@@ -1014,7 +1298,9 @@ export const initSignalingSocket = (io) => {
       const callerSocketId =
         pendingCall?.callerSocketId || userSockets.get(String(effectiveCallerId)) || null;
 
-      console.log(`[Call Accept] Host ${hostDoc._id} accepting call ${resolvedCallId} from ${effectiveCallerId}`);
+      console.log(
+        `[Call Accept] Host ${hostDoc._id} accepting call ${resolvedCallId} from ${effectiveCallerId}`
+      );
 
       const sessionStart = await startAuthoritativeCallSession({
         callId: resolvedCallId,
@@ -1049,6 +1335,7 @@ export const initSignalingSocket = (io) => {
         });
       }
 
+      const activeSess = activeCallSessions.get(resolvedCallId);
       const acceptedPayload = {
         callId: resolvedCallId,
         hostId: String(hostDoc._id),
@@ -1056,6 +1343,8 @@ export const initSignalingSocket = (io) => {
         hostAvatar: hostAvatar || hostDoc.avatar || hostDoc.image,
         answer,
         callType: effectiveCallType,
+        serverStartTime: activeSess?.startTime || Date.now(),
+        billingMode: "per-second",
       };
 
       const targetSocketId = callerSocketId || userSockets.get(String(effectiveCallerId));
@@ -1067,7 +1356,7 @@ export const initSignalingSocket = (io) => {
     });
 
     // =========================================================================
-    // SERVER-AUTHORITATIVE CALL HEARTBEAT & DEDUCTION SESSION
+    // SERVER-AUTHORITATIVE CALL SESSION (Idempotent safety nudge)
     // =========================================================================
     socket.on("call:start-session", async (sessionData) => {
       const auth = getSocketAuth(socket);
@@ -1136,7 +1425,8 @@ export const initSignalingSocket = (io) => {
           pendingMatch.hostId === auth.userId &&
           (!callerId || pendingMatch.callerId === String(callerId));
         if (!matchesActive && !matchesPending) return;
-        effectiveCallerId = activeMatch?.resolvedCallerId || activeMatch?.callerId || pendingMatch?.callerId;
+        effectiveCallerId =
+          activeMatch?.resolvedCallerId || activeMatch?.callerId || pendingMatch?.callerId;
       } else if (auth.role === "admin") {
         if (!effectiveCallerId) return;
         callerSocket = socket;
@@ -1155,7 +1445,7 @@ export const initSignalingSocket = (io) => {
       });
     });
 
-    // Host / Caller: Reject Call
+    // Host / Caller: Reject Call (clears pendingCalls by callId OR (hostId, callerId) fallback)
     socket.on("call:reject", (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
@@ -1174,16 +1464,35 @@ export const initSignalingSocket = (io) => {
         } else {
           return;
         }
+      } else if (toCallerId) {
+        // Fallback cleanup when callId wasn't provided
+        for (const [pId, candidate] of pendingCalls.entries()) {
+          if (
+            candidate &&
+            candidate.callerId === String(toCallerId) &&
+            (auth.role === "admin" ||
+              auth.userId === candidate.hostId ||
+              auth.userId === candidate.callerId)
+          ) {
+            pendingCall = candidate;
+            pendingCalls.delete(pId);
+            break;
+          }
+        }
       }
 
-      if (!toCallerId) return;
-      const targetSocketId = userSockets.get(String(toCallerId)) || pendingCall?.callerSocketId;
+      if (!toCallerId && !pendingCall?.callerId) return;
+      const resolvedTargetId = String(toCallerId || pendingCall.callerId);
+      const targetSocketId = userSockets.get(resolvedTargetId) || pendingCall?.callerSocketId;
+      const rejectPayload = {
+        reason: reason || "Call rejected",
+        callId: callId || pendingCall?.callId || null,
+        from: auth.userId,
+      };
       if (targetSocketId) {
-        io.to(targetSocketId).emit("call:rejected", {
-          reason: reason || "Call rejected",
-          callId: callId || null,
-          from: auth.userId,
-        });
+        io.to(targetSocketId).emit("call:rejected", rejectPayload);
+      } else {
+        io.to(`user:${resolvedTargetId}`).emit("call:rejected", rejectPayload);
       }
     });
 
@@ -1196,11 +1505,11 @@ export const initSignalingSocket = (io) => {
       if (!to || !candidate) return;
       const targetSocketId = userSockets.get(String(to));
       const senderUserId = auth.userId;
+      const payload = { candidate, from: senderUserId };
       if (targetSocketId) {
-        io.to(targetSocketId).emit("webrtc:ice-candidate", {
-          candidate,
-          from: senderUserId,
-        });
+        io.to(targetSocketId).emit("webrtc:ice-candidate", payload);
+      } else {
+        io.to(`user:${to}`).emit("webrtc:ice-candidate", payload);
       }
     });
 
@@ -1282,6 +1591,11 @@ export const initSignalingSocket = (io) => {
         const targetSocketId = peerTarget ? userSockets.get(peerTarget) : null;
         if (targetSocketId) {
           io.to(targetSocketId).emit("call:ended", {
+            callId: activeCallId,
+            reason: "ended",
+          });
+        } else if (peerTarget) {
+          io.to(`user:${peerTarget}`).emit("call:ended", {
             callId: activeCallId,
             reason: "ended",
           });
@@ -1403,12 +1717,29 @@ export const initSignalingSocket = (io) => {
       for (const [pendingId, entry] of pendingCalls.entries()) {
         if (entry?.callerSocketId === socket.id) {
           pendingCalls.delete(pendingId);
+          const hostSock = userSockets.get(String(entry.hostId));
+          if (hostSock) {
+            io.to(hostSock).emit("call:ended", {
+              callId: pendingId,
+              reason: "caller_disconnected",
+            });
+          }
         }
       }
 
       const user = socketUsers.get(socket.id);
+      socketUsers.delete(socket.id);
+
       if (user) {
         console.log(`[Socket Disconnected] User ${user.userId} (${user.role})`);
+
+        // Guard against stale-socket disconnects when user already reconnected on a newer socket!
+        const isCurrentActiveSocket = userSockets.get(user.userId) === socket.id;
+        if (!isCurrentActiveSocket) {
+          return;
+        }
+
+        userSockets.delete(user.userId);
 
         // Check if user was in an active call session
         const activeCallId = userActiveCalls.get(user.userId);
@@ -1423,14 +1754,12 @@ export const initSignalingSocket = (io) => {
           const peerId = isCaller ? session.hostId : session.resolvedCallerId || session.callerId;
           const peerSocketId = userSockets.get(String(peerId));
           if (peerSocketId) {
-            io.to(peerSocketId).emit("call:ended", { reason: "peer_disconnected" });
+            io.to(peerSocketId).emit("call:ended", {
+              callId: activeCallId,
+              reason: "peer_disconnected",
+            });
           }
         }
-
-        if (userSockets.get(user.userId) === socket.id) {
-          userSockets.delete(user.userId);
-        }
-        socketUsers.delete(socket.id);
 
         if (user.role === "host") {
           try {
@@ -1463,8 +1792,17 @@ export const initSignalingSocket = (io) => {
 
   return {
     recoverStaleCallSessions,
+    activeCallSessions,
     cleanup: () => {
       clearInterval(recoveryInterval);
+      for (const session of activeCallSessions.values()) {
+        if (session?.timer) {
+          clearInterval(session.timer);
+          session.timer = null;
+        }
+      }
+      activeCallSessions.clear();
+      userActiveCalls.clear();
       pendingCalls.clear();
     },
   };

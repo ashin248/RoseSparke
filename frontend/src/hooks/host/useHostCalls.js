@@ -29,6 +29,7 @@ export function useHostCalls({
   showFeedback,
 } = {}) {
   const [callSeconds, setCallSeconds] = useState(0);
+  const [liveServerEarnings, setLiveServerEarnings] = useState(null);
   const [ringingCountdown, setRingingCountdown] = useState(30);
   const [callSummaryModal, setCallSummaryModal] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -36,6 +37,7 @@ export function useHostCalls({
 
   const videoCardRef = useRef(null);
   const callTimerRef = useRef(null);
+  const serverStartTimeRef = useRef(null);
   const ringingIntervalRef = useRef(null);
   const ringingTimeoutIntervalRef = useRef(null);
   const wakeLockSentinelRef = useRef(null);
@@ -48,14 +50,68 @@ export function useHostCalls({
   useEffect(() => {
     isEndingCallRef.current = false;
     isAcceptingRef.current = false;
+    setLiveServerEarnings(null);
+    serverStartTimeRef.current = null;
   }, [activeCallEvent?.callId]);
 
-  // Live in-call billing derived from the 4-way split computed by computeCallBilling
+  // Live in-call billing: prefer authoritative server earnings from call:earnings-updated / call:settled
   const currentBillingOnCall = useMemo(() => {
     return computeCallBilling(activeCallEvent?.type || "video", callSeconds);
   }, [callSeconds, activeCallEvent?.type]);
 
-  const currentEarnedOnCall = currentBillingOnCall.providerAmount;
+  const currentEarnedOnCall =
+    liveServerEarnings !== null ? liveServerEarnings : currentBillingOnCall.providerAmount;
+
+  const applyEarningsUpdate = useCallback((data) => {
+    if (!data) return;
+    if (
+      data.callId &&
+      activeCallEvent?.callId &&
+      String(data.callId) !== String(activeCallEvent.callId)
+    ) {
+      return;
+    }
+    if (typeof data.hostEarningsRupees === "number" && Number.isFinite(data.hostEarningsRupees)) {
+      setLiveServerEarnings(Number(data.hostEarningsRupees.toFixed(2)));
+    }
+    if (typeof data.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
+      serverStartTimeRef.current = data.serverStartTime;
+    }
+    if (typeof data.elapsedSeconds === "number" && Number.isFinite(data.elapsedSeconds)) {
+      setCallSeconds((prev) => Math.max(prev, Math.floor(data.elapsedSeconds)));
+    }
+  }, [activeCallEvent?.callId]);
+
+  const applySettledCallUpdate = useCallback((data) => {
+    if (!data) return;
+    const settledEarned =
+      typeof data.hostEarningsRupees === "number" && Number.isFinite(data.hostEarningsRupees)
+        ? Number(data.hostEarningsRupees.toFixed(2))
+        : null;
+    const settledDurationSec =
+      typeof data.durationSeconds === "number" && Number.isFinite(data.durationSeconds)
+        ? Math.max(0, Math.floor(data.durationSeconds))
+        : null;
+
+    if (settledEarned !== null) {
+      setLiveServerEarnings(settledEarned);
+    }
+
+    setCallSummaryModal((prev) => {
+      if (!prev) return prev;
+      if (data.callId && prev.callId && String(data.callId) !== String(prev.callId)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        earned: settledEarned !== null ? settledEarned : prev.earned,
+        duration:
+          settledDurationSec !== null
+            ? `${formatTimerDisplay(settledDurationSec)} mins`
+            : prev.duration,
+      };
+    });
+  }, []);
 
   // 30-Second Auto-Timeout Missed Call Handler
   const handleTimeoutMissedCall = useCallback(() => {
@@ -67,10 +123,22 @@ export function useHostCalls({
       wakeLockSentinelRef.current = null;
     }
 
+    const callerId = activeCallEvent?.callerId || null;
     const callerName = activeCallEvent?.callerName || "Caller";
     const callerImage = activeCallEvent?.callerImage || "";
     const callType = activeCallEvent?.type || "video";
     const callId = activeCallEvent?.callId || `call_${Date.now()}`;
+
+    if (callerId) {
+      hostSocket.rejectCall({
+        toCallerId: callerId,
+        callId: activeCallEvent?.callId || null,
+        reason: "Host did not answer",
+      });
+    }
+    if (cleanupCallWebRTC) {
+      cleanupCallWebRTC();
+    }
 
     const missedEntry = {
       id: callId,
@@ -99,7 +167,7 @@ export function useHostCalls({
         type: "missed",
       }, 4000);
     }
-  }, [activeCallEvent, activeHost?.id, endIncomingCall, onCallLedgerUpdate, showFeedback]);
+  }, [activeCallEvent, activeHost?.id, cleanupCallWebRTC, endIncomingCall, onCallLedgerUpdate, showFeedback]);
 
   useEffect(() => {
     handleTimeoutMissedCallRef.current = handleTimeoutMissedCall;
@@ -172,19 +240,22 @@ export function useHostCalls({
     };
   }, [activeCallEvent?.status, activeHost?.online, activeHost?.isOnline, activeHost?.id, endIncomingCall]);
 
-  // Live call timer counting seconds when connected
+  // Live call timer counting seconds when connected (synced to serverStartTime when available)
   useEffect(() => {
     if (activeCallEvent?.status === "connected") {
       playConnectedSound();
       triggerHaptic(20);
-      const startMs = Date.now();
+      const localStartMs = Date.now();
       callTimerRef.current = setInterval(() => {
-        const elapsed = Math.floor((Date.now() - startMs) / 1000);
+        const baseStart = serverStartTimeRef.current || localStartMs;
+        const elapsed = Math.max(0, Math.floor((Date.now() - baseStart) / 1000));
         setCallSeconds(elapsed);
       }, 1000);
     } else {
       if (callTimerRef.current) clearInterval(callTimerRef.current);
       setCallSeconds(0);
+      setLiveServerEarnings(null);
+      serverStartTimeRef.current = null;
     }
 
     return () => {
@@ -268,7 +339,11 @@ export function useHostCalls({
     }
 
     const callerId = activeCallEvent?.callerId || "user";
-    hostSocket.rejectCall({ toCallerId: callerId, reason: "Host is busy" });
+    hostSocket.rejectCall({
+      toCallerId: callerId,
+      callId: activeCallEvent?.callId || null,
+      reason: "Host is busy",
+    });
 
     if (cleanupCallWebRTC) {
       cleanupCallWebRTC();
@@ -319,7 +394,8 @@ export function useHostCalls({
     const nowIso = new Date().toISOString();
 
     triggerHaptic([20, 50, 20]);
-    const earned = currentBillingOnCall.providerAmount;
+    const earned =
+      liveServerEarnings !== null ? liveServerEarnings : currentBillingOnCall.providerAmount;
     const durationFormatted = formatTimerDisplay(callSeconds);
     const callId = activeCallEvent?.callId || `call_${Date.now()}`;
     const callerName = activeCallEvent?.callerName || "Caller";
@@ -360,6 +436,7 @@ export function useHostCalls({
 
     playCoinPurchaseSound();
     setCallSummaryModal({
+      callId,
       callerName: newRecord.callerName,
       duration: newRecord.duration,
       earned,
@@ -368,6 +445,7 @@ export function useHostCalls({
     activeCallEvent,
     activeHost,
     callSeconds,
+    liveServerEarnings,
     currentBillingOnCall,
     onCallLedgerUpdate,
     cleanupCallWebRTC,
@@ -464,6 +542,8 @@ export function useHostCalls({
     pipPosition,
     currentBillingOnCall,
     currentEarnedOnCall,
+    applyEarningsUpdate,
+    applySettledCallUpdate,
     handleAcceptCall,
     handleDeclineCall,
     handleEndActiveCall,

@@ -1234,15 +1234,18 @@ export async function initiateAdminWithdrawal({
     };
   }
 
-  const reservedLedger = await reserveAdminWithdrawalINR(withdrawAmt);
+  const estimatedFee = estimateCashfreePayoutFeeINR(withdrawAmt);
+  const reservedLedger = await reserveAdminWithdrawalINR(withdrawAmt, estimatedFee);
   if (!reservedLedger) {
     const currentWithdrawable = computeAdminWithdrawableINR(ledger);
+    const maxSafeAfterFee = round2(Math.max(0, currentWithdrawable - estimatedFee));
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: `Insufficient Admin withdrawable balance. Available: ₹${currentWithdrawable.toFixed(2)}, requested: ₹${withdrawAmt}.`,
+        message: `Insufficient Admin withdrawable balance (including ₹${estimatedFee.toFixed(2)} Cashfree transfer fee). Available: ₹${currentWithdrawable.toFixed(2)} (max withdrawable: ₹${Math.floor(maxSafeAfterFee)}), requested: ₹${withdrawAmt}.`,
         adminWithdrawableINR: currentWithdrawable,
+        estimatedFeeINR: estimatedFee,
       },
     };
   }
@@ -1250,7 +1253,6 @@ export async function initiateAdminWithdrawal({
   const suffix = crypto.randomBytes(3).toString("hex");
   const payoutId = `payout_adm_${Date.now()}_${suffix}`;
   const transferId = `rs_adm_tr_${Date.now()}_${suffix}`;
-  const estimatedFee = estimateCashfreePayoutFeeINR(withdrawAmt);
 
   let payout;
   try {

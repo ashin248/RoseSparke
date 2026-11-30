@@ -299,6 +299,41 @@ export default function RoseSparkeFrontend() {
       ) {
         setUserBalance?.(data.callerRemainingBalance);
       }
+      setCallEndSummary((prev) => {
+        if (!prev) return prev;
+        if (data?.callId && prev.callId && String(data.callId) !== String(prev.callId)) {
+          return prev;
+        }
+        const settledSec =
+          typeof data?.durationSeconds === "number" && Number.isFinite(data.durationSeconds)
+            ? Math.max(0, Math.floor(data.durationSeconds))
+            : prev.durationSeconds;
+        const mins = Math.floor((settledSec || 0) / 60);
+        const secs = (settledSec || 0) % 60;
+        const formattedDuration = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+        return {
+          ...prev,
+          duration: formattedDuration,
+          durationSeconds: settledSec,
+          billedSeconds:
+            typeof data?.billedSeconds === "number" ? data.billedSeconds : prev.billedSeconds,
+          billedMinutes:
+            typeof data?.billedMinutes === "number" ? data.billedMinutes : prev.billedMinutes,
+          coinsDeducted:
+            typeof data?.coinsDeducted === "number" ? data.coinsDeducted : prev.coinsDeducted,
+          customerAmount:
+            typeof data?.netBilledRupees === "number" ? data.netBilledRupees : prev.customerAmount,
+          totalBilledRupees:
+            typeof data?.netBilledRupees === "number"
+              ? data.netBilledRupees
+              : prev.totalBilledRupees,
+          remainingBalance:
+            typeof data?.callerRemainingBalance === "number"
+              ? data.callerRemainingBalance
+              : prev.remainingBalance,
+          serverSynced: true,
+        };
+      });
       if (data?.rewardCreated) {
         refreshRewards();
       }
@@ -370,8 +405,8 @@ export default function RoseSparkeFrontend() {
       (host) => String(host.id) === String(activeCall.user.id)
     );
 
-    if (targetHost && !targetHost.isBusy && !activeCallEvent) {
-      showToast("The call has ended because the host is no longer busy.", "info");
+    if (targetHost && !getHostOnlineStatus(targetHost) && !activeCallEvent) {
+      showToast("The call has ended because the host went offline.", "info");
       setActiveCall(null);
     }
   }, [activeCall, activeCallEvent, hostList, showToast]);

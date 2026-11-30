@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   Clock,
   ShieldCheck,
+  RefreshCw,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import adminApi from "../../services/adminApi";
@@ -120,10 +121,11 @@ export default function AdminIncomePage() {
   const [settingsSuccess, setSettingsSuccess] = useState("");
   const [isSavingSettings, setIsSavingSettings] = useState(false);
 
-  // Action feedback for payout queue triggers & pause toggle
+  // Action feedback for payout queue triggers, settlement fee sync & pause toggle
   const [payoutActionBusyId, setPayoutActionBusyId] = useState(null);
   const [payoutActionMessage, setPayoutActionMessage] = useState(null);
   const [isTogglingPause, setIsTogglingPause] = useState(false);
+  const [isReconcilingFees, setIsReconcilingFees] = useState(false);
 
   const fetchAllFinancialData = useCallback(async () => {
     try {
@@ -209,6 +211,13 @@ export default function AdminIncomePage() {
     incomeData?.totalAdminPendingWithdrawINR ?? 0
   );
   const totalPayoutFeesINR = Number(incomeData?.totalPayoutFeesINR ?? 0);
+  const periodPayoutFeesINR = Number(
+    incomeData?.periodPayoutFeesINR ?? totalPayoutFeesINR ?? 0
+  );
+  const periodHostWithdrawnINR = Number(
+    incomeData?.periodHostWithdrawnINR ?? incomeData?.totalHostWithdrawnINR ?? 0
+  );
+  const unreconciledOrdersCount = Number(incomeData?.unreconciledOrdersCount ?? 0);
   const payoutMinAmount = Number(
     incomeData?.payoutMinAmount ?? payoutSettings?.payoutMinAmount ?? configPayoutMinAmount ?? 0
   );
@@ -344,6 +353,29 @@ export default function AdminIncomePage() {
     }
   };
 
+  const handleReconcileSettlements = async () => {
+    if (isReconcilingFees) return;
+    setIsReconcilingFees(true);
+    triggerHaptic(15);
+    try {
+      const res = await adminApi.reconcileSettlements(50);
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text: res?.success
+          ? `Cashfree fee sync complete: ${res.reconciled || 0} reconciled, ${res.pending || 0} awaiting settlement.`
+          : res?.message || "Failed to sync Cashfree settlement fees.",
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error syncing Cashfree settlement fees.",
+      });
+    } finally {
+      setIsReconcilingFees(false);
+    }
+  };
+
   const handleToggleAutoPayoutsPause = async () => {
     if (isTogglingPause) return;
     setIsTogglingPause(true);
@@ -460,6 +492,23 @@ export default function AdminIncomePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {unreconciledOrdersCount > 0 && (
+              <button
+                type="button"
+                onClick={handleReconcileSettlements}
+                disabled={isReconcilingFees}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                title="Fetch exact Cashfree commission & GST from Cashfree Settlements API"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isReconcilingFees ? "animate-spin" : ""}`} />
+                <span>
+                  {isReconcilingFees
+                    ? "Syncing Fees..."
+                    : `Sync Cashfree Fees (${unreconciledOrdersCount})`}
+                </span>
+              </button>
+            )}
+
             {/* Emergency Auto-Payout Pause Toggle */}
             <button
               type="button"
@@ -550,7 +599,7 @@ export default function AdminIncomePage() {
 
                   <div>
                     <span className="text-[11px] font-black uppercase tracking-wider text-gray-200 font-mono block">
-                      ADMIN PLATFORM REVENUE ({Number(callPricing?.platformPercentage) || 25}% NET SPLIT)
+                      ADMIN PLATFORM REVENUE ({Number(callPricing?.platformPercentage) || 25}% PAID / {Number(callPricing?.rewardAdminPercentage) || 40}% REWARD)
                     </span>
 
                     <div className="text-3xl sm:text-4xl font-black text-white font-sans tracking-tight mt-0.5">
@@ -631,7 +680,9 @@ export default function AdminIncomePage() {
                 <div className="w-6 h-6 rounded-lg bg-cyan-500/10 flex items-center justify-center text-cyan-400">
                   <Users className="w-3.5 h-3.5" />
                 </div>
-                <span className="font-semibold">Host Pool ({Number(callPricing?.providerPercentage) || 70}% Net)</span>
+                <span className="font-semibold">
+                  Host Pool ({Number(callPricing?.providerPercentage) || 70}% Paid / {Number(callPricing?.rewardHostPercentage) || 60}% Reward)
+                </span>
               </div>
 
               <div className="mt-3">
@@ -639,10 +690,10 @@ export default function AdminIncomePage() {
                   ₹{liveHostTotal.toFixed(2)}
                 </span>
                 <span className="text-xs text-gray-400 mt-1 block">
-                  {Number(callPricing?.providerPercentage) || 70}% of Net call settlement ({periodLabelLower})
+                  Net call settlement share ({periodLabelLower})
                 </span>
                 <span className="text-[11px] text-pink-300 font-mono mt-1 block">
-                  Host Cashouts Paid: ₹{Number(incomeData?.totalHostWithdrawnINR || 0).toFixed(2)}
+                  Host Cashouts ({periodLabelLower}): ₹{periodHostWithdrawnINR.toFixed(2)}
                 </span>
               </div>
             </div>
@@ -664,7 +715,7 @@ export default function AdminIncomePage() {
                   Net Bank Settlement: ₹{clientDepositNet.toFixed(2)}
                 </span>
                 <span className="text-[11px] text-amber-300 font-mono mt-1 block">
-                  Payout Fees Absorbed: ₹{totalPayoutFeesINR.toFixed(2)}
+                  Payout Fees ({periodLabelLower}): ₹{periodPayoutFeesINR.toFixed(2)}
                 </span>
               </div>
             </div>
@@ -679,10 +730,10 @@ export default function AdminIncomePage() {
                 </div>
                 <div>
                   <span className="text-xs font-bold text-gray-200 block">
-                    Reward Fund ({Number(callPricing?.rewardsPercentage) || 5}% Net)
+                    Reward Fund ({Number(callPricing?.rewardsPercentage) || 5}% Paid Net Only)
                   </span>
                   <span className="text-[11px] text-gray-400 block">
-                    Available: ₹{liveRewardFundAvailable.toFixed(2)}
+                    Available: ₹{liveRewardFundAvailable.toFixed(2)} • 0% loop on reward spend
                   </span>
                 </div>
               </div>
@@ -698,16 +749,16 @@ export default function AdminIncomePage() {
                 </div>
                 <div>
                   <span className="text-xs font-bold text-gray-200 block">
-                    Cashfree PG + Payout Fees
+                    Cashfree PG + Payout Fees ({periodLabel})
                   </span>
                   <span className="text-[11px] text-gray-400 block">
                     PG: ₹{liveCashfreeFeesTotal.toFixed(2)} • Payouts: ₹
-                    {totalPayoutFeesINR.toFixed(2)}
+                    {periodPayoutFeesINR.toFixed(2)}
                   </span>
                 </div>
               </div>
               <span className="text-lg font-black text-cyan-300 font-mono shrink-0">
-                ₹{(liveCashfreeFeesTotal + totalPayoutFeesINR).toFixed(2)}
+                ₹{(liveCashfreeFeesTotal + periodPayoutFeesINR).toFixed(2)}
               </span>
             </div>
 
@@ -1496,11 +1547,14 @@ export default function AdminIncomePage() {
               </div>
 
               <div className="text-[11px] text-gray-400 flex items-center justify-between">
-                <span>Available Withdrawable:</span>
+                <span>Available Withdrawable (incl. fee buffer):</span>
                 <span className="font-bold text-emerald-400 font-mono">
                   ₹{adminWithdrawableINR.toFixed(2)}
                 </span>
               </div>
+              <p className="text-[10px] text-gray-500">
+                Note: Cashfree transfer fee (IMPS ~₹7.08 / UPI ~₹1.18) is reserved automatically from your available balance.
+              </p>
 
               <button
                 type="submit"
@@ -1660,9 +1714,9 @@ export default function AdminIncomePage() {
 
       {/* Footer */}
       <footer className="mt-8 py-4 border-t border-white/5 text-center text-xs text-gray-500">
-        RoseSparke Real-Time Income Architecture • Net-Amount Split ({Number(callPricing?.providerPercentage) || 70}% Host •{" "}
+        RoseSparke Real-Time Income Architecture • Paid Net Split ({Number(callPricing?.providerPercentage) || 70}% Host •{" "}
         {Number(callPricing?.platformPercentage) || 25}% Admin •{" "}
-        {Number(callPricing?.rewardsPercentage) || 5}% Rewards after PG Fees)
+        {Number(callPricing?.rewardsPercentage) || 5}% Rewards after Exact Cashfree PG Fees) • Reward Spend Split (60% Host • 40% Admin • 0% Loop) • Per-Second Billing
       </footer>
     </div>
   );

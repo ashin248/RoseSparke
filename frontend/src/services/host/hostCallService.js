@@ -47,11 +47,17 @@ export function computeCallBilling(callType = "video", callSeconds = 0) {
 
 /**
  * Audio output device routing (earpiece vs loudspeaker)
+ * When a dedicated <audio> element plays remote audio, keep the <video> element muted
+ * to prevent double-audio echo and mobile autoplay blocks.
  */
 export async function routeAudioOutput(isSpeakerOn, videoEl, audioEl) {
   if (videoEl) {
-    videoEl.muted = false;
-    videoEl.volume = isSpeakerOn ? 1.0 : 0.75;
+    if (audioEl) {
+      videoEl.muted = true;
+    } else {
+      videoEl.muted = false;
+      videoEl.volume = isSpeakerOn ? 1.0 : 0.75;
+    }
   }
   if (audioEl) {
     audioEl.muted = false;
@@ -67,8 +73,11 @@ export async function routeAudioOutput(isSpeakerOn, videoEl, audioEl) {
           ? outputs.find((d) => d.label.toLowerCase().includes("speaker"))
           : outputs.find((d) => d.label.toLowerCase().includes("earpiece") || d.deviceId === "default");
         if (target?.deviceId) {
-          if (videoEl?.setSinkId) await videoEl.setSinkId(target.deviceId);
-          if (audioEl?.setSinkId) await audioEl.setSinkId(target.deviceId);
+          if (audioEl?.setSinkId) {
+            await audioEl.setSinkId(target.deviceId);
+          } else if (videoEl?.setSinkId) {
+            await videoEl.setSinkId(target.deviceId);
+          }
         }
       }
     }

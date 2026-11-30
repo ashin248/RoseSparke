@@ -36,14 +36,39 @@ const callTransactionSchema = new mongoose.Schema(
       required: true,
       default: 0,
     },
+    billedSeconds: {
+      type: Number,
+      default: 0,
+    },
     billedMinutes: {
       type: Number,
       required: true,
       default: 0,
     },
+    billingMode: {
+      type: String,
+      enum: ["per-second", "per-minute"],
+      default: "per-second",
+    },
     coinsDeducted: {
       type: Number,
       required: true,
+      default: 0,
+    },
+    paidCoinsDeducted: {
+      type: Number,
+      default: 0,
+    },
+    rewardCoinsDeducted: {
+      type: Number,
+      default: 0,
+    },
+    paidNetBilledRupees: {
+      type: Number,
+      default: 0,
+    },
+    rewardNetBilledRupees: {
+      type: Number,
       default: 0,
     },
     totalBilledRupees: {

@@ -3,7 +3,11 @@ import mongoose from "mongoose";
 import { PaymentOrder } from "../models/PaymentOrder.js";
 import { User } from "../models/User.js";
 import { AuditLog } from "../models/AuditLog.js";
-import { creditLedgerFromPayment } from "../models/PlatformLedger.js";
+import {
+  creditLedgerFromPayment,
+  adjustLedgerSettlementFeeDelta,
+  recordRefundInLedger,
+} from "../models/PlatformLedger.js";
 import {
   findRechargePackage,
   calculatePaymentNetBreakdown,
@@ -15,6 +19,8 @@ import {
   createCashfreeOrder,
   fetchCashfreeOrder,
   fetchCashfreeOrderPayments,
+  fetchCashfreeOrderSettlements,
+  extractCashfreeFeeDetails,
 } from "../config/cashfree.js";
 import { processCashfreePayoutWebhook } from "../services/payoutService.js";
 
@@ -62,7 +68,9 @@ const resolveUserDoc = async (identifier) => {
 
   if (!query) return null;
   if (typeof query.select === "function") {
-    const selected = query.select("_id email nickname phone role coinBalance isBanned isDeleted isWalletFrozen");
+    const selected = query.select(
+      "_id email nickname phone role coinBalance walletNetValueINR rewardCoinBalance rewardNetValueINR isBanned isDeleted isWalletFrozen"
+    );
     return typeof selected.lean === "function" ? await selected.lean() : await selected;
   }
   return await query;
@@ -157,7 +165,7 @@ const buildOrderMeta = (environment) => {
   return meta;
 };
 
-const verifyCashfreeOrderStatus = async (orderId, cfConfig) => {
+const verifyCashfreeOrderStatus = async (orderId, cfConfig, expectedGrossINR = 0) => {
   const cfOrder = await fetchCashfreeOrder(orderId, cfConfig);
   const payments = await fetchCashfreeOrderPayments(orderId, cfConfig).catch(() => []);
   const paymentsList = Array.isArray(payments) ? payments : [];
@@ -188,6 +196,28 @@ const verifyCashfreeOrderStatus = async (orderId, cfConfig) => {
     : null;
   const paidAmount = successfulPayment?.payment_amount ?? null;
 
+  // Directly fetch Cashfree Settlements API for exact commission (service_charge + service_tax)
+  let settlementData = null;
+  if (isPaid) {
+    settlementData = await fetchCashfreeOrderSettlements(orderId, cfConfig).catch(() => null);
+  }
+
+  const grossForFee = Number(paidAmount ?? cfOrder?.order_amount ?? expectedGrossINR) || 0;
+  const feeDetails = isPaid
+    ? extractCashfreeFeeDetails({
+        settlementData,
+        paymentData: successfulPayment,
+        grossAmountINR: grossForFee,
+      })
+    : {
+        hasExactFee: false,
+        serviceChargeINR: 0,
+        serviceTaxINR: 0,
+        totalFeeINR: null,
+        netAmountINR: null,
+        feeSource: "estimated_pending_settlement",
+      };
+
   return {
     isPaid,
     isFailed,
@@ -198,6 +228,8 @@ const verifyCashfreeOrderStatus = async (orderId, cfConfig) => {
     paidAmount,
     cfOrder,
     payments: paymentsList,
+    settlementData,
+    feeDetails,
   };
 };
 
@@ -229,6 +261,7 @@ const acquireOrderProcessingLock = async (orderId) => {
   return PaymentOrder.findOneAndUpdate(
     {
       orderId,
+      coinsCredited: { $ne: true },
       $or: [
         { status: "created" },
         {
@@ -286,64 +319,232 @@ const creditUserWallet = async (targetUserId, coins, netAmountINR = 0) => {
   return updatedUser;
 };
 
+const adjustUserPaidWalletNetDelta = async (targetUserId, netDeltaINR = 0) => {
+  const delta = round2(Number(netDeltaINR) || 0);
+  if (!targetUserId || delta === 0 || !mongoose.isValidObjectId(targetUserId)) {
+    return null;
+  }
+
+  return User.findOneAndUpdate(
+    { _id: targetUserId, coinBalance: { $gt: 0 } },
+    [
+      {
+        $set: {
+          walletNetValueINR: {
+            $max: [
+              { $ifNull: ["$rewardNetValueINR", 0] },
+              { $round: [{ $add: [{ $ifNull: ["$walletNetValueINR", 0] }, delta] }, 2] },
+            ],
+          },
+        },
+      },
+    ],
+    { new: true, updatePipeline: true }
+  );
+};
+
+/**
+ * Reconciles an already-paid PaymentOrder with Cashfree's exact settlement fee
+ * (from Cashfree Settlements API or SETTLEMENT_WEBHOOK) when the initial checkout
+ * used a pending estimate. Atomically adjusts PaymentOrder, PlatformLedger, and User walletNetValueINR.
+ */
+export const applyExactSettlementFeeToOrder = async (
+  orderId,
+  feeDetails,
+  { req = null } = {}
+) => {
+  if (!orderId || !feeDetails?.hasExactFee) {
+    return { reconciled: false, reason: "no_exact_fee" };
+  }
+
+  const existing = await PaymentOrder.findOne({ orderId, status: "paid" });
+  if (!existing) {
+    return { reconciled: false, reason: "order_not_paid" };
+  }
+
+  const gross = round2(Math.max(0, Number(existing.amount) || 0));
+  const actualFee = round2(Math.min(gross, Math.max(0, Number(feeDetails.totalFeeINR) || 0)));
+  const actualNet = round2(Math.max(0, gross - actualFee));
+  const actualPct = gross > 0 ? round2((actualFee / gross) * 100) : 0;
+  const serviceCharge = round2(Math.max(0, Number(feeDetails.serviceChargeINR ?? actualFee) || 0));
+  const serviceTax = round2(Math.max(0, Number(feeDetails.serviceTaxINR ?? 0) || 0));
+
+  const oldFee = round2(Math.max(0, Number(existing.gatewayFeeINR) || 0));
+  const oldNet = round2(Math.max(0, Number(existing.netAmountINR) || 0));
+  const feeDelta = round2(actualFee - oldFee);
+  const netDelta = round2(actualNet - oldNet);
+
+  const now = new Date();
+  const updatedOrder = await PaymentOrder.findOneAndUpdate(
+    { _id: existing._id, status: "paid", feeReconciled: { $ne: true } },
+    {
+      $set: {
+        gatewayFeePercent: actualPct,
+        serviceChargeINR: serviceCharge,
+        serviceTaxINR: serviceTax,
+        gatewayFeeINR: actualFee,
+        netAmountINR: actualNet,
+        feeSource: feeDetails.feeSource || "cashfree_settlement_api",
+        feeReconciled: true,
+        feeReconciledAt: now,
+      },
+    },
+    { new: true }
+  );
+
+  if (!updatedOrder) {
+    return { reconciled: false, alreadyReconciled: true, order: existing };
+  }
+
+  if (feeDelta !== 0 || netDelta !== 0) {
+    await adjustLedgerSettlementFeeDelta({
+      feeDeltaINR: feeDelta,
+      netDeltaINR: netDelta,
+    });
+    if (updatedOrder.userId && netDelta !== 0) {
+      await adjustUserPaidWalletNetDelta(updatedOrder.userId, netDelta).catch(() => {});
+    }
+  }
+
+  await AuditLog.create({
+    userId: String(updatedOrder.userId || "system"),
+    userRole: "client",
+    action: "PAYMENT_FEE_RECONCILED",
+    ipAddress: req?.ip || "127.0.0.1",
+    userAgent: req?.headers?.["user-agent"] || "Cashfree Settlement Sync",
+    details: {
+      orderId: updatedOrder.orderId,
+      grossAmountINR: gross,
+      previousFeeINR: oldFee,
+      actualFeeINR: actualFee,
+      serviceChargeINR: serviceCharge,
+      serviceTaxINR: serviceTax,
+      feeDeltaINR: feeDelta,
+      previousNetINR: oldNet,
+      actualNetINR: actualNet,
+      netDeltaINR: netDelta,
+      feeSource: updatedOrder.feeSource,
+    },
+  }).catch((err) => console.error("[AuditLog Error]:", err.message));
+
+  return {
+    reconciled: true,
+    order: updatedOrder,
+    feeDeltaINR: feeDelta,
+    netDeltaINR: netDelta,
+  };
+};
+
 const finalizeAndCreditOrder = async ({
   paymentOrder,
   paymentId,
   paymentMethod,
   paymentGroup = null,
   bankReference = null,
+  feeDetails = null,
+  isDevSandbox = false,
   authId,
   fallbackUserId,
   req,
 }) => {
-  const breakdown = calculatePaymentNetBreakdown(paymentOrder.amount, paymentGroup);
+  const hasExact = Boolean(feeDetails?.hasExactFee);
+  const breakdown = calculatePaymentNetBreakdown(paymentOrder.amount, paymentGroup, {
+    exactFeeINR: hasExact ? feeDetails.totalFeeINR : null,
+    serviceChargeINR: hasExact ? feeDetails.serviceChargeINR : null,
+    serviceTaxINR: hasExact ? feeDetails.serviceTaxINR : null,
+    feeSource: hasExact
+      ? feeDetails.feeSource
+      : isDevSandbox
+      ? "dev_sandbox"
+      : "estimated_pending_settlement",
+    defaultUpiZero: !isDevSandbox,
+  });
+
+  const resolvedFeeReconciled = hasExact || isDevSandbox;
+  const resolvedFeeSource = hasExact
+    ? breakdown.feeSource
+    : isDevSandbox
+    ? "dev_sandbox"
+    : "estimated_pending_settlement";
+
   const targetUserId = authId || paymentOrder.userId || fallbackUserId || null;
-  const updatedUser = await creditUserWallet(
-    targetUserId,
-    paymentOrder.coins,
-    breakdown.netAmountINR
+  const resolvedUserDoc = await resolveUserDoc(targetUserId);
+  const canonicalUserId = resolvedUserDoc?._id
+    ? String(resolvedUserDoc._id)
+    : targetUserId
+    ? String(targetUserId)
+    : null;
+
+  const now = new Date();
+  // Atomically mark order as paid & coinsCredited=true BEFORE crediting wallet to eliminate double-credit window
+  const lockedPaidOrder = await PaymentOrder.findOneAndUpdate(
+    {
+      _id: paymentOrder._id,
+      status: "processing",
+      coinsCredited: { $ne: true },
+    },
+    {
+      $set: {
+        status: "paid",
+        coinsCredited: true,
+        coinsCreditedAt: now,
+        ...(paymentId ? { paymentId: String(paymentId) } : {}),
+        paymentMethod: paymentMethod || paymentOrder.paymentMethod || "Cashfree Checkout",
+        paymentGroup: paymentGroup || paymentOrder.paymentGroup || null,
+        bankReference: bankReference || paymentOrder.bankReference || null,
+        gatewayFeePercent: breakdown.gatewayFeePercent,
+        serviceChargeINR: breakdown.serviceChargeINR,
+        serviceTaxINR: breakdown.serviceTaxINR,
+        gatewayFeeINR: breakdown.gatewayFeeINR,
+        netAmountINR: breakdown.netAmountINR,
+        feeSource: resolvedFeeSource,
+        feeReconciled: resolvedFeeReconciled,
+        feeReconciledAt: resolvedFeeReconciled ? now : null,
+        paidAt: now,
+        processingStartedAt: null,
+        errorReason: null,
+        ...(canonicalUserId ? { userId: canonicalUserId } : {}),
+      },
+    },
+    { new: true }
   );
 
-  paymentOrder.status = "paid";
-  if (paymentId) {
-    paymentOrder.paymentId = String(paymentId);
-  }
-  paymentOrder.paymentMethod =
-    paymentMethod || paymentOrder.paymentMethod || "Cashfree Checkout";
-  paymentOrder.paymentGroup = paymentGroup || paymentOrder.paymentGroup || null;
-  paymentOrder.bankReference = bankReference || paymentOrder.bankReference || null;
-  paymentOrder.gatewayFeePercent = breakdown.gatewayFeePercent;
-  paymentOrder.gatewayFeeINR = breakdown.gatewayFeeINR;
-  paymentOrder.netAmountINR = breakdown.netAmountINR;
-  paymentOrder.paidAt = new Date();
-  paymentOrder.processingStartedAt = null;
-  paymentOrder.errorReason = null;
-  if (updatedUser && String(paymentOrder.userId || "") !== String(updatedUser._id)) {
-    paymentOrder.userId = String(updatedUser._id);
+  if (!lockedPaidOrder) {
+    const existingPaid = await PaymentOrder.findById(paymentOrder._id);
+    const existingUser = await resolveUserDoc(canonicalUserId || existingPaid?.userId);
+    return {
+      paymentOrder: existingPaid || paymentOrder,
+      updatedUser: existingUser,
+      breakdown,
+      alreadyProcessed: true,
+    };
   }
 
+  let updatedUser = null;
   try {
-    await paymentOrder.save();
-  } catch (saveErr) {
-    if (updatedUser) {
-      saveErr.coinsAlreadyCredited = true;
-    }
-    throw saveErr;
-  }
+    updatedUser = await creditUserWallet(
+      canonicalUserId,
+      lockedPaidOrder.coins,
+      breakdown.netAmountINR
+    );
 
-  await creditLedgerFromPayment({
-    grossAmountINR: breakdown.grossAmountINR,
-    gatewayFeeINR: breakdown.gatewayFeeINR,
-    netAmountINR: breakdown.netAmountINR,
-  });
+    await creditLedgerFromPayment({
+      grossAmountINR: breakdown.grossAmountINR,
+      gatewayFeeINR: breakdown.gatewayFeeINR,
+      netAmountINR: breakdown.netAmountINR,
+    });
+  } catch (creditErr) {
+    creditErr.coinsAlreadyCredited = true;
+    throw creditErr;
+  }
 
   if (updatedUser) {
     const io = req?.app?.get?.("io");
     if (io) {
       io.to(`user:${updatedUser._id}`).emit("wallet:balance-updated", {
         coinBalance: updatedUser.coinBalance,
-        coinsAdded: paymentOrder.coins,
-        orderId: paymentOrder.orderId,
+        coinsAdded: lockedPaidOrder.coins,
+        orderId: lockedPaidOrder.orderId,
         source: "payment",
       });
     }
@@ -356,29 +557,33 @@ const finalizeAndCreditOrder = async ({
       userAgent: req?.headers?.["user-agent"] || "Payment System",
       details: {
         gateway: "Cashfree",
-        orderId: paymentOrder.orderId,
-        paymentId: paymentOrder.paymentId,
-        paymentMethod: paymentOrder.paymentMethod,
-        paymentGroup: paymentOrder.paymentGroup,
-        bankReference: paymentOrder.bankReference,
-        amount: paymentOrder.amount,
+        orderId: lockedPaidOrder.orderId,
+        paymentId: lockedPaidOrder.paymentId,
+        paymentMethod: lockedPaidOrder.paymentMethod,
+        paymentGroup: lockedPaidOrder.paymentGroup,
+        bankReference: lockedPaidOrder.bankReference,
+        amount: lockedPaidOrder.amount,
         grossAmountINR: breakdown.grossAmountINR,
+        serviceChargeINR: breakdown.serviceChargeINR,
+        serviceTaxINR: breakdown.serviceTaxINR,
         gatewayFeePercent: breakdown.gatewayFeePercent,
         gatewayFeeINR: breakdown.gatewayFeeINR,
         netAmountINR: breakdown.netAmountINR,
-        coinsCredited: paymentOrder.coins,
+        feeSource: resolvedFeeSource,
+        feeReconciled: resolvedFeeReconciled,
+        coinsCredited: lockedPaidOrder.coins,
         newBalance: updatedUser.coinBalance,
       },
     }).catch((err) => console.error("[AuditLog Error]:", err.message));
   }
 
-  return { paymentOrder, updatedUser, breakdown };
+  return { paymentOrder: lockedPaidOrder, updatedUser, breakdown, alreadyProcessed: false };
 };
 
 const releaseProcessingLock = async (orderDoc) => {
   if (!orderDoc?._id) return;
   await PaymentOrder.updateOne(
-    { _id: orderDoc._id, status: "processing" },
+    { _id: orderDoc._id, status: "processing", coinsCredited: { $ne: true } },
     { $set: { status: "created", processingStartedAt: null } }
   ).catch(() => {});
 };
@@ -608,7 +813,7 @@ export const verifyPayment = async (req, res, next) => {
           message: "Unauthorized: Payment order belongs to another account.",
         });
       }
-      if (existing.status === "paid") {
+      if (existing.status === "paid" || existing.coinsCredited) {
         const existingUser = await resolveUserDoc(authId || existing.userId);
         return res.json({
           success: true,
@@ -673,22 +878,25 @@ export const verifyPayment = async (req, res, next) => {
           });
         }
 
-        const { updatedUser } = await finalizeAndCreditOrder({
-          paymentOrder,
-          paymentId: requestedPaymentId || `cf_dev_pay_${Date.now()}`,
-          paymentMethod: paymentMethod || "Cashfree Dev Sandbox",
-          authId,
-          fallbackUserId: bodyUserId,
-          req,
-        });
+        const { paymentOrder: paidOrder, updatedUser, alreadyProcessed } =
+          await finalizeAndCreditOrder({
+            paymentOrder,
+            paymentId: requestedPaymentId || `cf_dev_pay_${Date.now()}`,
+            paymentMethod: paymentMethod || "Cashfree Dev Sandbox",
+            isDevSandbox: true,
+            authId,
+            fallbackUserId: bodyUserId,
+            req,
+          });
 
         return res.json({
           success: true,
           isPaid: true,
+          ...(alreadyProcessed ? { alreadyProcessed: true } : {}),
           message: "Payment successfully verified and coins credited.",
-          coinsAdded: paymentOrder.coins,
+          coinsAdded: paidOrder.coins,
           newBalance: updatedUser?.coinBalance,
-          order: paymentOrder,
+          order: paidOrder,
         });
       }
 
@@ -713,7 +921,7 @@ export const verifyPayment = async (req, res, next) => {
         });
       }
 
-      const cfCheck = await verifyCashfreeOrderStatus(orderId, cfConfig);
+      const cfCheck = await verifyCashfreeOrderStatus(orderId, cfConfig, paymentOrder.amount);
 
       if (!cfCheck.isPaid) {
         if (cfCheck.isFailed) {
@@ -761,24 +969,28 @@ export const verifyPayment = async (req, res, next) => {
           ? `Cashfree (${cfCheck.paymentGroup})`
           : "Cashfree Checkout");
 
-      const { updatedUser } = await finalizeAndCreditOrder({
-        paymentOrder,
-        paymentId: cfCheck.cfPaymentId || requestedPaymentId,
-        paymentMethod: resolvedMethod,
-        paymentGroup: cfCheck.paymentGroup,
-        bankReference: cfCheck.bankReference,
-        authId,
-        fallbackUserId: bodyUserId,
-        req,
-      });
+      const { paymentOrder: paidOrder, updatedUser, alreadyProcessed } =
+        await finalizeAndCreditOrder({
+          paymentOrder,
+          paymentId: cfCheck.cfPaymentId || requestedPaymentId,
+          paymentMethod: resolvedMethod,
+          paymentGroup: cfCheck.paymentGroup,
+          bankReference: cfCheck.bankReference,
+          feeDetails: cfCheck.feeDetails,
+          isDevSandbox: false,
+          authId,
+          fallbackUserId: bodyUserId,
+          req,
+        });
 
       return res.json({
         success: true,
         isPaid: true,
+        ...(alreadyProcessed ? { alreadyProcessed: true } : {}),
         message: "Payment successfully verified and coins credited.",
-        coinsAdded: paymentOrder.coins,
+        coinsAdded: paidOrder.coins,
         newBalance: updatedUser?.coinBalance,
-        order: paymentOrder,
+        order: paidOrder,
       });
     } catch (verifyErr) {
       if (!verifyErr?.coinsAlreadyCredited) {
@@ -846,6 +1058,7 @@ export const checkOrderStatus = async (req, res, next) => {
 
     const isStaleProcessing =
       order.status === "processing" &&
+      !order.coinsCredited &&
       !order.paymentId &&
       new Date(order.processingStartedAt || order.updatedAt).getTime() <
         Date.now() - STALE_PROCESSING_LOCK_MS;
@@ -863,7 +1076,7 @@ export const checkOrderStatus = async (req, res, next) => {
 
       if (cfConfig?.isConfigured) {
         try {
-          const cfCheck = await verifyCashfreeOrderStatus(order.orderId, cfConfig);
+          const cfCheck = await verifyCashfreeOrderStatus(order.orderId, cfConfig, order.amount);
 
           if (cfCheck.isPaid) {
             const lockedOrder = await acquireOrderProcessingLock(order.orderId);
@@ -887,6 +1100,8 @@ export const checkOrderStatus = async (req, res, next) => {
                       paymentMethod: resolvedMethod,
                       paymentGroup: cfCheck.paymentGroup,
                       bankReference: cfCheck.bankReference,
+                      feeDetails: cfCheck.feeDetails,
+                      isDevSandbox: false,
                       authId,
                       fallbackUserId: lockedOrder.userId,
                       req,
@@ -921,6 +1136,30 @@ export const checkOrderStatus = async (req, res, next) => {
             syncErr?.message || "Unable to sync order status"
           );
         }
+      }
+    } else if (
+      order.status === "paid" &&
+      !order.feeReconciled &&
+      !order.orderId.startsWith("order_dev_")
+    ) {
+      // Opportunistically reconcile exact Cashfree settlement commission if still pending
+      try {
+        const cfConfig = getCashfreeConfig();
+        if (cfConfig?.isConfigured) {
+          const settlementData = await fetchCashfreeOrderSettlements(order.orderId, cfConfig).catch(
+            () => null
+          );
+          const feeDetails = extractCashfreeFeeDetails({
+            settlementData,
+            grossAmountINR: order.amount,
+          });
+          if (feeDetails.hasExactFee) {
+            const rec = await applyExactSettlementFeeToOrder(order.orderId, feeDetails, { req });
+            if (rec?.order) order = rec.order;
+          }
+        }
+      } catch {
+        // Non-fatal; will reconcile later
       }
     }
 
@@ -1019,14 +1258,138 @@ export const handleCashfreeWebhook = async (req, res, next) => {
     }
 
     const eventType = String(req.body?.type || "").trim().toUpperCase();
-    const orderData = req.body?.data?.order || {};
-    const paymentData = req.body?.data?.payment || {};
+    const webhookData = req.body?.data || {};
+    const orderData = webhookData.order || {};
+    const paymentData = webhookData.payment || {};
+    const settlementData = webhookData.settlement || null;
+    const refundData = webhookData.refund || null;
 
-    const orderId = String(orderData.order_id || "").trim();
+    const orderId = String(
+      orderData.order_id || settlementData?.order_id || refundData?.order_id || ""
+    ).trim();
     if (!orderId) {
       return res.status(400).json({
         success: false,
         message: "Webhook payload missing order_id.",
+      });
+    }
+
+    // 1. Settlement Webhook: Reconcile Cashfree's exact service_charge + service_tax
+    if (
+      eventType === "SETTLEMENT_WEBHOOK" ||
+      eventType === "SETTLEMENT_SUCCESS" ||
+      eventType === "ORDER_SETTLED"
+    ) {
+      const existingOrder = await PaymentOrder.findOne({ orderId });
+      if (!existingOrder) {
+        return res.status(404).json({ success: false, message: "Order not found." });
+      }
+      const feeDetails = extractCashfreeFeeDetails({
+        settlementData: settlementData || webhookData,
+        webhookData,
+        grossAmountINR: existingOrder.amount,
+      });
+      const rec = await applyExactSettlementFeeToOrder(orderId, feeDetails, { req });
+      return res.json({
+        success: true,
+        orderId,
+        reconciled: Boolean(rec.reconciled),
+        alreadyReconciled: Boolean(rec.alreadyReconciled),
+        feeDeltaINR: rec.feeDeltaINR || 0,
+        netDeltaINR: rec.netDeltaINR || 0,
+      });
+    }
+
+    // 2. Refund Webhook: Track refunded amount & adjust ledger safely
+    if (
+      eventType === "REFUND_STATUS_WEBHOOK" ||
+      String(refundData?.refund_status || "").toUpperCase() === "SUCCESS"
+    ) {
+      const refundStatus = String(refundData?.refund_status || "SUCCESS").toUpperCase();
+      const refundAmount = round2(Math.max(0, Number(refundData?.refund_amount) || 0));
+      const existingOrder = await PaymentOrder.findOne({ orderId });
+      if (!existingOrder) {
+        return res.status(404).json({ success: false, message: "Order not found." });
+      }
+
+      if (refundStatus === "SUCCESS" && refundAmount > 0 && existingOrder.refundStatus !== "SUCCESS") {
+        const proportion =
+          existingOrder.amount > 0 ? Math.min(1, refundAmount / existingOrder.amount) : 1;
+        const refundedFee = round2((existingOrder.gatewayFeeINR || 0) * proportion);
+        const refundedNet = round2(Math.max(0, refundAmount - refundedFee));
+
+        const updatedOrder = await PaymentOrder.findOneAndUpdate(
+          { _id: existingOrder._id, refundStatus: { $ne: "SUCCESS" } },
+          {
+            $set: {
+              refundedAmountINR: refundAmount,
+              refundStatus: "SUCCESS",
+            },
+          },
+          { new: true }
+        );
+
+        if (updatedOrder) {
+          await recordRefundInLedger({
+            refundedGrossINR: refundAmount,
+            refundedFeeINR: refundedFee,
+            refundedNetINR: refundedNet,
+          });
+
+          // Claw back unspent coins proportionally if user still holds them
+          const coinsToClawBack = Math.round((existingOrder.coins || 0) * proportion);
+          if (existingOrder.userId && mongoose.isValidObjectId(existingOrder.userId) && coinsToClawBack > 0) {
+            await User.findByIdAndUpdate(
+              existingOrder.userId,
+              [
+                {
+                  $set: {
+                    coinBalance: {
+                      $max: [
+                        { $ifNull: ["$rewardCoinBalance", 0] },
+                        { $subtract: [{ $ifNull: ["$coinBalance", 0] }, coinsToClawBack] },
+                      ],
+                    },
+                    walletNetValueINR: {
+                      $max: [
+                        { $ifNull: ["$rewardNetValueINR", 0] },
+                        {
+                          $round: [
+                            { $subtract: [{ $ifNull: ["$walletNetValueINR", 0] }, refundedNet] },
+                            2,
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+              { updatePipeline: true }
+            ).catch(() => {});
+          }
+
+          await AuditLog.create({
+            userId: String(existingOrder.userId || "system"),
+            userRole: "client",
+            action: "PAYMENT_REFUND_PROCESSED",
+            ipAddress: req?.ip || "127.0.0.1",
+            userAgent: req?.headers?.["user-agent"] || "Cashfree Webhook",
+            details: {
+              orderId,
+              refundAmount,
+              refundedFee,
+              refundedNet,
+              coinsToClawBack,
+            },
+          }).catch(() => {});
+        }
+      }
+
+      return res.json({
+        success: true,
+        orderId,
+        refundStatus,
+        refundAmount,
       });
     }
 
@@ -1059,7 +1422,19 @@ export const handleCashfreeWebhook = async (req, res, next) => {
             message: "Order not found.",
           });
         }
-        if (existing.status === "paid") {
+        if (existing.status === "paid" || existing.coinsCredited) {
+          // If already paid but fee wasn't reconciled yet, try reconciling from webhook / settlements API
+          if (!existing.feeReconciled) {
+            const whFee = extractCashfreeFeeDetails({
+              settlementData,
+              paymentData,
+              webhookData,
+              grossAmountINR: existing.amount,
+            });
+            if (whFee.hasExactFee) {
+              await applyExactSettlementFeeToOrder(orderId, whFee, { req }).catch(() => {});
+            }
+          }
           return res.json({
             success: true,
             isPaid: true,
@@ -1092,16 +1467,40 @@ export const handleCashfreeWebhook = async (req, res, next) => {
           });
         }
 
+        // Extract exact commission from webhook payload first, or query Cashfree Settlements API directly
+        let feeDetails = extractCashfreeFeeDetails({
+          settlementData,
+          paymentData,
+          webhookData,
+          grossAmountINR: lockedOrder.amount,
+        });
+
+        if (!feeDetails.hasExactFee && !orderId.startsWith("order_dev_")) {
+          const fetchedSettlement = await fetchCashfreeOrderSettlements(orderId, cfConfig).catch(
+            () => null
+          );
+          if (fetchedSettlement) {
+            feeDetails = extractCashfreeFeeDetails({
+              settlementData: fetchedSettlement,
+              paymentData,
+              webhookData,
+              grossAmountINR: lockedOrder.amount,
+            });
+          }
+        }
+
         const resolvedMethod = paymentGroup
           ? `Cashfree (${paymentGroup})`
           : "Cashfree Webhook";
 
-        const { updatedUser } = await finalizeAndCreditOrder({
+        const { paymentOrder: paidOrder, updatedUser } = await finalizeAndCreditOrder({
           paymentOrder: lockedOrder,
           paymentId: cfPaymentId,
           paymentMethod: resolvedMethod,
           paymentGroup,
           bankReference,
+          feeDetails,
+          isDevSandbox: false,
           authId: lockedOrder.userId,
           fallbackUserId: lockedOrder.userId,
           req,
@@ -1111,8 +1510,12 @@ export const handleCashfreeWebhook = async (req, res, next) => {
           success: true,
           isPaid: true,
           orderId,
-          coinsAdded: lockedOrder.coins,
+          coinsAdded: paidOrder.coins,
           newBalance: updatedUser?.coinBalance,
+          gatewayFeeINR: paidOrder.gatewayFeeINR,
+          netAmountINR: paidOrder.netAmountINR,
+          feeSource: paidOrder.feeSource,
+          feeReconciled: paidOrder.feeReconciled,
         });
       } catch (creditErr) {
         if (!creditErr?.coinsAlreadyCredited) {
@@ -1156,6 +1559,82 @@ export const handleCashfreeWebhook = async (req, res, next) => {
   }
 };
 
+/**
+ * Admin on-demand sync: Fetches exact Cashfree settlement commissions for any paid orders
+ * whose feeReconciled flag is still false.
+ */
+export const reconcilePendingOrderSettlements = async (req, res, next) => {
+  try {
+    let cfConfig;
+    try {
+      cfConfig = getCashfreeConfig();
+    } catch (configErr) {
+      return res.status(503).json({ success: false, message: configErr.message });
+    }
+
+    if (!cfConfig.isConfigured) {
+      return res.status(503).json({
+        success: false,
+        message: "Cashfree API credentials are not configured.",
+      });
+    }
+
+    const pendingOrders = await PaymentOrder.find({
+      status: "paid",
+      feeReconciled: { $ne: true },
+      orderId: { $not: /^order_dev_/ },
+    })
+      .sort({ paidAt: -1 })
+      .limit(50);
+
+    let reconciledCount = 0;
+    let totalFeeDeltaINR = 0;
+    let totalNetDeltaINR = 0;
+    const details = [];
+
+    for (const order of pendingOrders) {
+      try {
+        const settlementData = await fetchCashfreeOrderSettlements(order.orderId, cfConfig).catch(
+          () => null
+        );
+        const feeDetails = extractCashfreeFeeDetails({
+          settlementData,
+          grossAmountINR: order.amount,
+        });
+        if (feeDetails.hasExactFee) {
+          const rec = await applyExactSettlementFeeToOrder(order.orderId, feeDetails, { req });
+          if (rec.reconciled) {
+            reconciledCount += 1;
+            totalFeeDeltaINR = round2(totalFeeDeltaINR + (rec.feeDeltaINR || 0));
+            totalNetDeltaINR = round2(totalNetDeltaINR + (rec.netDeltaINR || 0));
+            details.push({
+              orderId: order.orderId,
+              actualFeeINR: rec.order.gatewayFeeINR,
+              actualNetINR: rec.order.netAmountINR,
+              feeDeltaINR: rec.feeDeltaINR,
+              netDeltaINR: rec.netDeltaINR,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn(`[Settlement Sync] Failed for ${order.orderId}:`, err?.message);
+      }
+    }
+
+    return res.json({
+      success: true,
+      checkedCount: pendingOrders.length,
+      reconciledCount,
+      totalFeeDeltaINR,
+      totalNetDeltaINR,
+      details,
+    });
+  } catch (error) {
+    if (typeof next === "function") return next(error);
+    throw error;
+  }
+};
+
 export const handleCashfreePayoutWebhook = async (req, res, next) => {
   try {
     const timestamp = String(req.headers["x-webhook-timestamp"] || "").trim();
@@ -1190,4 +1669,6 @@ export default {
   verifyCashfreeWebhookSignature,
   handleCashfreeWebhook,
   handleCashfreePayoutWebhook,
+  applyExactSettlementFeeToOrder,
+  reconcilePendingOrderSettlements,
 };

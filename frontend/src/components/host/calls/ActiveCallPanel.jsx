@@ -51,9 +51,11 @@ export function ActiveCallPanel({
   localVideoRef,
   localStreamRef,
   remoteCallerVideoRef,
+  attachRemoteCallerVideo = null,
   cameraActive,
   cameraInUseConflict,
   hasRemoteCallerStream,
+  hasRemoteCallerVideo = null,
   isReconnecting = false,
   isVideoOff,
   isFrontCamera,
@@ -584,8 +586,52 @@ export function ActiveCallPanel({
                     })()}
                   </div>
                 </div>
+              ) : activeCallEvent?.status === "connected" ? (
+                /* Connected Remote Caller Video (always visible even when host pauses own camera) */
+                <div className="relative h-full w-full">
+                  <video
+                    ref={attachRemoteCallerVideo || remoteCallerVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`h-full w-full object-cover transition-opacity duration-500 ${
+                      (hasRemoteCallerVideo ?? hasRemoteCallerStream)
+                        ? "opacity-100"
+                        : "opacity-0"
+                    }`}
+                  />
+
+                  {!(hasRemoteCallerVideo ?? hasRemoteCallerStream) && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center space-y-3 bg-gradient-to-b from-[#120722] via-[#080814] to-[#04040a]">
+                      <div className="relative">
+                        <div className="absolute -inset-4 animate-ping rounded-full border-2 border-fuchsia-500/40" />
+
+                        {activeCallEvent.callerImage ? (
+                          <img
+                            src={activeCallEvent.callerImage}
+                            alt={callerName}
+                            className="h-28 w-28 rounded-full object-cover shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60"
+                            onError={handleAvatarError}
+                          />
+                        ) : (
+                          <div className="flex h-28 w-28 items-center justify-center rounded-full bg-slate-900 text-3xl font-black text-white shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60">
+                            {callerName.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+
+                      <p className="text-xs font-bold text-fuchsia-300 animate-pulse">
+                        {hasRemoteCallerStream
+                          ? "Caller audio connected • Waiting for camera..."
+                          : "Connecting Live Video Call..."}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/60" />
+                </div>
               ) : isVideoOff ? (
-                /* Camera Privacy Mode */
+                /* Standby Camera Privacy Mode */
                 <div className="flex h-full w-full flex-col items-center justify-center space-y-3 bg-gradient-to-b from-[#120722] via-[#080814] to-[#04040a] p-6 text-center">
                   <div className="relative">
                     <img
@@ -609,47 +655,6 @@ export function ActiveCallPanel({
                       Camera Turned Off (Privacy Mode Active)
                     </p>
                   </div>
-                </div>
-              ) : activeCallEvent?.status === "connected" ? (
-                /* Connected Remote Video */
-                <div className="relative h-full w-full">
-                  <video
-                    ref={remoteCallerVideoRef}
-                    autoPlay
-                    playsInline
-                    className={`h-full w-full object-cover transition-opacity duration-500 ${
-                      hasRemoteCallerStream
-                        ? "opacity-100"
-                        : "opacity-0"
-                    }`}
-                  />
-
-                  {!hasRemoteCallerStream && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center space-y-3 bg-gradient-to-b from-[#120722] via-[#080814] to-[#04040a]">
-                      <div className="relative">
-                        <div className="absolute -inset-4 animate-ping rounded-full border-2 border-fuchsia-500/40" />
-
-                        {activeCallEvent.callerImage ? (
-                          <img
-                            src={activeCallEvent.callerImage}
-                            alt={callerName}
-                            className="h-28 w-28 rounded-full object-cover shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60"
-                            onError={handleAvatarError}
-                          />
-                        ) : (
-                          <div className="flex h-28 w-28 items-center justify-center rounded-full bg-slate-900 text-3xl font-black text-white shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60">
-                            {callerName.charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                      </div>
-
-                      <p className="text-xs font-bold text-fuchsia-300 animate-pulse">
-                        Connecting Live Video Call...
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/60" />
                 </div>
               ) : (
                 /* Local Camera Preview */

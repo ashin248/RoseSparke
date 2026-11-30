@@ -50,9 +50,10 @@ export const hostSocket = {
     });
   },
 
-  rejectCall({ toCallerId, reason = "Host is busy" }) {
+  rejectCall({ toCallerId, callId = null, reason = "Host is busy" }) {
     socketService.rejectCall({
       toCallerId,
+      callId,
       reason,
     });
   },
@@ -110,6 +111,11 @@ export const hostSocket = {
   subscribeBalanceUpdated(callback) {
     socketService.on("call:balance-updated", callback);
     return () => socketService.off("call:balance-updated", callback);
+  },
+
+  subscribeCallEarningsUpdated(callback) {
+    socketService.on("call:earnings-updated", callback);
+    return () => socketService.off("call:earnings-updated", callback);
   },
 
   subscribePayoutUpdated(callback) {

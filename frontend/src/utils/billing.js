@@ -6,6 +6,10 @@ import {
   calculateCallBilling as centralCalculateCallBilling,
   canStartCall as centralCanStartCall,
   getCallCoinsForMinute,
+  getCallCoinsPerSecond,
+  getCallCoinsForSeconds,
+  getMinCoinsToStartCall,
+  getMaxSecondsForCoins,
   getMinuteBilling,
   convertCoinsToINR,
   convertINRToCoins,
@@ -16,6 +20,10 @@ export const calculateCallBilling = centralCalculateCallBilling;
 export const canStartCall = centralCanStartCall;
 export {
   getCallCoinsForMinute,
+  getCallCoinsPerSecond,
+  getCallCoinsForSeconds,
+  getMinCoinsToStartCall,
+  getMaxSecondsForCoins,
   getMinuteBilling,
   convertCoinsToINR,
   convertINRToCoins,
@@ -38,6 +46,7 @@ export function getLiveCallBilling(
 
   return {
     customerRate: billing.ratePerMin,
+    billedSeconds: billing.billedSeconds,
     billedMinutes: billing.billedMinutes,
     spentAmount: billing.customerAmount,
     coinsDeducted: billing.coinsDeducted,
@@ -49,7 +58,7 @@ export function getLiveCallBilling(
 }
 
 /**
- * Checks customer balance and estimates affordability in minutes using server-hydrated rates
+ * Checks customer balance and estimates exact per-second affordability using server-hydrated rates
  */
 export function checkAffordability(
   walletBalance,
@@ -62,16 +71,19 @@ export function checkAffordability(
     customRate ?? (isVideo ? callPricing.videoCoinsPerMinute : callPricing.audioCoinsPerMinute);
   const parsedRate = Number(rawRate);
   const coinsPerMin = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 0;
+  const minRequired = getMinCoinsToStartCall(callType, customRate);
   const parsedBalance = Number(walletBalance);
   const currentCoins = Number.isFinite(parsedBalance) ? parsedBalance : 0;
-  const canStart = coinsPerMin > 0 && currentCoins >= coinsPerMin;
-  const approxMinutes = coinsPerMin > 0 ? Math.floor(currentCoins / coinsPerMin) : 0;
+  const canStart = coinsPerMin > 0 && minRequired > 0 && currentCoins >= minRequired;
+  const maxDurationSeconds = getMaxSecondsForCoins(currentCoins, callType, customRate);
+  const approxMinutes = coinsPerMin > 0 ? Number((maxDurationSeconds / 60).toFixed(2)) : 0;
 
   return {
     canStart,
-    minRequired: coinsPerMin,
+    minRequired,
     rate: coinsPerMin,
     currentBalance: currentCoins,
+    maxDurationSeconds: Math.max(0, maxDurationSeconds),
     approxMinutes: Math.max(0, approxMinutes),
   };
 }

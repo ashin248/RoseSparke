@@ -147,6 +147,156 @@ export const fetchCashfreeOrderPayments = (orderId, config = getCashfreeConfig()
     config,
   });
 
+/**
+ * Fetches settlement & exact commission breakdown for a Cashfree PG order
+ * (GET /orders/{orderId}/settlements).
+ */
+export const fetchCashfreeOrderSettlements = (orderId, config = getCashfreeConfig()) =>
+  cashfreeRequest(`/orders/${encodeURIComponent(orderId)}/settlements`, {
+    method: "GET",
+    config,
+  });
+
+const parseFiniteNonNegative = (val) => {
+  if (val === undefined || val === null || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+const round2Local = (val) => {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const r = Number(n.toFixed(2));
+  return r === 0 ? 0 : r;
+};
+
+/**
+ * Extracts Cashfree's exact transaction fee (service_charge + service_tax) and net settled amount
+ * from Cashfree Settlements API, Payments API, or Webhook payload.
+ * Strictly respects 0.00 commission (e.g., 0% UPI) as an exact value when explicitly reported.
+ */
+export const extractCashfreeFeeDetails = ({
+  settlementData = null,
+  paymentData = null,
+  webhookData = null,
+  grossAmountINR = 0,
+} = {}) => {
+  const gross = round2Local(Math.max(0, Number(grossAmountINR) || 0));
+
+  const tryExtractFromRecord = (record, sourceName) => {
+    if (!record || typeof record !== "object") return null;
+
+    const serviceCharge = parseFiniteNonNegative(
+      record.service_charge ??
+        record.payment_service_charge ??
+        record.transfer_service_charge
+    );
+    const serviceTax = parseFiniteNonNegative(
+      record.service_tax ??
+        record.payment_service_tax ??
+        record.transfer_service_tax
+    );
+    const settlementAmt = parseFiniteNonNegative(
+      record.settlement_amount ?? record.net_settlement_amount
+    );
+
+    if (serviceCharge !== null) {
+      const charge = round2Local(serviceCharge);
+      const tax = round2Local(serviceTax ?? 0);
+      const totalFee = round2Local(Math.min(gross, charge + tax));
+      const net =
+        settlementAmt !== null && settlementAmt <= gross
+          ? round2Local(settlementAmt)
+          : round2Local(Math.max(0, gross - totalFee));
+      return {
+        hasExactFee: true,
+        serviceChargeINR: charge,
+        serviceTaxINR: tax,
+        totalFeeINR: round2Local(Math.max(0, gross - net)),
+        netAmountINR: net,
+        feeSource: sourceName,
+      };
+    }
+
+    if (settlementAmt !== null && gross > 0 && settlementAmt <= gross) {
+      const net = round2Local(settlementAmt);
+      const totalFee = round2Local(Math.max(0, gross - net));
+      return {
+        hasExactFee: true,
+        serviceChargeINR: totalFee,
+        serviceTaxINR: 0,
+        totalFeeINR: totalFee,
+        netAmountINR: net,
+        feeSource: sourceName,
+      };
+    }
+
+    return null;
+  };
+
+  // 1. Highest priority: Cashfree /orders/{orderId}/settlements response
+  if (settlementData) {
+    const records = Array.isArray(settlementData)
+      ? settlementData
+      : Array.isArray(settlementData?.data)
+      ? settlementData.data
+      : [settlementData];
+
+    // Prefer successful/settled payment records over non-payment rows
+    const orderedRecords = [
+      ...records.filter((r) => String(r?.event_type || "PAYMENT").toUpperCase() === "PAYMENT"),
+      ...records.filter((r) => String(r?.event_type || "PAYMENT").toUpperCase() !== "PAYMENT"),
+    ];
+
+    for (const rec of orderedRecords) {
+      const extracted = tryExtractFromRecord(rec, "cashfree_settlement_api");
+      if (extracted) return extracted;
+    }
+  }
+
+  // 2. Payment object from /orders/{orderId}/payments
+  if (paymentData && typeof paymentData === "object") {
+    const fromCharges = tryExtractFromRecord(
+      paymentData.charges_details,
+      "cashfree_payment_api"
+    );
+    if (fromCharges) return fromCharges;
+
+    const fromPayment = tryExtractFromRecord(paymentData, "cashfree_payment_api");
+    if (fromPayment) return fromPayment;
+  }
+
+  // 3. Webhook payload (data.charges_details, data.settlement, data.payment)
+  if (webhookData && typeof webhookData === "object") {
+    const fromWhCharges = tryExtractFromRecord(
+      webhookData.charges_details,
+      "cashfree_webhook"
+    );
+    if (fromWhCharges) return fromWhCharges;
+
+    const fromWhSettlement = tryExtractFromRecord(
+      webhookData.settlement,
+      "cashfree_webhook"
+    );
+    if (fromWhSettlement) return fromWhSettlement;
+
+    const fromWhPayment = tryExtractFromRecord(
+      webhookData.payment,
+      "cashfree_webhook"
+    );
+    if (fromWhPayment) return fromWhPayment;
+  }
+
+  return {
+    hasExactFee: false,
+    serviceChargeINR: 0,
+    serviceTaxINR: 0,
+    totalFeeINR: null,
+    netAmountINR: null,
+    feeSource: "estimated_pending_settlement",
+  };
+};
+
 export default {
   CASHFREE_API_VERSION,
   getCashfreeConfig,
@@ -155,4 +305,6 @@ export default {
   createCashfreeOrder,
   fetchCashfreeOrder,
   fetchCashfreeOrderPayments,
+  fetchCashfreeOrderSettlements,
+  extractCashfreeFeeDetails,
 };

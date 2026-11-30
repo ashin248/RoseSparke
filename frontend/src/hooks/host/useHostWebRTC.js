@@ -25,10 +25,13 @@ export function useHostWebRTC({
   const remoteAudioRef = useRef(null);
   const hostWebrtcRef = useRef(null);
   const incomingOfferRef = useRef(null);
+  const pendingIceCandidatesRef = useRef([]);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraInUseConflict, setCameraInUseConflict] = useState(false);
   const [hasRemoteCallerStream, setHasRemoteCallerStream] = useState(false);
+  const [hasRemoteCallerVideo, setHasRemoteCallerVideo] = useState(false);
+  const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
   const [isReconnecting, setIsReconnecting] = useState(false);
 
   const [isMuted, setIsMuted] = useState(false);
@@ -50,21 +53,12 @@ export function useHostWebRTC({
 
   // Seamlessly replace outgoing video track on active RTCPeerConnection
   const replaceOutgoingVideoTrack = useCallback(async (newVideoTrack) => {
-    const pc = hostWebrtcRef.current?.peerConnection || hostWebrtcRef.current?.pc;
-    if (!pc || typeof pc.getSenders !== "function" || !newVideoTrack) {
+    if (!hostWebrtcRef.current || !newVideoTrack) {
       return;
     }
 
     try {
-      const videoSender =
-        pc.getSenders().find((s) => s.track?.kind === "video") ||
-        (typeof pc.getTransceivers === "function"
-          ? pc.getTransceivers().find((t) => t.receiver?.track?.kind === "video")?.sender
-          : null);
-
-      if (videoSender && typeof videoSender.replaceTrack === "function") {
-        await videoSender.replaceTrack(newVideoTrack);
-      }
+      await hostWebrtcRef.current.replaceTrack(newVideoTrack, { renegotiateIfNeeded: true });
     } catch (err) {
       console.warn("[HostWebRTC] Failed to replace outgoing video track:", err);
     }
@@ -414,15 +408,40 @@ export function useHostWebRTC({
       const webrtc = new WebRTCManager({
         isInitiator: false,
         callId,
-        onRemoteStream: (stream) => {
+        onRemoteStream: (stream, track) => {
           remoteCallerStreamRef.current = stream;
+          const hasLiveVideo = Boolean(
+            stream?.getVideoTracks?.().some((t) => t.readyState === "live")
+          );
           setHasRemoteCallerStream(true);
+          setHasRemoteCallerVideo(hasLiveVideo);
+          setRemoteStreamVersion((v) => v + 1);
+
+          if (track && track.kind === "video") {
+            track.onunmute = () => {
+              setHasRemoteCallerVideo(true);
+              setRemoteStreamVersion((v) => v + 1);
+              if (remoteCallerVideoRef.current) {
+                remoteCallerVideoRef.current.muted = true;
+                if (remoteCallerVideoRef.current.srcObject !== stream) {
+                  remoteCallerVideoRef.current.srcObject = stream;
+                }
+                remoteCallerVideoRef.current.play().catch(() => {});
+              }
+            };
+          }
+
           if (remoteCallerVideoRef.current) {
-            remoteCallerVideoRef.current.srcObject = stream;
+            remoteCallerVideoRef.current.muted = true;
+            if (remoteCallerVideoRef.current.srcObject !== stream) {
+              remoteCallerVideoRef.current.srcObject = stream;
+            }
             remoteCallerVideoRef.current.play().catch(() => {});
           }
           if (remoteAudioRef.current) {
-            remoteAudioRef.current.srcObject = stream;
+            if (remoteAudioRef.current.srcObject !== stream) {
+              remoteAudioRef.current.srcObject = stream;
+            }
             remoteAudioRef.current.play().catch(() => {});
           }
         },
@@ -453,7 +472,15 @@ export function useHostWebRTC({
       });
 
       if (offer) {
-        return await webrtc.handleOfferAndCreateAnswer(offer);
+        const answer = await webrtc.handleOfferAndCreateAnswer(offer);
+        // Flush any ICE candidates received from caller while host was ringing
+        if (pendingIceCandidatesRef.current.length > 0) {
+          const queuedCandidates = pendingIceCandidatesRef.current.splice(0);
+          for (const queuedCand of queuedCandidates) {
+            await webrtc.addIceCandidate(queuedCand);
+          }
+        }
+        return answer;
       }
       return null;
     } catch (e) {
@@ -486,14 +513,37 @@ export function useHostWebRTC({
     }
     stopLocalMedia();
     incomingOfferRef.current = null;
+    pendingIceCandidatesRef.current = [];
     setHasRemoteCallerStream(false);
+    setHasRemoteCallerVideo(false);
+    setRemoteStreamVersion(0);
     setIsReconnecting(false);
   }, [stopLocalMedia]);
 
-  // Add ICE candidate from socket
+  // Clear buffered ringing ICE candidates when a brand new call starts ringing
+  const clearPendingIceCandidates = useCallback(() => {
+    pendingIceCandidatesRef.current = [];
+  }, []);
+
+  // Add ICE candidate from socket (buffer while ringing until PeerConnection is initialized on accept)
   const handleIceCandidate = useCallback((candidate) => {
-    if (hostWebrtcRef.current && candidate) {
+    if (!candidate) return;
+    if (hostWebrtcRef.current) {
       hostWebrtcRef.current.addIceCandidate(candidate);
+    } else if (pendingIceCandidatesRef.current.length < 100) {
+      pendingIceCandidatesRef.current.push(candidate);
+    }
+  }, []);
+
+  // Callback ref to attach remote caller stream the instant the <video> element mounts on "connected"
+  const attachRemoteCallerVideo = useCallback((element) => {
+    remoteCallerVideoRef.current = element;
+    if (element && remoteCallerStreamRef.current) {
+      element.muted = true;
+      if (element.srcObject !== remoteCallerStreamRef.current) {
+        element.srcObject = remoteCallerStreamRef.current;
+      }
+      element.play().catch(() => {});
     }
   }, []);
 
@@ -519,19 +569,31 @@ export function useHostWebRTC({
     }
   }, [isVideoOff, cameraActive, activeCallStatus]);
 
-  // Remote caller stream attachment
+  // Remote caller stream attachment (re-runs when call transitions to connected, tracks arrive, or video element remounts)
   useEffect(() => {
     if (hasRemoteCallerStream && remoteCallerStreamRef.current) {
       if (remoteCallerVideoRef.current) {
-        remoteCallerVideoRef.current.srcObject = remoteCallerStreamRef.current;
+        remoteCallerVideoRef.current.muted = true;
+        if (remoteCallerVideoRef.current.srcObject !== remoteCallerStreamRef.current) {
+          remoteCallerVideoRef.current.srcObject = remoteCallerStreamRef.current;
+        }
         remoteCallerVideoRef.current.play().catch(() => {});
       }
       if (remoteAudioRef.current) {
-        remoteAudioRef.current.srcObject = remoteCallerStreamRef.current;
+        if (remoteAudioRef.current.srcObject !== remoteCallerStreamRef.current) {
+          remoteAudioRef.current.srcObject = remoteCallerStreamRef.current;
+        }
         remoteAudioRef.current.play().catch(() => {});
       }
     }
-  }, [hasRemoteCallerStream]);
+  }, [
+    hasRemoteCallerStream,
+    hasRemoteCallerVideo,
+    remoteStreamVersion,
+    activeCallStatus,
+    isVideoOff,
+    isAudioExperience,
+  ]);
 
   const cleanupCallWebRTCRef = useRef(cleanupCallWebRTC);
   cleanupCallWebRTCRef.current = cleanupCallWebRTC;
@@ -573,6 +635,7 @@ export function useHostWebRTC({
     localVideoRef,
     localStreamRef,
     remoteCallerVideoRef,
+    attachRemoteCallerVideo,
     remoteCallerStreamRef,
     remoteAudioRef,
     hostWebrtcRef,
@@ -580,6 +643,7 @@ export function useHostWebRTC({
     cameraActive,
     cameraInUseConflict,
     hasRemoteCallerStream,
+    hasRemoteCallerVideo,
     isReconnecting,
     isMuted,
     isVideoOff,
@@ -593,6 +657,7 @@ export function useHostWebRTC({
     handleToggleSpeaker,
     answerWebRTCCall,
     cleanupCallWebRTC,
+    clearPendingIceCandidates,
     handleIceCandidate,
   };
 }

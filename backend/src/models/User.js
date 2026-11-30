@@ -51,6 +51,16 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    rewardCoinBalance: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    rewardNetValueINR: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     phone: {
       type: String,
       default: null,

@@ -40,15 +40,22 @@ import {
 import { clearTurnCache } from "../src/config/turnConfig.js";
 import {
   getCallCoinsForMinute,
+  getCallCoinsForSeconds,
+  getMinCoinsToStartCall,
+  getMaxSecondsForCoins,
+  canStartCall,
   getMinuteBilling,
   calculateCallBilling,
   calculatePaymentNetBreakdown,
   calculateNetAmountSplit,
+  calculateRewardAmountSplit,
+  calculateCombinedCallSplit,
   getSplitConfig,
   round2,
 } from "../src/config/pricing.js";
 import {
   deductUserCoinsAndNetValue,
+  settleCallAtomically,
   createCappedCallReward,
 } from "../src/services/billingService.js";
 import { initSignalingSocket } from "../src/sockets/signalingSocket.js";
@@ -1467,14 +1474,16 @@ async function runSuite() {
         );
         assert(txAfterStart.callType === "video", "call:start-session normalized callType 'VideoCall' to 'video'");
         assert(
-          txAfterStart.coinsDeducted === 90 &&
+          txAfterStart.coinsDeducted === 2 &&
+            txAfterStart.billedSeconds === 1 &&
+            txAfterStart.billingMode === "per-second" &&
             txAfterStart.netBilledRupees === 0 &&
             txAfterStart.totalBilledRupees === 0 &&
             txAfterStart.hostEarningsRupees === 0 &&
             txAfterStart.adminCommissionRupees === 0 &&
             txAfterStart.rewardsRupees === 0 &&
             txAfterStart.gatewayRupees === 0,
-          "call:start-session safely yields 0 INR split when walletNetValueINR is 0 (zero cash-loss guarantee)"
+          "call:start-session deducts 2 coins for Second 1 of video and safely yields 0 INR split when walletNetValueINR is 0"
         );
 
         const auditReq = createMockReqRes({
@@ -2740,16 +2749,16 @@ async function runSuite() {
           assert(
             minute1SocketEvents.length === 1 &&
               minute1RoomEchoes.length === 0 &&
-              minute1SocketEvents[0].data?.totalNetSpentINR ===
-                minute1SocketEvents[0].data?.minuteNetINR &&
+              minute1SocketEvents[0].data?.billedSeconds === 1 &&
+              minute1SocketEvents[0].data?.totalDeducted === 2 &&
               Number(minute1SocketEvents[0].data?.totalNetSpentINR) > 0,
-            "call:start-session emits call:balance-updated once to originating socket with totalNetSpentINR and no io.to room echo"
+            "call:start-session emits call:balance-updated once to originating socket with per-second totalNetSpentINR and no io.to room echo"
           );
 
           const eliteBalAfterStart = (await User.findById(eliteUser._id)).coinBalance;
           assert(
-            eliteBalAfterStart === eliteBalBeforeRace - 90,
-            "Socket start-session deducted 90 coins for minute 1"
+            eliteBalAfterStart === eliteBalBeforeRace - 2,
+            "Socket start-session deducted 2 coins for Second 1 of video (per-second billing)"
           );
 
           const restEndReq = createMockReqRes({
@@ -2789,8 +2798,8 @@ async function runSuite() {
             "Concurrent REST recordCallEnd did not double-deduct user coins"
           );
           assert(
-            raceRewards.length === 1,
-            `Exactly 1 scratch card reward created for call (${raceRewards.length})`
+            raceRewards.length === 0,
+            `Short <60s per-second call creates 0 scratch card rewards (anti-farming guard, got ${raceRewards.length})`
           );
           assert(
             raceEmits.some((e) => e.ev === "call:settled" && e.data?.callId === raceCallId),
@@ -2838,8 +2847,9 @@ async function runSuite() {
             "recoverStaleCallSessions settled abandoned call with status 'interrupted' and settledBy 'recovery'"
           );
           assert(
-            round2(hostAfterRec.earningsTotal - hostBeforeRec.earningsTotal) === 28,
-            "Interrupted call recovery credited Host 70% of 40 = ₹28.00"
+            round2(hostAfterRec.earningsTotal - hostBeforeRec.earningsTotal) === 28 &&
+              recRewards.length === 1,
+            "Interrupted 60s call recovery credited Host 70% of 40 = ₹28.00 and issued 1 qualifying scratch reward"
           );
 
           const incomeReq = createMockReqRes({
@@ -3013,6 +3023,7 @@ async function runSuite() {
       const savedEnvT12 = snapshotEnv();
       const savedLedgerT12 = await PlatformLedger.findOne({ key: "main" }).lean();
       const createdHostIdsT12 = [];
+      const createdAdminIdsT12 = [];
       const createdPayoutIdsT12 = [];
       const originalFetch = global.fetch;
 
@@ -3404,10 +3415,17 @@ async function runSuite() {
         process.env.CASHFREE_PAYOUT_SECRET_KEY = "";
         process.env.PAYOUT_DAILY_AUTO_LIMIT_INR = "500";
 
-        const adminTokenT12 = generateToken({
-          id: new mongoose.Types.ObjectId(),
+        const testAdminT12 = await Admin.create({
+          username: `t12_admin_${Date.now()}`,
+          password: await bcrypt.hash("T12AdminPass#2026", 10),
           role: "admin",
-          username: "admin",
+        });
+        createdAdminIdsT12.push(testAdminT12._id);
+
+        const adminTokenT12 = generateToken({
+          id: testAdminT12._id,
+          role: "admin",
+          username: testAdminT12.username,
         });
 
         // Host already withdrew 300 + 400 = 700 today (> 500 cap), so next request queues for review
@@ -3582,6 +3600,9 @@ async function runSuite() {
         }
         if (createdHostIdsT12.length > 0) {
           await Host.deleteMany({ _id: { $in: createdHostIdsT12 } });
+        }
+        if (createdAdminIdsT12.length > 0) {
+          await Admin.deleteMany({ _id: { $in: createdAdminIdsT12 } });
         }
         await restoreLedgerT12();
       }
@@ -4822,16 +4843,17 @@ async function runSuite() {
         const accIdx = clientASock.received.findIndex((e) => e.ev === "call:accepted");
 
         assert(
-          clientAAfterAccept.coinBalance === 410 &&
+          clientAAfterAccept.coinBalance === 498 &&
             victimBAfterAccept.coinBalance === 500 &&
             Boolean(bypassTx) &&
-            bypassTx.coinsDeducted === 90 &&
-            bypassTx.billedMinutes === 1 &&
+            bypassTx.coinsDeducted === 2 &&
+            bypassTx.billedSeconds === 1 &&
+            bypassTx.billingMode === "per-second" &&
             bypassTx.status === "in-progress" &&
             hostAAfterAccept.isBusy === true &&
             balIdx >= 0 &&
             accIdx > balIdx,
-          "Free-call bypass killed: call:accept deducts Minute 1 (90 coins), creates CallTransaction, and relays call:accepted only after billing starts"
+          "Free-call bypass killed: call:accept deducts Second 1 (2 coins video), creates CallTransaction, and relays call:accepted only after billing starts"
         );
 
         // 15f. Subsequent client call:start-session is idempotent (no double deduction)
@@ -4843,8 +4865,8 @@ async function runSuite() {
         });
         const clientAAfterFallback = await User.findById(clientA._id);
         assert(
-          clientAAfterFallback.coinBalance === 410,
-          "Subsequent client call:start-session with same callId is idempotent (no double Minute-1 deduction)"
+          clientAAfterFallback.coinBalance === 498,
+          "Subsequent client call:start-session with same callId is idempotent (no double Second-1 deduction)"
         );
 
         // Non-participant cannot end active call via call:end
@@ -5282,13 +5304,13 @@ async function runSuite() {
           tamperedDurationRes.status === 200 &&
             tamperedDurationRes.json?.success === true &&
             settledTx16?.isSettled === true &&
-            settledTx16?.billedMinutes === 1 &&
+            settledTx16?.billedSeconds <= 20 &&
             settledTx16?.coinsDeducted === 90 &&
             settledTx16?.durationSeconds <= 20 &&
             clientAAfterTamper.coinBalance === 410 &&
             hostAAfterTamper.earningsPending === min1Split.hostEarningsRupees &&
             hostAAfterTamper.isBusy === false,
-          `Tampered durationSeconds=36000 settled strictly for 1 minute (90 coins, duration=${settledTx16?.durationSeconds}s, hostEarnings=${hostAAfterTamper.earningsPending})`
+          `Tampered durationSeconds=36000 clamped to server wall time (<=20s, coins=90, duration=${settledTx16?.durationSeconds}s, hostEarnings=${hostAAfterTamper.earningsPending})`
         );
 
         // Legitimate owner replaying settled callId gets idempotent alreadySettled: true
@@ -5351,12 +5373,12 @@ async function runSuite() {
             hostOwnTx?.isSettled === true &&
             hostOwnTx?.callerId === String(clientA16._id) &&
             hostOwnTx?.callType === "audio" &&
-            hostOwnTx?.billedMinutes === 1 &&
+            hostOwnTx?.billedSeconds <= 20 &&
             hostOwnTx?.coinsDeducted === 50 &&
             hostOwnTx?.durationSeconds <= 20 &&
             victimBAfterHostOwn.coinBalance === 500 &&
             clientAAfterHostOwn.coinBalance === 360,
-          "Host A settling own call binds callerId/callType/duration to server CallTransaction without charging Victim B or inflating minutes"
+          "Host A settling own call binds callerId/callType/duration to server CallTransaction without charging Victim B or inflating seconds"
         );
 
         // 16.8 financialActionLimiter enforces 429 on authenticated spam while unauthenticated still returns 401
@@ -6684,6 +6706,820 @@ async function runSuite() {
         await Host.deleteOne({ _id: testHost19._id });
         await User.deleteOne({ _id: testClient19._id });
         await AuditLog.deleteMany({ userId: { $in: ["admin_test_19"] } });
+      }
+    }
+
+    // ----------------------------------------------------
+    // TEST 20: Direct Cashfree Fee Sync, 3:2 Reward Split (No Loop),
+    //          Per-Second Billing, Live Recovery Protection & Admin Guards
+    // ----------------------------------------------------
+    console.log(
+      "\n[TEST 20] Cashfree Direct Settlement Sync, 3:2 Reward Split, Per-Second Billing & Bug Regression Suite"
+    );
+    {
+      const savedEnv20 = snapshotEnv();
+      const originalFetch20 = global.fetch;
+      const savedLedger20 = await PlatformLedger.findOne({ key: "main" }).lean();
+      const ts20 = Date.now();
+      const createdUserIds20 = [];
+      const createdHostIds20 = [];
+      const createdAdminIds20 = [];
+      const createdOrderIds20 = [];
+      const createdCallIds20 = [];
+      const createdRewardIds20 = [];
+      const createdPayoutIds20 = [];
+
+      const restoreLedger20 = async () => {
+        if (savedLedger20) {
+          const { _id, __v, createdAt, updatedAt, ...fields20 } = savedLedger20;
+          await PlatformLedger.findOneAndUpdate(
+            { key: "main" },
+            { $set: fields20 },
+            { upsert: true }
+          );
+        } else {
+          await PlatformLedger.deleteOne({ key: "main" });
+        }
+      };
+
+      const httpServerT20 = http.createServer(app);
+      await new Promise((resolve) => httpServerT20.listen(0, "127.0.0.1", resolve));
+      const portT20 = httpServerT20.address().port;
+
+      const requestHttpT20 = (reqPath, { method = "POST", headers = {}, body = null } = {}) =>
+        new Promise((resolve, reject) => {
+          const payload =
+            body !== null ? (typeof body === "string" ? body : JSON.stringify(body)) : null;
+          const reqHeaders = { ...headers };
+          if (payload !== null) {
+            reqHeaders["Content-Type"] = reqHeaders["Content-Type"] || "application/json";
+            reqHeaders["Content-Length"] = Buffer.byteLength(payload);
+          }
+          const req = http.request(
+            { hostname: "127.0.0.1", port: portT20, path: reqPath, method, headers: reqHeaders },
+            (res) => {
+              let data = "";
+              res.on("data", (chunk) => {
+                data += chunk;
+              });
+              res.on("end", () => {
+                let parsed = null;
+                try {
+                  parsed = JSON.parse(data);
+                } catch {
+                  parsed = data;
+                }
+                resolve({ status: res.statusCode, headers: res.headers, raw: data, json: parsed });
+              });
+            }
+          );
+          req.on("error", reject);
+          if (payload !== null) req.write(payload);
+          req.end();
+        });
+
+      let signaling20 = null;
+
+      try {
+        await resetAllRateLimiters();
+        await PlatformLedger.findOneAndUpdate(
+          { key: "main" },
+          {
+            $set: {
+              rewardFundAvailableINR: 50,
+              rewardFundTotalAllocatedINR: 50,
+              rewardFundTotalClaimedINR: 0,
+              totalGrossDepositsINR: 0,
+              totalGatewayFeesINR: 0,
+              totalNetDepositsINR: 0,
+              totalAdminEarnedINR: 500,
+              totalAdminWithdrawnINR: 0,
+              totalAdminPendingWithdrawINR: 0,
+              totalPayoutFeesINR: 0,
+              totalHostEarnedINR: 0,
+              totalHostWithdrawnINR: 0,
+              adminPayoutAccount: {
+                preferredMethod: "bank",
+                accountName: "RoseSparke Admin T20",
+                bankAccount: "670302010002020",
+                ifsc: "UBIN0567035",
+              },
+            },
+          },
+          { upsert: true }
+        );
+
+        // 20a. Direct Cashfree Settlement Fee Sync (UPI ₹0, Card Exact Fee, SETTLEMENT_WEBHOOK, REFUND_STATUS_WEBHOOK)
+        process.env.CASHFREE_APP_ID = "cf_t20_app";
+        process.env.CASHFREE_SECRET_KEY = "cf_t20_secret";
+        process.env.CASHFREE_ENV = "sandbox";
+        process.env.CASHFREE_FEE_PERCENT = "2.5";
+
+        const cfUser = await User.create({
+          email: `cf_sync_${ts20}@example.com`,
+          nickname: "CashfreeSyncUser",
+          coinBalance: 0,
+          walletNetValueINR: 0,
+          rewardCoinBalance: 0,
+          rewardNetValueINR: 0,
+        });
+        createdUserIds20.push(cfUser._id);
+        const cfUserToken = generateToken({ id: cfUser._id, email: cfUser.email, role: "client" });
+
+        const testAdmin20 = await Admin.create({
+          username: `t20_admin_${ts20}`,
+          password: await bcrypt.hash("AdminT20#2026", 10),
+          role: "admin",
+        });
+        createdAdminIds20.push(testAdmin20._id);
+        const adminToken20 = generateToken({
+          id: testAdmin20._id,
+          role: "admin",
+          username: testAdmin20.username,
+        });
+
+        const upiOrderId = `order_t20_upi_${ts20}`;
+        const cardOrderId = `order_t20_card_${ts20}`;
+        const deferredOrderId = `order_t20_defer_${ts20}`;
+        createdOrderIds20.push(upiOrderId, cardOrderId, deferredOrderId);
+
+        await PaymentOrder.create([
+          {
+            orderId: upiOrderId,
+            gateway: "Cashfree",
+            userId: String(cfUser._id),
+            packId: "4",
+            coins: 1250,
+            amount: 199,
+            status: "created",
+          },
+          {
+            orderId: cardOrderId,
+            gateway: "Cashfree",
+            userId: String(cfUser._id),
+            packId: "4",
+            coins: 1250,
+            amount: 199,
+            status: "created",
+          },
+          {
+            orderId: deferredOrderId,
+            gateway: "Cashfree",
+            userId: String(cfUser._id),
+            packId: "4",
+            coins: 1250,
+            amount: 199,
+            status: "created",
+          },
+        ]);
+
+        global.fetch = async (url) => {
+          const u = String(url);
+          // Case 1: UPI order with exact 0.00 settlement fee
+          if (u.includes(upiOrderId) && u.endsWith("/settlements")) {
+            return new Response(
+              JSON.stringify({
+                cf_payment_id: "cf_pay_upi_20",
+                order_amount: 199,
+                service_charge: 0,
+                service_tax: 0,
+                settlement_amount: 199,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (u.includes(upiOrderId) && u.endsWith("/payments")) {
+            return new Response(
+              JSON.stringify([
+                {
+                  cf_payment_id: "cf_pay_upi_20",
+                  payment_status: "SUCCESS",
+                  payment_amount: 199,
+                  payment_group: "upi",
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (u.includes(upiOrderId)) {
+            return new Response(
+              JSON.stringify({ order_id: upiOrderId, order_status: "PAID", order_amount: 199 }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
+          // Case 2: Card order with exact Cashfree service_charge 3.98 + service_tax 0.72 = 4.70 (NOT hardcoded 2.5% = 4.98)
+          if (u.includes(cardOrderId) && u.endsWith("/settlements")) {
+            return new Response(
+              JSON.stringify({
+                cf_payment_id: "cf_pay_card_20",
+                order_amount: 199,
+                service_charge: 3.98,
+                service_tax: 0.72,
+                settlement_amount: 194.3,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (u.includes(cardOrderId) && u.endsWith("/payments")) {
+            return new Response(
+              JSON.stringify([
+                {
+                  cf_payment_id: "cf_pay_card_20",
+                  payment_status: "SUCCESS",
+                  payment_amount: 199,
+                  payment_group: "credit_card",
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (u.includes(cardOrderId)) {
+            return new Response(
+              JSON.stringify({ order_id: cardOrderId, order_status: "PAID", order_amount: 199 }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
+          // Case 3: Deferred settlement (not ready during initial verify -> 404 on /settlements)
+          if (u.includes(deferredOrderId) && u.endsWith("/settlements")) {
+            return new Response(JSON.stringify({ message: "Settlement not generated yet" }), {
+              status: 404,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (u.includes(deferredOrderId) && u.endsWith("/payments")) {
+            return new Response(
+              JSON.stringify([
+                {
+                  cf_payment_id: "cf_pay_defer_20",
+                  payment_status: "SUCCESS",
+                  payment_amount: 199,
+                  payment_group: "credit_card",
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (u.includes(deferredOrderId)) {
+            return new Response(
+              JSON.stringify({
+                order_id: deferredOrderId,
+                order_status: "PAID",
+                order_amount: 199,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
+          return new Response("{}", { status: 404 });
+        };
+
+        const upiVerifyRes = await requestHttpT20("/api/payments/verify-payment", {
+          headers: { Authorization: `Bearer ${cfUserToken}` },
+          body: { orderId: upiOrderId },
+        });
+        const upiOrderDb = await PaymentOrder.findOne({ orderId: upiOrderId });
+        assert(
+          upiVerifyRes.status === 200 &&
+            upiOrderDb.gatewayFeeINR === 0 &&
+            upiOrderDb.netAmountINR === 199 &&
+            upiOrderDb.feeReconciled === true &&
+            upiOrderDb.feeSource === "cashfree_settlement_api" &&
+            upiOrderDb.coinsCredited === true,
+          `Cashfree Direct Sync (UPI ₹0 fee): fee=${upiOrderDb.gatewayFeeINR}, net=${upiOrderDb.netAmountINR}, source=${upiOrderDb.feeSource}`
+        );
+
+        const cardVerifyRes = await requestHttpT20("/api/payments/verify-payment", {
+          headers: { Authorization: `Bearer ${cfUserToken}` },
+          body: { orderId: cardOrderId },
+        });
+        const cardOrderDb = await PaymentOrder.findOne({ orderId: cardOrderId });
+        assert(
+          cardVerifyRes.status === 200 &&
+            cardOrderDb.serviceChargeINR === 3.98 &&
+            cardOrderDb.serviceTaxINR === 0.72 &&
+            cardOrderDb.gatewayFeeINR === 4.7 &&
+            cardOrderDb.netAmountINR === 194.3 &&
+            cardOrderDb.feeReconciled === true &&
+            cardOrderDb.feeSource === "cashfree_settlement_api",
+          `Cashfree Direct Sync (Card exact 3.98+0.72=4.70): fee=${cardOrderDb.gatewayFeeINR}, net=${cardOrderDb.netAmountINR}`
+        );
+
+        // Deferred order verifies initially with fallback estimate (4.98), then SETTLEMENT_WEBHOOK reconciles exact fee (4.13)
+        const deferVerifyRes = await requestHttpT20("/api/payments/verify-payment", {
+          headers: { Authorization: `Bearer ${cfUserToken}` },
+          body: { orderId: deferredOrderId },
+        });
+        const deferBeforeWh = await PaymentOrder.findOne({ orderId: deferredOrderId });
+        const userBeforeWh = await User.findById(cfUser._id);
+        assert(
+          deferVerifyRes.status === 200 &&
+            deferBeforeWh.feeReconciled === false &&
+            deferBeforeWh.gatewayFeeINR === 4.98 &&
+            deferBeforeWh.netAmountINR === 194.02,
+          "Deferred order records pending estimate (4.98) when Cashfree settlement is not yet generated"
+        );
+
+        const signCf20 = (rawBody, tsHeader) =>
+          crypto
+            .createHmac("sha256", "cf_t20_secret")
+            .update(`${tsHeader}${rawBody}`)
+            .digest("base64");
+
+        const settleWhPayload = JSON.stringify({
+          type: "SETTLEMENT_WEBHOOK",
+          data: {
+            order: { order_id: deferredOrderId, order_amount: 199 },
+            settlement: {
+              service_charge: 3.5,
+              service_tax: 0.63,
+              settlement_amount: 194.87,
+            },
+          },
+        });
+        const settleTs20 = String(Date.now());
+        const settleWhRes = await requestHttpT20("/api/payments/webhook", {
+          headers: {
+            "x-webhook-timestamp": settleTs20,
+            "x-webhook-signature": signCf20(settleWhPayload, settleTs20),
+          },
+          body: settleWhPayload,
+        });
+        const deferAfterWh = await PaymentOrder.findOne({ orderId: deferredOrderId });
+        const userAfterWh = await User.findById(cfUser._id);
+        assert(
+          settleWhRes.status === 200 &&
+            deferAfterWh.feeReconciled === true &&
+            deferAfterWh.gatewayFeeINR === 4.13 &&
+            deferAfterWh.netAmountINR === 194.87 &&
+            round2(userAfterWh.walletNetValueINR - userBeforeWh.walletNetValueINR) === 0.85,
+          `SETTLEMENT_WEBHOOK reconciled exact fee (4.98 -> 4.13) and adjusted user walletNetValueINR by +₹0.85`
+        );
+
+        // Refund webhook claws back unspent coins/net value and marks order refunded
+        const refundWhPayload = JSON.stringify({
+          type: "REFUND_STATUS_WEBHOOK",
+          data: {
+            refund: {
+              order_id: upiOrderId,
+              refund_status: "SUCCESS",
+              refund_amount: 199,
+            },
+          },
+        });
+        const refundTs20 = String(Date.now());
+        const refundWhRes = await requestHttpT20("/api/payments/webhook", {
+          headers: {
+            "x-webhook-timestamp": refundTs20,
+            "x-webhook-signature": signCf20(refundWhPayload, refundTs20),
+          },
+          body: refundWhPayload,
+        });
+        const upiAfterRefund = await PaymentOrder.findOne({ orderId: upiOrderId });
+        const userAfterRefund = await User.findById(cfUser._id);
+        assert(
+          refundWhRes.status === 200 &&
+            upiAfterRefund.refundStatus === "SUCCESS" &&
+            upiAfterRefund.refundedAmountINR === 199 &&
+            userAfterRefund.coinBalance === 2500,
+          `REFUND_STATUS_WEBHOOK clawed back 1250 refunded coins (3750 -> ${userAfterRefund.coinBalance})`
+        );
+
+        // 20b. 5% Rewards Pool Split (Strict 3:2 Ratio: 60% Host / 40% Admin / 0% Loop)
+        const rewardSplit5 = calculateRewardAmountSplit(5);
+        assert(
+          rewardSplit5.hostEarningsRupees === 3 &&
+            rewardSplit5.adminCommissionRupees === 2 &&
+            rewardSplit5.rewardsRupees === 0,
+          "calculateRewardAmountSplit(₹5) splits strictly 3:2 -> ₹3.00 Host, ₹2.00 Admin, ₹0.00 Rewards"
+        );
+
+        const combinedCheck = calculateCombinedCallSplit({
+          paidNetSpentINR: 20,
+          rewardNetSpentINR: 5,
+        });
+        assert(
+          combinedCheck.hostEarningsRupees === 17 &&
+            combinedCheck.adminCommissionRupees === 7 &&
+            combinedCheck.rewardsRupees === 1 &&
+            combinedCheck.netSpentINR === 25,
+          `Combined split (₹20 paid 70/25/5 + ₹5 reward 60/40/0) === ₹17 Host + ₹7 Admin + ₹1 Rewards`
+        );
+
+        // End-to-end pure reward coin call settlement (ZERO loop back to rewardFundAvailableINR)
+        const rewardOnlyUser = await User.create({
+          email: `reward_only_${ts20}@example.com`,
+          nickname: "RewardOnlyCaller",
+          coinBalance: 50,
+          walletNetValueINR: 5.0,
+          rewardCoinBalance: 50,
+          rewardNetValueINR: 5.0,
+        });
+        const mixedUser = await User.create({
+          email: `mixed_bucket_${ts20}@example.com`,
+          nickname: "MixedCaller",
+          coinBalance: 150,
+          walletNetValueINR: 25.0,
+          rewardCoinBalance: 50,
+          rewardNetValueINR: 5.0,
+        });
+        createdUserIds20.push(rewardOnlyUser._id, mixedUser._id);
+
+        const splitHost20 = await Host.create({
+          name: "Split Host 20",
+          phone: `+9188${String(ts20).slice(-8)}`,
+          pin: "1234",
+          status: "active",
+          isOnline: true,
+          online: true,
+          earningsTotal: 0,
+          earningsPending: 0,
+        });
+        createdHostIds20.push(splitHost20._id);
+
+        const pureRewDed = await deductUserCoinsAndNetValue(rewardOnlyUser._id, 50);
+        assert(
+          pureRewDed.ok &&
+            pureRewDed.rewardCoinsDeducted === 50 &&
+            pureRewDed.paidCoinsDeducted === 0 &&
+            pureRewDed.rewardNetSpentINR === 5 &&
+            pureRewDed.paidNetSpentINR === 0,
+          "deductUserCoinsAndNetValue consumes reward bucket cleanly (50 reward coins = ₹5.00)"
+        );
+
+        const ledgerBeforeRewCall = await PlatformLedger.findOne({ key: "main" });
+        const pureRewCallId = `call_t20_purerew_${ts20}`;
+        createdCallIds20.push(pureRewCallId);
+        await CallTransaction.create({
+          callId: pureRewCallId,
+          callerId: String(rewardOnlyUser._id),
+          callerName: rewardOnlyUser.nickname,
+          hostId: String(splitHost20._id),
+          hostName: splitHost20.name,
+          callType: "audio",
+          durationSeconds: 60,
+          billedSeconds: 60,
+          billedMinutes: 1,
+          billingMode: "per-second",
+          coinsDeducted: 50,
+          paidCoinsDeducted: 0,
+          rewardCoinsDeducted: 50,
+          paidNetBilledRupees: 0,
+          rewardNetBilledRupees: 5,
+          netBilledRupees: 5,
+          totalBilledRupees: 5,
+          status: "in-progress",
+          isSettled: false,
+        });
+        const pureRewSettled = await settleCallAtomically({
+          callId: pureRewCallId,
+          callerUser: rewardOnlyUser,
+          callerId: String(rewardOnlyUser._id),
+          callerName: rewardOnlyUser.nickname,
+          host: splitHost20,
+          hostId: String(splitHost20._id),
+          hostName: splitHost20.name,
+          callType: "audio",
+          durationSeconds: 60,
+          billedSeconds: 60,
+          coinsDeducted: 50,
+          paidCoinsDeducted: 0,
+          rewardCoinsDeducted: 50,
+          paidNetSpentINR: 0,
+          rewardNetSpentINR: 5,
+          netSpentINR: 5,
+          settledBy: "socket",
+        });
+        if (pureRewSettled?.reward?._id) createdRewardIds20.push(pureRewSettled.reward._id);
+        const ledgerAfterRewCall = await PlatformLedger.findOne({ key: "main" });
+        const pureRewTxDb = await CallTransaction.findOne({ callId: pureRewCallId });
+        assert(
+          pureRewTxDb.hostEarningsRupees === 3 &&
+            pureRewTxDb.adminCommissionRupees === 2 &&
+            pureRewTxDb.rewardsRupees === 0 &&
+            ledgerAfterRewCall.rewardFundTotalAllocatedINR ===
+              ledgerBeforeRewCall.rewardFundTotalAllocatedINR,
+          "Pure reward call settles ₹3 Host / ₹2 Admin / ₹0 Rewards with ZERO infinite loop to rewardFundTotalAllocatedINR"
+        );
+
+        // Mixed call: 50 reward coins (₹5) + 100 paid coins (₹20) consumed in one call -> ₹17 Host / ₹7 Admin / ₹1 Rewards
+        const mixedDed = await deductUserCoinsAndNetValue(mixedUser._id, 150);
+        assert(
+          mixedDed.ok &&
+            mixedDed.rewardCoinsDeducted === 50 &&
+            mixedDed.paidCoinsDeducted === 100 &&
+            mixedDed.rewardNetSpentINR === 5 &&
+            mixedDed.paidNetSpentINR === 20,
+          "Mixed deduction drains reward bucket first (50c / ₹5) then paid bucket (100c / ₹20)"
+        );
+        const mixedCallId = `call_t20_mixed_${ts20}`;
+        createdCallIds20.push(mixedCallId);
+        await CallTransaction.create({
+          callId: mixedCallId,
+          callerId: String(mixedUser._id),
+          callerName: mixedUser.nickname,
+          hostId: String(splitHost20._id),
+          hostName: splitHost20.name,
+          callType: "audio",
+          durationSeconds: 180,
+          billedSeconds: 180,
+          billedMinutes: 3,
+          billingMode: "per-second",
+          coinsDeducted: 150,
+          paidCoinsDeducted: 100,
+          rewardCoinsDeducted: 50,
+          paidNetBilledRupees: 20,
+          rewardNetBilledRupees: 5,
+          netBilledRupees: 25,
+          totalBilledRupees: 25,
+          status: "in-progress",
+          isSettled: false,
+        });
+        const mixedSettled = await settleCallAtomically({
+          callId: mixedCallId,
+          callerUser: mixedUser,
+          callerId: String(mixedUser._id),
+          callerName: mixedUser.nickname,
+          host: splitHost20,
+          hostId: String(splitHost20._id),
+          hostName: splitHost20.name,
+          callType: "audio",
+          durationSeconds: 180,
+          billedSeconds: 180,
+          coinsDeducted: 150,
+          paidCoinsDeducted: 100,
+          rewardCoinsDeducted: 50,
+          paidNetSpentINR: 20,
+          rewardNetSpentINR: 5,
+          netSpentINR: 25,
+          settledBy: "socket",
+        });
+        if (mixedSettled?.reward?._id) createdRewardIds20.push(mixedSettled.reward._id);
+        const mixedTxDb = await CallTransaction.findOne({ callId: mixedCallId });
+        const splitHostDb = await Host.findById(splitHost20._id);
+        assert(
+          mixedTxDb.hostEarningsRupees === 17 &&
+            mixedTxDb.adminCommissionRupees === 7 &&
+            mixedTxDb.rewardsRupees === 1 &&
+            splitHostDb.earningsTotal === 20,
+          `Mixed call settles exact ₹17 Host + ₹7 Admin + ₹1 Rewards; Host cumulative earnings = ₹${splitHostDb.earningsTotal}`
+        );
+
+        // 20c. Per-Second Billing Precision & Small Balance Usability
+        assert(
+          getCallCoinsForSeconds("audio", 1) === 1 &&
+            getCallCoinsForSeconds("audio", 6) === 5 &&
+            getCallCoinsForSeconds("audio", 30) === 25 &&
+            getCallCoinsForSeconds("audio", 60) === 50 &&
+            getCallCoinsForSeconds("video", 1) === 2 &&
+            getCallCoinsForSeconds("video", 2) === 3 &&
+            getCallCoinsForSeconds("video", 10) === 15 &&
+            getCallCoinsForSeconds("video", 100) === 150 &&
+            getMinCoinsToStartCall("audio") === 1 &&
+            getMinCoinsToStartCall("video") === 2 &&
+            getMaxSecondsForCoins(150, "video") === 100,
+          "Per-second billing math exact (Starter 150c video = exact 100s; 10s video = 15c; 30s audio = 25c)"
+        );
+        const smallBalAudio = canStartCall(10, "audio");
+        const smallBalVideo = canStartCall(10, "video");
+        const oneCoinAudio = canStartCall(1, "audio");
+        const oneCoinVideo = canStartCall(1, "video");
+        assert(
+          smallBalAudio.canStart === true &&
+            smallBalAudio.maxDurationSeconds === 12 &&
+            smallBalVideo.canStart === true &&
+            smallBalVideo.maxDurationSeconds === 6 &&
+            oneCoinAudio.canStart === true &&
+            oneCoinVideo.canStart === false,
+          "Remaining 10 coins can start both audio (12s) and video (6s) calls with zero stranded coins"
+        );
+
+        // 20d. Stale Call Recovery Bug Fix & Host Stale-Socket Disconnect Fix
+        const liveUser20 = await User.create({
+          email: `live_rec_${ts20}@example.com`,
+          nickname: "LiveRecoveryUser",
+          coinBalance: 150,
+          walletNetValueINR: 29.0,
+        });
+        const liveHost20 = await Host.create({
+          name: "Live Recovery Host",
+          phone: `+9187${String(ts20).slice(-8)}`,
+          pin: "1234",
+          status: "active",
+          isOnline: true,
+          online: true,
+          isBusy: false,
+        });
+        createdUserIds20.push(liveUser20._id);
+        createdHostIds20.push(liveHost20._id);
+
+        const sockets20 = new Map();
+        const mws20 = [];
+        let conn20 = null;
+        const dispatch20 = (target, ev, data, ex = null) => {
+          if (sockets20.has(target)) {
+            if (target !== ex) sockets20.get(target).received.push({ ev, data });
+            return;
+          }
+          for (const s of sockets20.values()) {
+            if (s.id !== ex && s.rooms.has(target)) s.received.push({ ev, data });
+          }
+        };
+        const mockIo20 = {
+          use(fn) {
+            mws20.push(fn);
+          },
+          on(ev, fn) {
+            if (ev === "connection") conn20 = fn;
+          },
+          emit() {},
+          to(target) {
+            const tsArr = [target];
+            const chain = {
+              to(nt) {
+                tsArr.push(nt);
+                return chain;
+              },
+              emit(ev, data) {
+                for (const t of tsArr) dispatch20(t, ev, data);
+              },
+            };
+            return chain;
+          },
+        };
+        signaling20 = initSignalingSocket(mockIo20);
+        const mkSock20 = async (id, token, role) => {
+          const s = {
+            id,
+            handshake: { auth: { token, role }, headers: {} },
+            data: {},
+            rooms: new Set([id]),
+            handlers: {},
+            received: [],
+            on(ev, fn) {
+              this.handlers[ev] = fn;
+            },
+            join(room) {
+              this.rooms.add(room);
+            },
+            emit(ev, data) {
+              this.received.push({ ev, data });
+            },
+            to(target) {
+              return { emit: (ev, data) => dispatch20(target, ev, data, this.id) };
+            },
+          };
+          for (const mw of mws20) await new Promise((r) => mw(s, r));
+          sockets20.set(id, s);
+          conn20(s);
+          return s;
+        };
+
+        const liveUserTok20 = generateToken({ id: liveUser20._id, email: liveUser20.email, role: "client" });
+        const liveHostTok20 = generateToken({ id: liveHost20._id, role: "host", phone: liveHost20.phone });
+        const uSock20 = await mkSock20(`u20_${ts20}`, liveUserTok20, "client");
+        const hSockOld20 = await mkSock20(`h20_old_${ts20}`, liveHostTok20, "host");
+        await uSock20.handlers.register({ name: liveUser20.nickname });
+        await hSockOld20.handlers.register({ name: liveHost20.name, online: true });
+
+        // Host reconnects on new socket, then old socket disconnects -> host must remain ONLINE!
+        const hSockNew20 = await mkSock20(`h20_new_${ts20}`, liveHostTok20, "host");
+        await hSockNew20.handlers.register({ name: liveHost20.name, online: true });
+        await hSockOld20.handlers.disconnect("transport close");
+        const hostAfterOldDisc = await Host.findById(liveHost20._id);
+        assert(
+          hostAfterOldDisc.isOnline === true && hostAfterOldDisc.online === true,
+          "Stale host socket disconnect does NOT mark reconnected host offline"
+        );
+
+        // Start a live call and trigger periodic recoverStaleCallSessions({ isStartup: false })
+        const liveCallId20 = `call_t20_live_${ts20}`;
+        createdCallIds20.push(liveCallId20);
+        await uSock20.handlers["call:initiate"]({
+          toHostId: String(liveHost20._id),
+          callType: "video",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: liveCallId20,
+        });
+        await hSockNew20.handlers["call:accept"]({
+          toCallerId: String(liveUser20._id),
+          hostId: String(liveHost20._id),
+          answer: { type: "answer", sdp: "v=0" },
+          callId: liveCallId20,
+          callType: "video",
+        });
+
+        // Simulate periodic 60s recovery firing while the call is actively running
+        await signaling20.recoverStaleCallSessions({ isStartup: false });
+        const liveTxAfterRecovery = await CallTransaction.findOne({ callId: liveCallId20 });
+        const liveHostAfterRecovery = await Host.findById(liveHost20._id);
+        assert(
+          liveTxAfterRecovery.status === "in-progress" &&
+            liveTxAfterRecovery.isSettled === false &&
+            liveHostAfterRecovery.isBusy === true,
+          "Periodic recoverStaleCallSessions does NOT prematurely settle an active in-memory call"
+        );
+
+        // End live call normally -> settles cleanly once with per-second billing
+        await uSock20.handlers["call:end"]({ to: String(liveHost20._id), callId: liveCallId20 });
+        const liveTxFinal = await CallTransaction.findOne({ callId: liveCallId20 });
+        const liveUserFinal = await User.findById(liveUser20._id);
+        assert(
+          liveTxFinal.status === "completed" &&
+            liveTxFinal.isSettled === true &&
+            liveTxFinal.coinsDeducted <= 10 &&
+            liveUserFinal.coinBalance >= 140,
+          `Short live per-second video call charged only ${liveTxFinal.coinsDeducted} coins (NOT 90), preserving ${liveUserFinal.coinBalance} coins`
+        );
+
+        // 20e. Admin Withdrawal Cashfree Fee Buffer & Manual Coin Reduction Proportional Scaling
+        global.fetch = originalFetch20;
+        process.env.CASHFREE_PAYOUT_CLIENT_ID = "";
+        process.env.CASHFREE_PAYOUT_SECRET_KEY = "";
+
+        // Admin has ~₹114 totalAdminEarnedINR (105 initial + 2 + 7 = 114). Try withdrawing ₹110 via IMPS (+7.08 fee = 117.08 > 114) -> MUST fail!
+        const ledgerCheck20 = await PlatformLedger.findOne({ key: "main" });
+        const availAdmin = round2(ledgerCheck20.totalAdminEarnedINR - ledgerCheck20.totalPayoutFeesINR);
+        const overFeeAmount = Math.floor(availAdmin - 2); // leaves only ₹2, less than ₹7.08 IMPS fee!
+        const overFeeRes = await requestHttpT20("/api/admin/withdraw", {
+          headers: { Authorization: `Bearer ${adminToken20}` },
+          body: { amount: overFeeAmount },
+        });
+        assert(
+          overFeeRes.status === 400,
+          `Admin withdrawal of ₹${overFeeAmount} rejected (400) when available ₹${availAdmin} cannot cover ₹7.08 transfer fee`
+        );
+
+        const safeAdminAmt = Math.floor(availAdmin - 10);
+        const safeWithdrawRes = await requestHttpT20("/api/admin/withdraw", {
+          headers: { Authorization: `Bearer ${adminToken20}` },
+          body: { amount: safeAdminAmt },
+        });
+        if (safeWithdrawRes.json?.payout?.payoutId) {
+          createdPayoutIds20.push(safeWithdrawRes.json.payout.payoutId);
+        }
+        assert(
+          safeWithdrawRes.status === 201 && safeWithdrawRes.json?.payout?.status === "completed",
+          `Admin withdrawal of ₹${safeAdminAmt} (leaving fee buffer) succeeded cleanly`
+        );
+
+        // Admin manual coin reduction proportionally scales walletNetValueINR
+        const scaleUser20 = await User.create({
+          email: `scale_user_${ts20}@example.com`,
+          nickname: "ScaleUser20",
+          coinBalance: 200,
+          walletNetValueINR: 40.0,
+          rewardCoinBalance: 50,
+          rewardNetValueINR: 10.0,
+        });
+        createdUserIds20.push(scaleUser20._id);
+        const scaleRes = await requestHttpT20(`/api/admin/clients/${scaleUser20._id}/coins`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${adminToken20}` },
+          body: { coinBalance: 100 },
+        });
+        const scaledUserDb = await User.findById(scaleUser20._id);
+        assert(
+          scaleRes.status === 200 &&
+            scaledUserDb.coinBalance === 100 &&
+            scaledUserDb.walletNetValueINR === 20 &&
+            scaledUserDb.rewardCoinBalance === 25 &&
+            scaledUserDb.rewardNetValueINR === 5,
+          `Admin coin reduction (200 -> 100) scaled net INR proportionally (₹40 -> ₹${scaledUserDb.walletNetValueINR}, reward ₹10 -> ₹${scaledUserDb.rewardNetValueINR})`
+        );
+      } finally {
+        global.fetch = originalFetch20;
+        restoreEnv(savedEnv20);
+        signaling20?.cleanup?.();
+        await resetAllRateLimiters();
+        await new Promise((resolve) => httpServerT20.close(resolve));
+        if (createdPayoutIds20.length > 0) {
+          await Payout.deleteMany({ payoutId: { $in: createdPayoutIds20 } });
+          await AuditLog.deleteMany({ "details.payoutId": { $in: createdPayoutIds20 } });
+        }
+        if (createdOrderIds20.length > 0) {
+          await PaymentOrder.deleteMany({ orderId: { $in: createdOrderIds20 } });
+          await AuditLog.deleteMany({ "details.orderId": { $in: createdOrderIds20 } });
+        }
+        if (createdCallIds20.length > 0) {
+          await CallTransaction.deleteMany({ callId: { $in: createdCallIds20 } });
+          await Reward.deleteMany({ callId: { $in: createdCallIds20 } });
+        }
+        if (createdRewardIds20.length > 0) {
+          await Reward.deleteMany({ _id: { $in: createdRewardIds20 } });
+        }
+        if (createdHostIds20.length > 0) {
+          await Host.deleteMany({ _id: { $in: createdHostIds20 } });
+        }
+        if (createdAdminIds20.length > 0) {
+          await AuditLog.deleteMany({ userId: { $in: createdAdminIds20.map(String) } });
+          await Admin.deleteMany({ _id: { $in: createdAdminIds20 } });
+        }
+        if (createdUserIds20.length > 0) {
+          await User.deleteMany({ _id: { $in: createdUserIds20 } });
+        }
+        await restoreLedger20();
       }
     }
 

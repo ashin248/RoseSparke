@@ -287,9 +287,10 @@ export function useHostDashboard() {
       result.push(entry);
     };
 
-    callLedger.forEach(appendUnique);
-    storeTxForHost.forEach(appendUnique);
+    // Authoritative server DB records take precedence over optimistic local call entries
     serverRecentCalls.forEach(appendUnique);
+    storeTxForHost.forEach(appendUnique);
+    callLedger.forEach(appendUnique);
 
     return result.sort((a, b) => {
       const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
@@ -329,7 +330,8 @@ export function useHostDashboard() {
 
   const todayTalktimeMinutes = useMemo(() => {
     const ledgerSeconds = todayLedger.reduce((sum, item) => sum + (item.durationSec || 0), 0);
-    return Math.max(Math.round(ledgerSeconds / 60), Number(activeHost?.todayMinutes) || 0);
+    const ledgerMins = Number((ledgerSeconds / 60).toFixed(2));
+    return Number(Math.max(ledgerMins, Number(activeHost?.todayMinutes) || 0).toFixed(2));
   }, [todayLedger, activeHost?.todayMinutes]);
 
   const todayCallsCount = useMemo(
@@ -394,6 +396,12 @@ export function useHostDashboard() {
   incomingOfferRefHolder.current = hostWebRTC.incomingOfferRef;
   const handleIceCandidateRef = useRef(hostWebRTC.handleIceCandidate);
   handleIceCandidateRef.current = hostWebRTC.handleIceCandidate;
+  const clearPendingIceCandidatesRef = useRef(hostWebRTC.clearPendingIceCandidates);
+  clearPendingIceCandidatesRef.current = hostWebRTC.clearPendingIceCandidates;
+  const applyEarningsUpdateRef = useRef(hostCalls.applyEarningsUpdate);
+  applyEarningsUpdateRef.current = hostCalls.applyEarningsUpdate;
+  const applySettledCallUpdateRef = useRef(hostCalls.applySettledCallUpdate);
+  applySettledCallUpdateRef.current = hostCalls.applySettledCallUpdate;
   cleanupCallWebRTCRef.current = cleanupCallWebRTC;
   handleEndActiveCallRef.current = hostCalls.handleEndActiveCall;
 
@@ -403,6 +411,7 @@ export function useHostDashboard() {
     hostSocket.connectHost(activeHostRef.current);
 
     const unsubIncoming = hostSocket.subscribeIncomingCall((data) => {
+      clearPendingIceCandidatesRef.current?.();
       if (incomingOfferRefHolder.current) {
         incomingOfferRefHolder.current.current = data.offer;
       }
@@ -424,6 +433,10 @@ export function useHostDashboard() {
       handleIceCandidateRef.current?.(data.candidate);
     });
 
+    const unsubEarnings = hostSocket.subscribeCallEarningsUpdated((data) => {
+      applyEarningsUpdateRef.current?.(data);
+    });
+
     const unsubEnd = hostSocket.subscribeCallEnded(() => {
       const currentCall = activeCallEventRef.current;
       if (currentCall?.status === "connected") {
@@ -437,6 +450,7 @@ export function useHostDashboard() {
     });
 
     const unsubSettled = hostSocket.subscribeCallSettled(async (data) => {
+      applySettledCallUpdateRef.current?.(data);
       if (typeof data?.hostWalletBalance === "number" && activeHostRef.current?.id) {
         syncHostBalance?.(activeHostRef.current.id, data.hostWalletBalance);
       }
@@ -465,6 +479,7 @@ export function useHostDashboard() {
     return () => {
       unsubIncoming();
       unsubIce();
+      unsubEarnings();
       unsubEnd();
       unsubSettled();
     };
@@ -487,6 +502,10 @@ export function useHostDashboard() {
     const durationHHMMSS = formatDurationHHMMSS(hostCalls.callSeconds);
     const reasonFinal = selectedReportReason || "Inappropriate Nudity / Indecency";
 
+    // Notify signaling server immediately so per-second billing stops and caller disconnects
+    if (activeCallEvent?.callId || callerId) {
+      hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
+    }
     cleanupCallWebRTC();
     if (endIncomingCall) endIncomingCall(activeHost?.id);
 
@@ -565,6 +584,10 @@ export function useHostDashboard() {
     const callerIp = activeCallEvent?.callerIp || "";
     const callerSession = activeCallEvent?.callId || "";
 
+    // Notify signaling server immediately so per-second billing stops and caller disconnects
+    if (activeCallEvent?.callId || callerId) {
+      hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
+    }
     cleanupCallWebRTC();
     if (endIncomingCall) endIncomingCall(activeHost?.id);
 

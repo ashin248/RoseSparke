@@ -11,8 +11,13 @@ const round2 = (value) => {
 
 export const callPricing = {
   isHydrated: false,
+  billingMode: "per-second",
   audioCoinsPerMinute: 0,
   videoCoinsPerMinute: 0,
+  audioCoinsPerSecond: 0,
+  videoCoinsPerSecond: 0,
+  audioMinStartCoins: 1,
+  videoMinStartCoins: 2,
   audio3MinCoins: 0,
   video3MinCoins: 0,
   standardPackPriceINR: 0,
@@ -36,6 +41,8 @@ export const callPricing = {
   providerPercentage: 0,
   platformPercentage: 0,
   rewardsPercentage: 0,
+  rewardHostPercentage: 60,
+  rewardAdminPercentage: 40,
   cashfreePercentage: 0,
 };
 
@@ -67,6 +74,42 @@ export function getCallCoinsForMinute(callType = "voice", _minuteIndex = 1, cust
   return isVideoCallType(callType)
     ? Number(pricing.videoCoinsPerMinute) || 0
     : Number(pricing.audioCoinsPerMinute) || 0;
+}
+
+export function getCallCoinsPerSecond(callType = "voice", customRate = null, customPricing = callPricing) {
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1, customPricing);
+  return ratePerMin > 0 ? ratePerMin / 60 : 0;
+}
+
+export function getCallCoinsForSeconds(
+  callType = "voice",
+  durationSeconds = 0,
+  customRate = null,
+  customPricing = callPricing
+) {
+  const secs = Math.max(0, Math.floor(Number(durationSeconds) || 0));
+  if (secs <= 0) return 0;
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1, customPricing);
+  if (ratePerMin <= 0) return 0;
+  return Math.max(1, Math.ceil((secs * ratePerMin) / 60));
+}
+
+export function getMinCoinsToStartCall(callType = "voice", customRate = null, customPricing = callPricing) {
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1, customPricing);
+  if (ratePerMin <= 0) return 0;
+  return Math.max(1, Math.ceil(ratePerMin / 60));
+}
+
+export function getMaxSecondsForCoins(
+  coinBalance = 0,
+  callType = "voice",
+  customRate = null,
+  customPricing = callPricing
+) {
+  const coins = Math.max(0, Math.floor(Number(coinBalance) || 0));
+  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1, customPricing);
+  if (coins <= 0 || ratePerMin <= 0) return 0;
+  return Math.floor((coins * 60) / ratePerMin);
 }
 
 export function getMinuteBilling(callType = "voice", _minuteIndex = 1, customPricing = callPricing) {
@@ -116,9 +159,12 @@ export function calculateCallBilling({
   customPricing = callPricing,
 }) {
   const pricing = customPricing || callPricing;
-  if (!isConnected || durationSeconds <= 0) {
+  const secs = Math.max(0, Math.floor(Number(durationSeconds) || 0));
+  if (!isConnected || secs <= 0) {
     return {
+      billingMode: "per-second",
       ratePerMin: 0,
+      billedSeconds: 0,
       billedMinutes: 0,
       durationSeconds: 0,
       coinsDeducted: 0,
@@ -143,13 +189,17 @@ export function calculateCallBilling({
   const isVideo = isVideoCallType(callType);
   const ratePerMin =
     customRate ?? (isVideo ? Number(pricing.videoCoinsPerMinute) || 0 : Number(pricing.audioCoinsPerMinute) || 0);
-  const billedMinutes = Math.max(1, Math.ceil(durationSeconds / 60));
-  const coinsDeducted = billedMinutes * ratePerMin;
+  const billedSeconds = secs;
+  const billedMinutes = round2(billedSeconds / 60);
+  const coinsDeducted = getCallCoinsForSeconds(callType, billedSeconds, customRate, pricing);
 
   const grossRatePerMin = isVideo
     ? Number(pricing.videoCustomerPerMinute) || 0
     : Number(pricing.audioCustomerPerMinute) || 0;
-  const customerAmount = round2(billedMinutes * grossRatePerMin);
+  const customerAmount =
+    ratePerMin > 0
+      ? round2((coinsDeducted / ratePerMin) * grossRatePerMin)
+      : round2((billedSeconds / 60) * grossRatePerMin);
   const cashfreeAmount = round2(customerAmount * ((Number(pricing.cashfreePercentage) || 0) / 100));
   const netAmount = round2(Math.max(0, customerAmount - cashfreeAmount));
 
@@ -158,9 +208,11 @@ export function calculateCallBilling({
   const platformAmount = round2(Math.max(0, netAmount - providerAmount - rewardsAmount));
 
   return {
+    billingMode: "per-second",
     ratePerMin,
+    billedSeconds,
     billedMinutes,
-    durationSeconds,
+    durationSeconds: secs,
     coinsDeducted,
     customerAmount,
     providerAmount,
@@ -183,18 +235,21 @@ export function calculateCallBilling({
 export function canStartCall(coinBalance, callType = "voice", _customRate = null, customPricing = callPricing) {
   const pricing = customPricing || callPricing;
   const isVideo = isVideoCallType(callType);
-  const minRequired =
+  const ratePerMin =
     _customRate ??
     (isVideo ? Number(pricing.videoCoinsPerMinute) || 0 : Number(pricing.audioCoinsPerMinute) || 0);
-  const ready = minRequired > 0;
+  const minRequired = getMinCoinsToStartCall(callType, _customRate, pricing);
+  const ready = ratePerMin > 0 && minRequired > 0;
+  const balance = Math.max(0, Number(coinBalance) || 0);
 
   return {
-    canStart: ready && (coinBalance || 0) >= minRequired,
+    canStart: ready && balance >= minRequired,
     configReady: ready,
     minRequired,
-    ratePerMin: minRequired,
-    currentBalance: coinBalance || 0,
-    requiredFor3Min: minRequired * 3,
+    ratePerMin,
+    currentBalance: balance,
+    maxDurationSeconds: getMaxSecondsForCoins(balance, callType, _customRate, pricing),
+    requiredFor3Min: ratePerMin * 3,
   };
 }
 
@@ -204,6 +259,10 @@ export default {
   convertCoinsToINR,
   convertINRToCoins,
   getCallCoinsForMinute,
+  getCallCoinsPerSecond,
+  getCallCoinsForSeconds,
+  getMinCoinsToStartCall,
+  getMaxSecondsForCoins,
   getMinuteBilling,
   calculateCallBilling,
   canStartCall,

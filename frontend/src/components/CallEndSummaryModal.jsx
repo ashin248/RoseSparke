@@ -4,8 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Coins,
-  Shield,
-  UserCheck,
+  Wallet,
 } from "lucide-react";
 import { triggerHaptic } from "../utils/haptics";
 import { convertCoinsToINR } from "../config/pricing";
@@ -19,10 +18,10 @@ export default function CallEndSummaryModal({ summaryData, onClose, t }) {
     user,
     callType = "voice",
     duration = "00:00",
-    billedMinutes = 1,
+    durationSeconds = 0,
+    billedSeconds = null,
+    coinsDeducted = 0,
     customerAmount = 0,
-    providerAmount = 0,
-    platformAmount = 0,
     remainingBalance = 0,
     isExhausted = false,
   } = summaryData;
@@ -41,6 +40,16 @@ export default function CallEndSummaryModal({ summaryData, onClose, t }) {
   const userName = user?.name || translate("unknownUser", "User");
   const userImage = user?.image || user?.avatar;
   const remainingBalanceINR = convertCoinsToINR(remainingBalance, store?.callPricing);
+  const effectiveSeconds = Math.max(
+    0,
+    Math.floor(Number(billedSeconds ?? durationSeconds) || 0)
+  );
+  const billedLabel =
+    effectiveSeconds >= 60
+      ? `${Math.floor(effectiveSeconds / 60)}m ${effectiveSeconds % 60}s`
+      : `${effectiveSeconds}s`;
+  const effectiveCoinsUsed = Math.max(0, Math.floor(Number(coinsDeducted) || 0));
+  const effectiveAmount = Number(customerAmount || 0).toFixed(2);
 
   return (
     <div
@@ -131,10 +140,10 @@ export default function CallEndSummaryModal({ summaryData, onClose, t }) {
                 className="h-3.5 w-3.5 text-sky-400"
                 aria-hidden="true"
               />
-              {translate("billed", "Billed")}:
+              {translate("billed", "Per-Second Billed")}:
             </span>
             <span className="font-semibold text-white">
-              {billedMinutes} {translate("minutes", "minutes")}
+              {billedLabel}
             </span>
           </div>
 
@@ -146,32 +155,25 @@ export default function CallEndSummaryModal({ summaryData, onClose, t }) {
                 className="h-4 w-4 text-amber-400"
                 aria-hidden="true"
               />
-              {translate("customerPaid", "Customer Paid")}:
+              {translate("coinsUsed", "Coins Used")}:
             </span>
-            <span>₹{customerAmount}</span>
+            <span>
+              {effectiveCoinsUsed.toLocaleString()} {translate("coins", "coins")}
+            </span>
           </div>
 
-          <div className="flex items-center justify-between py-0.5 font-medium text-emerald-400">
-            <span className="flex items-center gap-1.5 text-gray-400">
-              <UserCheck
-                className="h-3.5 w-3.5 text-emerald-400"
-                aria-hidden="true"
-              />
-              {translate("serviceProvider", "Service Provider")}:
-            </span>
-            <span className="font-semibold">₹{providerAmount}</span>
-          </div>
-
-          <div className="flex items-center justify-between py-0.5 font-medium text-rose-300">
-            <span className="flex items-center gap-1.5 text-gray-400">
-              <Shield
-                className="h-3.5 w-3.5 text-rose-400"
-                aria-hidden="true"
-              />
-              {translate("platformShare", "RoseSparke Platform")}:
-            </span>
-            <span className="font-semibold">₹{platformAmount}</span>
-          </div>
+          {Number(customerAmount) > 0 && (
+            <div className="flex items-center justify-between py-0.5 font-medium text-emerald-300">
+              <span className="flex items-center gap-1.5 text-gray-400">
+                <Wallet
+                  className="h-3.5 w-3.5 text-emerald-400"
+                  aria-hidden="true"
+                />
+                {translate("callValue", "Net Value Billed")}:
+              </span>
+              <span className="font-semibold">₹{effectiveAmount}</span>
+            </div>
+          )}
 
           <div className="my-1.5 border-t border-white/[0.08]" />
 
