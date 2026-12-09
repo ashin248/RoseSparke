@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import authApi, { tokenStorage } from "../../services/authApi";
+import socketService from "../../services/socketService";
+import { clearIceConfigCache } from "../../services/webrtcService";
 import { isCrossOriginApi } from "../../utils/apiClient";
 import { resolveAvatarSrc } from "../../utils/imageUpload";
 
@@ -15,17 +17,17 @@ const buildAuthErrorResult = (err, fallbackMessage, extra = {}) => ({
 /**
  * Custom hook for User Authentication & Profile actions.
  */
-export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUserBanned, setUserBalance }) {
+export function useUserAuth({ setUserBalance }) {
   const [authUser, setAuthUser] = useState(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
 
-  // Initial session restoration on mount
+  // Initial session restoration on mount (supports both Bearer token and same-origin HTTP-only cookies)
   useEffect(() => {
     let isMounted = true;
     async function checkSession() {
       const hasStoredToken = Boolean(tokenStorage.get());
       const pathname =
-        typeof window !== "undefined" ? window.location.pathname : "";
+        typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
       const isPublicOrOtherPortalRoute =
         pathname.startsWith("/host") ||
         pathname.startsWith("/admin") ||
@@ -39,13 +41,8 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
           "/report-abuse",
         ].includes(pathname);
 
-      // Avoid firing guaranteed-401 /api/auth/me requests when no client token exists
-      if (
-        !hasStoredToken &&
-        (isCrossOriginApi() ||
-          isPublicOrOtherPortalRoute ||
-          tokenStorage.isAvailable())
-      ) {
+      // Avoid firing guaranteed-401 /api/auth/me requests on cross-origin or other portals when no token exists
+      if (!hasStoredToken && (isCrossOriginApi() || isPublicOrOtherPortalRoute)) {
         if (isMounted) {
           setAuthUser(null);
           setIsAuthLoading(false);
@@ -72,47 +69,6 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
       isMounted = false;
     };
   }, [setUserBalance]);
-
-  const loginUser = useCallback(
-    async (email, password) => {
-      const cleanEmail = (email || "").trim().toLowerCase();
-
-      try {
-        const res = await authApi.login({ email: cleanEmail, password });
-        if (res.success && res.user) {
-          if (res.user.isBanned || isUserBanned(res.user.id)) {
-            await authApi.logout().catch(() => {});
-            return {
-              success: false,
-              message:
-                "🚫 Access Denied: Your account has been permanently suspended by Admin for violating community guidelines.",
-            };
-          }
-          setAuthUser(res.user);
-          if (typeof res.user.coinBalance === "number") {
-            setUserBalance(res.user.coinBalance);
-          }
-        }
-        return res;
-      } catch (err) {
-        return buildAuthErrorResult(err, "Login failed", {
-          requiresVerification: Boolean(err?.data?.requiresVerification),
-        });
-      }
-    },
-    [isUserBanned, setUserBalance]
-  );
-
-  const registerUser = useCallback(
-    async ({ email, password, nickname, otp, is18PlusVerified = false, termsAccepted = false }) => {
-      try {
-        return await authApi.register({ email, password, nickname, otp, is18PlusVerified, termsAccepted });
-      } catch (err) {
-        return buildAuthErrorResult(err, "Registration failed");
-      }
-    },
-    []
-  );
 
   const sendUserOtp = useCallback(async (email, purpose = "verification", mode) => {
     const cleanEmail = (email || "").trim().toLowerCase();
@@ -163,17 +119,6 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
     [setUserBalance]
   );
 
-  const resendUserOtp = useCallback(async (email, purpose = "verification", mode) => {
-    try {
-      return await authApi.resendOtp({ email, purpose, mode });
-    } catch (err) {
-      return buildAuthErrorResult(err, "Failed to resend code", {
-        email: err?.data?.email,
-        remainingSeconds: err?.data?.remainingSeconds,
-      });
-    }
-  }, []);
-
   const loginWithGoogle = useCallback(
     async ({
       credential,
@@ -205,6 +150,7 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
           "Google sign-in failed. Please try again.",
           {
             email: err?.data?.email,
+            needsTerms: Boolean(err?.data?.needsTerms),
             requiresProfileSetup: Boolean(err?.data?.requiresProfileSetup),
             pendingToken: err?.data?.pendingToken,
             expiresInSeconds: err?.data?.expiresInSeconds,
@@ -222,6 +168,8 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
     } catch (e) {
       console.warn("Logout error:", e);
     } finally {
+      socketService.resetSession();
+      clearIceConfigCache();
       setAuthUser(null);
       setUserBalance(0);
     }
@@ -261,52 +209,10 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
     } catch (err) {
       return {
         available: false,
-        message: err.data?.message || "Error checking nickname",
-      };
-    }
-  }, []);
-
-  const forgotUserPassword = useCallback(async (email) => {
-    try {
-      return await authApi.forgotPassword(email);
-    } catch (err) {
-      return buildAuthErrorResult(err, "Failed to send reset code");
-    }
-  }, []);
-
-  const resetUserPassword = useCallback(async ({ email, otp, newPassword }) => {
-    try {
-      return await authApi.resetPassword({ email, otp, newPassword });
-    } catch (err) {
-      return buildAuthErrorResult(err, "Password reset failed");
-    }
-  }, []);
-
-  const browserQuickConnectUser = useCallback(
-    async ({ email, nickname, is18PlusVerified = false, termsAccepted = false }) => {
-      try {
-        const res = await authApi.browserQuickConnect({ email, nickname, is18PlusVerified, termsAccepted });
-        if (res.success && res.user) {
-          setAuthUser(res.user);
-          if (typeof res.user.coinBalance === "number") {
-            setUserBalance(res.user.coinBalance);
-          }
-        }
-        return res;
-      } catch (err) {
-        return buildAuthErrorResult(err, "Browser connect failed");
-      }
-    },
-    [setUserBalance]
-  );
-
-  const validateUserEmail = useCallback(async (email) => {
-    try {
-      return await authApi.validateEmail(email);
-    } catch (err) {
-      return {
-        valid: false,
-        reason: err.data?.message || "Could not validate email address.",
+        error: true,
+        status: err?.status,
+        code: err?.data?.code || err?.code || "NETWORK_ERROR",
+        message: err.data?.message || "Unable to verify nickname right now.",
       };
     }
   }, []);
@@ -315,20 +221,13 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
     authUser,
     setAuthUser,
     isAuthLoading,
-    loginUser,
-    registerUser,
     sendUserOtp,
     verifyUserOtp,
-    resendUserOtp,
     loginWithGoogle,
     logoutUser,
     updateUserProfile,
     updateUserNickname,
     checkNicknameAvailability,
-    forgotUserPassword,
-    resetUserPassword,
-    browserQuickConnectUser,
-    validateUserEmail,
   };
 }
 

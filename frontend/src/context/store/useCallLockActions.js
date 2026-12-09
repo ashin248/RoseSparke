@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef } from "react";
-import { callPricing } from "../../config/pricing";
 import { DEFAULT_APP_AVATAR } from "../../utils/imageUpload";
 
 const LEGACY_CALL_LOCK_STORAGE_KEY = "rosesparke_call_locks_v1";
-const CALL_LOCK_TTL_MS = 60 * 1000;
+const RINGING_LOCK_TTL_MS = 60 * 1000;
+const CONNECTED_LOCK_TTL_MS = 2 * 60 * 60 * 1000;
 
 /**
  * Custom hook for in-memory Call Locking UI state.
@@ -16,10 +16,15 @@ export function useCallLockActions({
   setCurrentHost,
   activeCallEvent,
   setActiveCallEvent,
+  callPricing,
   isUserBanned,
   isUserBlockedByHost,
 }) {
   const activeLocksRef = useRef({});
+  const activeCallEventRef = useRef(activeCallEvent);
+  useEffect(() => {
+    activeCallEventRef.current = activeCallEvent;
+  }, [activeCallEvent]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -55,8 +60,8 @@ export function useCallLockActions({
         return { success: false, locked: false, message: "Missing hostId" };
       }
 
-      const callerId = callerInfo?.callerId || callerInfo?.id || "user";
-      if (isUserBanned(callerId) || isUserBlockedByHost(hostId, callerId)) {
+      const callerId = callerInfo?.callerId || callerInfo?.id || "";
+      if (callerId && (isUserBanned(callerId) || isUserBlockedByHost(hostId, callerId))) {
         return {
           success: false,
           locked: false,
@@ -70,27 +75,30 @@ export function useCallLockActions({
         hosts.find((h) => String(h.id) === String(hostId)) ||
         (currentHost && String(currentHost.id) === String(hostId) ? currentHost : null);
 
-      const isOnline = Boolean(targetHost?.isOnline !== undefined ? targetHost?.isOnline : targetHost?.online);
+      const isOnline = Boolean(
+        targetHost?.isOnline !== undefined ? targetHost?.isOnline : targetHost?.online
+      );
       if (targetHost && !isOnline) {
         return {
           success: false,
           locked: false,
           reason: "offline",
-          message: `${targetHost.name || "Host"} is currently offline (DND / Away).`,
-          warning: `${targetHost.name || "Host"} is currently offline (DND / Away).`,
+          message: `${targetHost.name || "Host"} is currently offline.`,
+          warning: `${targetHost.name || "Host"} is currently offline.`,
         };
       }
 
       const now = Date.now();
       const activeLocks = pruneExpiredLocks(now);
       const hasInMemoryLock = Boolean(activeLocks[String(hostId)]);
+      const currentEvent = activeCallEventRef.current;
 
       const isHostAlreadyBusy = Boolean(
         targetHost?.isBusy ||
           hasInMemoryLock ||
-          (activeCallEvent &&
-            String(activeCallEvent.hostId) === String(hostId) &&
-            (activeCallEvent.status === "ringing" || activeCallEvent.status === "connected"))
+          (currentEvent &&
+            String(currentEvent.hostId) === String(hostId) &&
+            (currentEvent.status === "ringing" || currentEvent.status === "connected"))
       );
 
       if (isHostAlreadyBusy) {
@@ -103,18 +111,24 @@ export function useCallLockActions({
         };
       }
 
-      const callType = callerInfo?.type === "audio" || callerInfo?.type === "voice" ? "audio" : "video";
+      const callType =
+        callerInfo?.type === "audio" || callerInfo?.type === "voice" ? "audio" : "video";
       const dynamicCoinsRate =
-        callType === "video" ? callPricing.videoCoinsPerMinute : callPricing.audioCoinsPerMinute;
+        callType === "video"
+          ? Number(callPricing?.videoCoinsPerMinute) || 0
+          : Number(callPricing?.audioCoinsPerMinute) || 0;
       const dynamicHostRateINR =
-        callType === "video" ? callPricing.videoHostPerMinute : callPricing.audioHostPerMinute;
-      const hostEarningsPerMin = Number.isFinite(Number(dynamicHostRateINR)) && Number(dynamicHostRateINR) > 0
-        ? Number(Number(dynamicHostRateINR).toFixed(2))
-        : 0;
+        callType === "video"
+          ? Number(callPricing?.videoHostPerMinute) || 0
+          : Number(callPricing?.audioHostPerMinute) || 0;
+      const hostEarningsPerMin =
+        Number.isFinite(dynamicHostRateINR) && dynamicHostRateINR > 0
+          ? Number(dynamicHostRateINR.toFixed(2))
+          : 0;
 
       const newCallEvent = {
         callId: callerInfo?.callId || `call_${now}_${Math.random().toString(36).slice(2, 8)}`,
-        callerId: callerInfo?.callerId || callerInfo?.id || "user",
+        callerId: callerId || "",
         callerName: callerInfo?.callerName || callerInfo?.name || "Caller",
         callerImage: DEFAULT_APP_AVATAR,
         callerVip: callerInfo?.callerVip || "",
@@ -152,7 +166,7 @@ export function useCallLockActions({
           hostId: String(hostId),
           status: "ringing",
           lockedAt: now,
-          expiresAt: now + CALL_LOCK_TTL_MS,
+          expiresAt: now + RINGING_LOCK_TTL_MS,
         },
       };
 
@@ -165,7 +179,7 @@ export function useCallLockActions({
     [
       hosts,
       currentHost,
-      activeCallEvent,
+      callPricing,
       isUserBanned,
       isUserBlockedByHost,
       pruneExpiredLocks,
@@ -175,74 +189,58 @@ export function useCallLockActions({
     ]
   );
 
-  // 2. Release Call Lock / Free Line
+  // 2. Release Call Lock / Free Line (scoped strictly to targetHostId)
   const releaseCallLock = useCallback(
     (hostId) => {
-      setHosts((prev) =>
-        prev.map((h) => {
-          if (!hostId || String(h.id) === String(hostId)) {
-            return { ...h, isBusy: false, callStatus: null };
-          }
-          return h;
-        })
-      );
+      const targetId = hostId || activeCallEventRef.current?.hostId || null;
 
-      setCurrentHost((prev) => {
-        if (prev && (!hostId || String(prev.id) === String(hostId))) {
-          return { ...prev, isBusy: false, callStatus: null };
-        }
-        return prev;
-      });
-
-      setActiveCallEvent(null);
-
-      if (!hostId) {
-        activeLocksRef.current = {};
-      } else {
+      if (targetId) {
+        const idStr = String(targetId);
+        setHosts((prev) =>
+          prev.map((h) =>
+            String(h.id) === idStr ? { ...h, isBusy: false, callStatus: null } : h
+          )
+        );
+        setCurrentHost((prev) =>
+          prev && String(prev.id) === idStr
+            ? { ...prev, isBusy: false, callStatus: null }
+            : prev
+        );
         const nextLocks = pruneExpiredLocks(Date.now());
-        if (nextLocks[String(hostId)]) {
-          delete nextLocks[String(hostId)];
+        if (nextLocks[idStr]) {
+          delete nextLocks[idStr];
           activeLocksRef.current = nextLocks;
         }
       }
 
+      setActiveCallEvent(null);
       return { success: true, released: true };
     },
     [pruneExpiredLocks, setHosts, setCurrentHost, setActiveCallEvent]
   );
 
-  const triggerIncomingCall = useCallback(
-    (callParams) => {
-      const hostId = callParams?.hostId;
-      if (!hostId) {
-        return { success: false, error: "Missing hostId" };
-      }
-      return acquireCallLock(hostId, callParams);
-    },
-    [acquireCallLock]
-  );
-
-  const requestCallLock = acquireCallLock;
-
   const answerIncomingCall = useCallback(() => {
+    const currentEvent = activeCallEventRef.current;
+    const hostId = currentEvent?.hostId;
+
     setActiveCallEvent((prev) =>
       prev ? { ...prev, status: "connected", callStatus: "connected" } : null
     );
-    setHosts((prev) =>
-      prev.map((h) =>
-        activeCallEvent && String(h.id) === String(activeCallEvent.hostId)
-          ? { ...h, isBusy: true, callStatus: "connected" }
-          : h
-      )
-    );
-    setCurrentHost((prev) =>
-      prev && activeCallEvent && String(prev.id) === String(activeCallEvent.hostId)
-        ? { ...prev, isBusy: true, callStatus: "connected" }
-        : prev
-    );
+    if (hostId) {
+      const hostKey = String(hostId);
+      setHosts((prev) =>
+        prev.map((h) =>
+          String(h.id) === hostKey
+            ? { ...h, isBusy: true, callStatus: "connected" }
+            : h
+        )
+      );
+      setCurrentHost((prev) =>
+        prev && String(prev.id) === hostKey
+          ? { ...prev, isBusy: true, callStatus: "connected" }
+          : prev
+      );
 
-    if (activeCallEvent?.hostId) {
-      const hostKey = String(activeCallEvent.hostId);
       const now = Date.now();
       const activeLocks = pruneExpiredLocks(now);
       if (activeLocks[hostKey]) {
@@ -251,34 +249,32 @@ export function useCallLockActions({
           [hostKey]: {
             ...activeLocks[hostKey],
             status: "connected",
-            expiresAt: now + CALL_LOCK_TTL_MS,
+            expiresAt: now + CONNECTED_LOCK_TTL_MS,
           },
         };
       }
     }
-  }, [activeCallEvent, pruneExpiredLocks, setActiveCallEvent, setHosts, setCurrentHost]);
+  }, [pruneExpiredLocks, setActiveCallEvent, setHosts, setCurrentHost]);
 
   const declineIncomingCall = useCallback(
     (hostId) => {
-      const targetId = hostId || activeCallEvent?.hostId;
+      const targetId = hostId || activeCallEventRef.current?.hostId;
       return releaseCallLock(targetId);
     },
-    [activeCallEvent, releaseCallLock]
+    [releaseCallLock]
   );
 
   const endIncomingCall = useCallback(
     (hostId) => {
-      const targetId = hostId || activeCallEvent?.hostId;
+      const targetId = hostId || activeCallEventRef.current?.hostId;
       return releaseCallLock(targetId);
     },
-    [activeCallEvent, releaseCallLock]
+    [releaseCallLock]
   );
 
   return {
     acquireCallLock,
-    requestCallLock,
     releaseCallLock,
-    triggerIncomingCall,
     answerIncomingCall,
     declineIncomingCall,
     endIncomingCall,

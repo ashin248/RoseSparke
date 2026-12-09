@@ -1,14 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from "react";
-import {
-  STORAGE_KEY,
-  buildInitialHosts,
-  defaultPendingHosts,
-  defaultReportedUsers,
-  defaultCallTransactions,
-  defaultClients,
-  defaultHostInvites,
-  loadInitialStoreState,
-} from "./store/storeDefaults";
+import { loadInitialStoreState } from "./store/storeDefaults";
 import { useUserAuth } from "./store/useUserAuth";
 import { useHostActions } from "./store/useHostActions";
 import { useBillingActions } from "./store/useBillingActions";
@@ -16,18 +7,6 @@ import { useCallLockActions } from "./store/useCallLockActions";
 import { useModerationActions } from "./store/useModerationActions";
 import configApi from "../services/configApi";
 import { callPricing, applyServerPricingConfig, calculateCallBilling } from "../config/pricing";
-
-// Re-export defaults and helpers for complete backward compatibility
-export {
-  STORAGE_KEY,
-  buildInitialHosts,
-  defaultPendingHosts,
-  defaultReportedUsers,
-  defaultCallTransactions,
-  defaultClients,
-  defaultHostInvites,
-  loadInitialStoreState,
-};
 
 export const RoseSparkeContext = createContext(null);
 
@@ -39,20 +18,23 @@ export function RoseSparkeProvider({ children }) {
     coinPackages: [],
     callTimingTable: [],
     hourlyRevenueSplitTable: [],
-    callPricing,
+    callPricing: { ...callPricing },
     payoutMinAmount: 0,
     dailyAutoLimitINR: 0,
     mobileOnlyMode: false,
     screenProtectionEnabled: false,
     isConfigLoaded: false,
+    configError: false,
   });
 
-  useEffect(() => {
-    let active = true;
+  const configRetryRef = useRef(null);
+
+  const loadPlatformConfig = useCallback((attempt = 0) => {
+    let cancelled = false;
     configApi
       .getPricing()
       .then((res) => {
-        if (!active || !res?.success) return;
+        if (cancelled || !res?.success) return;
         const hydratedPricing = applyServerPricingConfig(res.callPricing);
         setPlatformConfig({
           coinPackages: Array.isArray(res.coinPackages) ? res.coinPackages : [],
@@ -66,16 +48,37 @@ export function RoseSparkeProvider({ children }) {
           mobileOnlyMode: Boolean(res.mobileOnlyMode),
           screenProtectionEnabled: Boolean(res.screenProtectionEnabled),
           isConfigLoaded: true,
+          configError: false,
         });
       })
       .catch((err) => {
+        if (cancelled) return;
         console.warn("[RoseSparkeStore] Failed to load platform config:", err?.message);
+        if (attempt < 3) {
+          const delayMs = 1500 * Math.pow(2, attempt);
+          configRetryRef.current = setTimeout(() => {
+            loadPlatformConfig(attempt + 1);
+          }, delayMs);
+        } else {
+          setPlatformConfig((prev) => ({ ...prev, configError: true }));
+        }
       });
 
     return () => {
-      active = false;
+      cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const cancel = loadPlatformConfig(0);
+    return () => {
+      cancel?.();
+      if (configRetryRef.current) {
+        clearTimeout(configRetryRef.current);
+        configRetryRef.current = null;
+      }
+    };
+  }, [loadPlatformConfig]);
 
   const [hosts, setHosts] = useState(initialData.hosts);
   const hostsRef = useRef(initialData.hosts);
@@ -83,14 +86,16 @@ export function RoseSparkeProvider({ children }) {
     hostsRef.current = hosts;
   }, [hosts]);
 
-  const [pendingHosts, setPendingHosts] = useState(initialData.pendingHosts);
   const [currentHost, setCurrentHost] = useState(initialData.currentHost);
+  const currentHostRef = useRef(initialData.currentHost);
+  useEffect(() => {
+    currentHostRef.current = currentHost;
+  }, [currentHost]);
+
   const [adminSession, setAdminSession] = useState(initialData.adminSession);
-
-  const [adminEarnings, setAdminEarnings] = useState(initialData.adminEarnings);
-
-  const [rewardFund, setRewardFund] = useState(initialData.rewardFund ?? 0);
-  const [cashfreeFees, setCashfreeFees] = useState(initialData.cashfreeFees ?? 0);
+  const [adminEarnings] = useState(initialData.adminEarnings);
+  const [rewardFund] = useState(initialData.rewardFund ?? 0);
+  const [cashfreeFees] = useState(initialData.cashfreeFees ?? 0);
 
   const [userBalance, setUserBalance] = useState(initialData.userBalance);
   const userBalanceRef = useRef(initialData.userBalance);
@@ -102,22 +107,11 @@ export function RoseSparkeProvider({ children }) {
   const [activeCallEvent, setActiveCallEvent] = useState(null);
   const [payoutLogs, setPayoutLogs] = useState(initialData.payoutLogs);
   const [bannedUsers, setBannedUsers] = useState(initialData.bannedUsers);
-  const [callTransactions, setCallTransactions] = useState(
-    initialData.callTransactions || defaultCallTransactions
-  );
-  const [clients, setClients] = useState(initialData.clients || defaultClients);
-  const [hostInvites, setHostInvites] = useState(
-    initialData.hostInvites || defaultHostInvites
-  );
+  const [callTransactions, setCallTransactions] = useState(initialData.callTransactions);
+  const [clients, setClients] = useState(initialData.clients);
 
   // 2. Inter-hook ref bridges for mutual dependencies without re-render cascades
-  const isUserBannedRef = useRef(null);
   const releaseCallLockRef = useRef(null);
-
-  const isUserBannedBridge = useCallback(
-    (id) => (isUserBannedRef.current ? isUserBannedRef.current(id) : false),
-    []
-  );
   const releaseCallLockBridge = useCallback(
     (hostId) => releaseCallLockRef.current?.(hostId),
     []
@@ -125,31 +119,23 @@ export function RoseSparkeProvider({ children }) {
 
   // 3. User Authentication Hook
   const userAuth = useUserAuth({
-    clients,
-    bannedUsers,
-    isUserBanned: isUserBannedBridge,
     setUserBalance,
   });
 
-  // 4. Host Management & Presences Hook
+  // 4. Host Management & Presence Hook
   const hostActions = useHostActions({
     hosts,
     setHosts,
     setCurrentHost,
-    pendingHosts,
-    setPendingHosts,
-    setHostInvites,
   });
 
-  // 5. Billing, 4-Way Splits & Wallet Hook
+  // 5. Billing & Wallet Hook
   const billingActions = useBillingActions({
     hostsRef,
+    currentHostRef,
     setHosts,
     setCurrentHost,
     setPayoutLogs,
-    setAdminEarnings,
-    setRewardFund,
-    setCashfreeFees,
     userBalanceRef,
     setUserBalance,
     setClients,
@@ -169,6 +155,7 @@ export function RoseSparkeProvider({ children }) {
     setBannedUsers,
     reportedUsers,
     setReportedUsers,
+    setPayoutLogs,
     adminSession,
     setAdminSession,
     authUser: userAuth.authUser,
@@ -178,10 +165,6 @@ export function RoseSparkeProvider({ children }) {
     releaseCallLock: releaseCallLockBridge,
   });
 
-  useEffect(() => {
-    isUserBannedRef.current = moderationActions.isUserBanned;
-  }, [moderationActions.isUserBanned]);
-
   // 7. In-Memory Call Locking Hook (Concurrency enforced authoritatively on backend sockets)
   const callLockActions = useCallLockActions({
     hosts,
@@ -190,6 +173,7 @@ export function RoseSparkeProvider({ children }) {
     setCurrentHost,
     activeCallEvent,
     setActiveCallEvent,
+    callPricing: platformConfig.callPricing,
     isUserBanned: moderationActions.isUserBanned,
     isUserBlockedByHost: moderationActions.isUserBlockedByHost,
   });
@@ -198,27 +182,7 @@ export function RoseSparkeProvider({ children }) {
     releaseCallLockRef.current = callLockActions.releaseCallLock;
   }, [callLockActions.releaseCallLock]);
 
-  // 8. Helper to Reset Store to Initial Clean State
-  const resetStoreToDefaults = useCallback(() => {
-    const initial = loadInitialStoreState();
-    setHosts(initial.hosts);
-    setPendingHosts(initial.pendingHosts);
-    setCurrentHost(initial.currentHost);
-    setAdminSession(initial.adminSession);
-    setAdminEarnings(initial.adminEarnings);
-    setRewardFund(initial.rewardFund);
-    setCashfreeFees(initial.cashfreeFees);
-    setUserBalance(initial.userBalance);
-    setReportedUsers(initial.reportedUsers);
-    setActiveCallEvent(null);
-    setPayoutLogs(initial.payoutLogs);
-    setBannedUsers(initial.bannedUsers);
-    setCallTransactions(initial.callTransactions);
-    setClients(initial.clients);
-    setHostInvites(initial.hostInvites);
-  }, []);
-
-  // 9. Compose complete context value
+  // 8. Compose complete context value
   const value = useMemo(
     () => ({
       // Dynamic Server Config
@@ -231,10 +195,11 @@ export function RoseSparkeProvider({ children }) {
       mobileOnlyMode: platformConfig.mobileOnlyMode,
       screenProtectionEnabled: platformConfig.screenProtectionEnabled,
       isConfigLoaded: platformConfig.isConfigLoaded,
+      configError: platformConfig.configError,
+      reloadConfig: () => loadPlatformConfig(0),
 
       // State
       hosts,
-      pendingHosts,
       currentHost,
       adminSession,
       adminEarnings,
@@ -247,7 +212,6 @@ export function RoseSparkeProvider({ children }) {
       bannedUsers,
       callTransactions,
       clients,
-      hostInvites,
       authUser: userAuth.authUser,
       currentUser: userAuth.authUser,
       isAuthLoading: userAuth.isAuthLoading,
@@ -255,91 +219,58 @@ export function RoseSparkeProvider({ children }) {
       isAdminAuthLoading: moderationActions.isAdminAuthLoading,
 
       // Host Actions
-      registerHost: hostActions.registerHost,
-      approveHost: hostActions.approveHost,
-      rejectHost: hostActions.rejectHost,
       updateHostStatus: hostActions.updateHostStatus,
       addHostDirectly: hostActions.addHostDirectly,
       toggleHostOnline: hostActions.toggleHostOnline,
       updateHostProfile: hostActions.updateHostProfile,
       removeHost: hostActions.removeHost,
-      updateHostPin: hostActions.updateHostPin,
-      createHostInvite: hostActions.createHostInvite,
-      revokeHostInvite: hostActions.revokeHostInvite,
-      deleteHostInvite: hostActions.deleteHostInvite,
-      markHostInviteUsed: hostActions.markHostInviteUsed,
       loginHost: hostActions.loginHost,
       logoutHost: hostActions.logoutHost,
       setCurrentHost,
 
       // Billing Actions
-      addHostEarnings: billingActions.addHostEarnings,
       syncHostBalance: billingActions.syncHostBalance,
       hostWithdraw: billingActions.hostWithdraw,
-      addAdminEarnings: billingActions.addAdminEarnings,
-      adminWithdraw: billingActions.adminWithdraw,
-      addRewardFund: billingActions.addRewardFund,
-      addCashfreeFees: billingActions.addCashfreeFees,
-      deductUserCoins: billingActions.deductUserCoins,
-      addUserCoins: billingActions.addUserCoins,
       setUserBalance: billingActions.setUserBalance,
-      processCallBilling: billingActions.processCallBilling,
-      deductCallMinute: billingActions.deductCallMinute,
       recordCallTransaction: billingActions.recordCallTransaction,
       coinToRupeeRatio: platformConfig.callPricing.coinToRupeeRatio,
       calculateCallBilling,
 
       // Call Lock Actions
       acquireCallLock: callLockActions.acquireCallLock,
-      requestCallLock: callLockActions.requestCallLock,
       releaseCallLock: callLockActions.releaseCallLock,
-      triggerIncomingCall: callLockActions.triggerIncomingCall,
       answerIncomingCall: callLockActions.answerIncomingCall,
       declineIncomingCall: callLockActions.declineIncomingCall,
       endIncomingCall: callLockActions.endIncomingCall,
 
       // Moderation Actions
-      reportUser: moderationActions.reportUser,
       banUser: moderationActions.banUser,
       unbanUser: moderationActions.unbanUser,
       freezeUserWallet: moderationActions.freezeUserWallet,
       unfreezeUserWallet: moderationActions.unfreezeUserWallet,
       resolveReport: moderationActions.resolveReport,
       isUserBanned: moderationActions.isUserBanned,
-      warnUser: moderationActions.warnUser,
-      dismissReport: moderationActions.dismissReport,
       updateClientCoins: moderationActions.updateClientCoins,
       toggleBanClient: moderationActions.toggleBanClient,
       loginAdmin: moderationActions.loginAdmin,
       logoutAdmin: moderationActions.logoutAdmin,
-      updateAdminPassword: moderationActions.updateAdminPassword,
       isUserBlockedByHost: moderationActions.isUserBlockedByHost,
       blockCaller: moderationActions.blockCaller,
       syncAdminData: moderationActions.syncAdminData,
 
-      // General Actions
-      resetStoreToDefaults,
-
       // User Auth Actions
-      loginUser: userAuth.loginUser,
-      registerUser: userAuth.registerUser,
       sendUserOtp: userAuth.sendUserOtp,
       verifyUserOtp: userAuth.verifyUserOtp,
-      resendUserOtp: userAuth.resendUserOtp,
       loginWithGoogle: userAuth.loginWithGoogle,
       logoutUser: userAuth.logoutUser,
       updateUserProfile: userAuth.updateUserProfile,
       updateUserNickname: userAuth.updateUserNickname,
       checkNicknameAvailability: userAuth.checkNicknameAvailability,
-      forgotUserPassword: userAuth.forgotUserPassword,
-      resetUserPassword: userAuth.resetUserPassword,
-      browserQuickConnectUser: userAuth.browserQuickConnectUser,
-      validateUserEmail: userAuth.validateUserEmail,
     }),
     [
       platformConfig,
+      loadPlatformConfig,
       hosts,
-      pendingHosts,
       currentHost,
       adminSession,
       adminEarnings,
@@ -352,13 +283,11 @@ export function RoseSparkeProvider({ children }) {
       bannedUsers,
       callTransactions,
       clients,
-      hostInvites,
       userAuth,
       hostActions,
       billingActions,
       callLockActions,
       moderationActions,
-      resetStoreToDefaults,
     ]
   );
 

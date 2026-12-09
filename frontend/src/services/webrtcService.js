@@ -16,18 +16,21 @@ const ICE_CACHE_STUN_FALLBACK = {
 
 let cachedIceConfig = null;
 
+export function clearIceConfigCache() {
+  cachedIceConfig = null;
+}
+
 function getActiveSessionToken() {
   if (typeof window === "undefined") return null;
   try {
-    const isHostRoute = window.location?.pathname?.startsWith("/host");
-    const keys = isHostRoute
-      ? ["rosesparke_host_token", "rosesparke_auth_token", "rosesparke_admin_token"]
-      : ["rosesparke_auth_token", "rosesparke_host_token", "rosesparke_admin_token"];
-    for (const key of keys) {
-      const storage = key === "rosesparke_admin_token" ? sessionStorage : localStorage;
-      const val = storage?.getItem(key);
-      if (val) return val;
+    const pathname = String(window.location?.pathname || "").toLowerCase();
+    if (pathname.startsWith("/admin")) {
+      return sessionStorage?.getItem("rosesparke_admin_token") || null;
     }
+    if (pathname.startsWith("/host")) {
+      return localStorage?.getItem("rosesparke_host_token") || null;
+    }
+    return localStorage?.getItem("rosesparke_auth_token") || null;
   } catch {
     // ignore storage access issues
   }
@@ -134,6 +137,7 @@ export class WebRTCManager {
     this.maxIceRestartAttempts = 3;
     this.reconnectTimer = null;
     this.fatalTimer = null;
+    this.iceRestartResetTimer = null;
     this.isRestartingIce = false;
     this.fatalTriggered = false;
     this.isClosed = false;
@@ -152,6 +156,10 @@ export class WebRTCManager {
       clearTimeout(this.fatalTimer);
       this.fatalTimer = null;
     }
+    if (this.iceRestartResetTimer) {
+      clearTimeout(this.iceRestartResetTimer);
+      this.iceRestartResetTimer = null;
+    }
   }
 
   triggerFatalDisconnect(reason = "Network connection lost.") {
@@ -166,9 +174,13 @@ export class WebRTCManager {
    * Fetches backend-served TURN/STUN config then initializes RTCPeerConnection.
    */
   async initPeerConnectionWithTurn(peerId, localStream = null, options = {}) {
+    this.isClosed = false;
     const iceConfig = await fetchIceServers({
       forceRefresh: Boolean(options?.forceRefresh),
     });
+    if (this.isClosed) {
+      return null;
+    }
     return this.initPeerConnection(peerId, localStream, {
       ...options,
       iceServers: iceConfig.iceServers,
@@ -225,7 +237,6 @@ export class WebRTCManager {
 
     // Handle remote track received from peer
     this.peerConnection.ontrack = (event) => {
-      console.log("[WebRTC] Received remote track:", event.track?.kind);
       if (event.streams && event.streams[0]) {
         this.remoteStream = event.streams[0];
         if (event.track && !this.remoteStream.getTracks().some((t) => t.id === event.track.id)) {
@@ -256,13 +267,15 @@ export class WebRTCManager {
     // Connection state changes
     this.peerConnection.onconnectionstatechange = () => {
       const state = this.peerConnection?.connectionState;
-      if (!state) return;
-      console.log(`[WebRTC] Connection state changed: ${state}`);
+      if (!state || this.isClosed) return;
       if (state === "connected") {
         this.clearRecoveryTimers();
         this.iceRestartAttempts = 0;
         this.isRestartingIce = false;
         this.onReconnectingChange?.(false);
+      } else if (state === "failed") {
+        this.onReconnectingChange?.(true);
+        this.attemptIceRestart();
       }
       if (this.onConnectionStateChange) {
         this.onConnectionStateChange(state);
@@ -273,7 +286,6 @@ export class WebRTCManager {
     this.peerConnection.oniceconnectionstatechange = () => {
       const iceState = this.peerConnection?.iceConnectionState;
       if (!iceState || this.isClosed) return;
-      console.log(`[WebRTC] ICE connection state changed: ${iceState}`);
       this.onIceConnectionStateChange?.(iceState);
 
       if (iceState === "connected" || iceState === "completed") {
@@ -292,7 +304,11 @@ export class WebRTCManager {
         if (!this.fatalTimer) {
           this.fatalTimer = setTimeout(() => {
             const currentIce = this.peerConnection?.iceConnectionState;
-            if (currentIce === "disconnected" || currentIce === "failed") {
+            if (
+              currentIce === "disconnected" ||
+              currentIce === "failed" ||
+              currentIce === "checking"
+            ) {
               this.triggerFatalDisconnect("Network connection lost.");
             }
           }, 12000);
@@ -318,7 +334,11 @@ export class WebRTCManager {
         if (!this.fatalTimer) {
           this.fatalTimer = setTimeout(() => {
             const currentIce = this.peerConnection?.iceConnectionState;
-            if (currentIce === "disconnected" || currentIce === "failed") {
+            if (
+              currentIce === "disconnected" ||
+              currentIce === "failed" ||
+              currentIce === "checking"
+            ) {
               this.triggerFatalDisconnect("Network connection lost.");
             }
           }, 12000);
@@ -345,9 +365,11 @@ export class WebRTCManager {
 
     this.iceRestartAttempts += 1;
     this.isRestartingIce = true;
-    console.log(
-      `[WebRTC] Attempting ICE restart (${this.iceRestartAttempts}/${this.maxIceRestartAttempts}) for peer ${this.peerId}`
-    );
+    if (this.iceRestartResetTimer) clearTimeout(this.iceRestartResetTimer);
+    this.iceRestartResetTimer = setTimeout(() => {
+      this.isRestartingIce = false;
+      this.iceRestartResetTimer = null;
+    }, 6000);
 
     try {
       if (typeof this.peerConnection.restartIce === "function") {
@@ -360,6 +382,7 @@ export class WebRTCManager {
       });
       if (this.isClosed || !this.peerConnection) return;
       await this.peerConnection.setLocalDescription(offer);
+      if (this.isClosed || !this.peerConnection) return;
       socketService.sendRenegotiateOffer({
         to: this.peerId,
         offer,
@@ -369,6 +392,10 @@ export class WebRTCManager {
     } catch (err) {
       console.warn("[WebRTC] ICE restart offer failed:", err?.message || err);
       this.isRestartingIce = false;
+      if (this.iceRestartResetTimer) {
+        clearTimeout(this.iceRestartResetTimer);
+        this.iceRestartResetTimer = null;
+      }
       if (this.iceRestartAttempts >= this.maxIceRestartAttempts) {
         this.triggerFatalDisconnect("Network connection lost.");
       }
@@ -382,9 +409,13 @@ export class WebRTCManager {
     if (this.isClosed || !this.peerConnection || !offer) return null;
     try {
       await this.peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+      if (this.isClosed || !this.peerConnection) return null;
       await this.flushCandidateQueue();
+      if (this.isClosed || !this.peerConnection) return null;
       const answer = await this.peerConnection.createAnswer();
+      if (this.isClosed || !this.peerConnection) return null;
       await this.peerConnection.setLocalDescription(answer);
+      if (this.isClosed || !this.peerConnection) return null;
       if (this.peerId) {
         socketService.sendRenegotiateAnswer({
           to: this.peerId,
@@ -406,11 +437,16 @@ export class WebRTCManager {
     if (this.isClosed || !this.peerConnection || !answer) return;
     try {
       await this.peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+      if (this.isClosed || !this.peerConnection) return;
       await this.flushCandidateQueue();
     } catch (err) {
       console.warn("[WebRTC] Failed handling renegotiate answer:", err?.message || err);
     } finally {
       this.isRestartingIce = false;
+      if (this.iceRestartResetTimer) {
+        clearTimeout(this.iceRestartResetTimer);
+        this.iceRestartResetTimer = null;
+      }
     }
   }
 
@@ -454,11 +490,14 @@ export class WebRTCManager {
    * Callee: Handle incoming Offer and create SDP Answer
    */
   async handleOfferAndCreateAnswer(offer) {
-    if (!this.peerConnection) throw new Error("PeerConnection not initialized");
+    if (this.isClosed || !this.peerConnection) throw new Error("PeerConnection not initialized");
 
     await this.peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+    if (this.isClosed || !this.peerConnection) return null;
     await this.flushCandidateQueue();
+    if (this.isClosed || !this.peerConnection) return null;
     const answer = await this.peerConnection.createAnswer();
+    if (this.isClosed || !this.peerConnection) return null;
     await this.peerConnection.setLocalDescription(answer);
     return answer;
   }
@@ -467,9 +506,14 @@ export class WebRTCManager {
    * Caller: Handle incoming SDP Answer from Callee
    */
   async handleAnswer(answer) {
-    if (!this.peerConnection) return;
-    await this.peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
-    await this.flushCandidateQueue();
+    if (this.isClosed || !this.peerConnection || !answer) return;
+    try {
+      await this.peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+      if (this.isClosed || !this.peerConnection) return;
+      await this.flushCandidateQueue();
+    } catch (err) {
+      console.warn("[WebRTC] Failed applying SDP answer:", err?.message || err);
+    }
   }
 
   /**
@@ -581,10 +625,16 @@ export class WebRTCManager {
   /**
    * Clean up Peer Connection, recovery timers, and release tracks
    */
-  close() {
+  close({ stopLocalTracks = false } = {}) {
     this.isClosed = true;
     this.clearRecoveryTimers();
     this.isRestartingIce = false;
+    if (stopLocalTracks && this.localStream) {
+      try {
+        this.localStream.getTracks().forEach((track) => track.stop());
+      } catch {}
+    }
+    this.localStream = null;
     if (this.peerConnection) {
       try {
         this.peerConnection.onicecandidate = null;

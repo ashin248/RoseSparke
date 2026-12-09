@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { ArrowLeft, Check, Sparkles } from "lucide-react";
 import ScratchCardModal from "./ScratchCardModal";
 import { triggerHaptic } from "../../utils/haptics";
@@ -14,6 +14,12 @@ export default function RewardsModal({
 }) {
   const [activeScratchReward, setActiveScratchReward] = useState(null);
 
+  useEffect(() => {
+    if (!isOpen) {
+      setActiveScratchReward(null);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const unscratchedList = rewards.filter((r) => !r.isScratched);
@@ -24,14 +30,14 @@ export default function RewardsModal({
     setActiveScratchReward(reward);
   };
 
-  const handleRewardClaimedInternal = async (rewardId, coins, isBetterLuck) => {
+  const handleRewardClaimedInternal = async (rewardId) => {
     if (onRewardClaimed) {
-      return await onRewardClaimed(rewardId, coins, isBetterLuck);
+      return await onRewardClaimed(rewardId);
     }
     return null;
   };
 
-  const formattedBalance = (coinBalance || 0).toLocaleString();
+  const formattedBalance = (Number(coinBalance) || 0).toLocaleString("en-IN");
 
   return (
     <>
@@ -39,7 +45,7 @@ export default function RewardsModal({
         Container rendered strictly inside the mobile screen frame:
         Uses `absolute inset-0 z-50` so it lives 100% within the mobile mockup (max-w-[430px])!
       */}
-      <div className="absolute inset-0 z-50 bg-[#0c0522] flex flex-col overflow-hidden text-white animate-in slide-in-from-right duration-250 select-none">
+      <div className="absolute inset-0 z-50 bg-[#0c0522] flex flex-col overflow-hidden text-white select-none">
         
         {/* Top Header Bar inside mobile screen */}
         <div className="px-4 py-3 pt-safe flex items-center justify-between z-20 shrink-0 bg-[#0c0522]/95 backdrop-blur-md border-b border-white/[0.06]">
@@ -100,23 +106,27 @@ export default function RewardsModal({
           <div className="px-3.5 sm:px-4">
             {unscratchedList.length > 0 ? (
               <div className="grid grid-cols-3 gap-2.5">
-                {unscratchedList.map((card, idx) => (
+                {unscratchedList.map((card) => (
                   <div
                     key={card.id || card._id}
                     onClick={() => handleOpenScratch(card)}
                     role="button"
                     tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleOpenScratch(card);
+                      }
+                    }}
                     className="relative rounded-2xl p-2 aspect-[3/4] bg-gradient-to-b from-[#240e4e] via-[#1a093b] to-[#12052b] border-2 border-amber-400/90 shadow-[0_0_14px_rgba(245,158,11,0.32)] flex flex-col items-center justify-between overflow-hidden cursor-pointer hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 select-none group"
                   >
-                    {/* Top "✦ New" badge on first card */}
-                    {idx === 0 && (
-                      <div className="absolute top-1.5 left-1.5 z-20">
-                        <span className="px-1.5 py-0.5 rounded-full bg-[#f59e0b] text-black font-black text-[8px] uppercase tracking-wider shadow-sm flex items-center gap-0.5">
-                          <span>✦</span>
-                          <span>New</span>
-                        </span>
-                      </div>
-                    )}
+                    {/* Ready-to-scratch tag */}
+                    <div className="absolute top-1.5 left-1.5 z-20">
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#f59e0b] text-black font-black text-[8px] uppercase tracking-wider shadow-sm flex items-center gap-0.5">
+                        <span>✦</span>
+                        <span>Ready</span>
+                      </span>
+                    </div>
 
                     {/* Inside Gift Box Graphic */}
                     <div className="relative z-10 w-full flex items-center justify-center pt-2">
@@ -164,8 +174,8 @@ export default function RewardsModal({
             {scratchedList.length > 0 ? (
               <div className="grid grid-cols-3 gap-2.5">
                 {scratchedList.map((card) => {
-                  const isBetterLuck = card.isBetterLuck || card.coinsWon === 0;
-                  const isCoins = !isBetterLuck && (card.coinsWon > 0 || card.type === "coins");
+                  const wonCoins = Number(card.coinsWon) || 0;
+                  const isBetterLuck = Boolean(card.isBetterLuck || wonCoins <= 0);
 
                   return (
                     <div
@@ -179,12 +189,10 @@ export default function RewardsModal({
 
                       {/* Center Graphic */}
                       <div className="my-auto pt-1 flex items-center justify-center">
-                        {isCoins ? (
+                        {!isBetterLuck ? (
                           <GoldCoinsPile3D className="w-10 h-10 sm:w-11 sm:h-11" />
-                        ) : isBetterLuck ? (
-                          <BetterLuckIcon className="w-9 h-9 sm:w-10 sm:h-10" />
                         ) : (
-                          <PurpleGiftBox3D className="w-9 h-9 sm:w-10 sm:h-10" glow={false} />
+                          <BetterLuckIcon className="w-9 h-9 sm:w-10 sm:h-10" />
                         )}
                       </div>
 
@@ -194,17 +202,13 @@ export default function RewardsModal({
                           {isBetterLuck ? "Try Again" : "You won"}
                         </span>
 
-                        {isCoins ? (
+                        {!isBetterLuck ? (
                           <span className="text-xs sm:text-sm font-black text-amber-300 block leading-tight">
-                            +{card.coinsWon} Coins
-                          </span>
-                        ) : isBetterLuck ? (
-                          <span className="text-[11px] font-extrabold text-cyan-300 block leading-tight">
-                            Better Luck
+                            +{wonCoins.toLocaleString("en-IN")} {wonCoins === 1 ? "Coin" : "Coins"}
                           </span>
                         ) : (
-                          <span className="text-xs font-black text-amber-300 block leading-tight">
-                            {card.title || "Special Gift"}
+                          <span className="text-[11px] font-extrabold text-cyan-300 block leading-tight">
+                            Better Luck
                           </span>
                         )}
 

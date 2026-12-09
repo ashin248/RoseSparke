@@ -24,13 +24,13 @@ export function useDossier() {
       } else {
         setDossierData(null);
         setDossierError(
-          res?.message || "Verified law enforcement dossier is currently unavailable for this user."
+          res?.message || "Audit dossier is currently unavailable for this user."
         );
       }
     } catch (err) {
       console.error("[Dossier Fetch Error]:", err);
       setDossierData(null);
-      setDossierError("Failed to fetch verified audit trail from secure server.");
+      setDossierError("Failed to fetch audit dossier from server.");
     } finally {
       isFetchingRef.current = false;
       setIsLoadingDossier(false);

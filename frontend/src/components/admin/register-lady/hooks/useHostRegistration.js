@@ -12,7 +12,7 @@ import {
   compressImageFileToDataUrl,
 } from "../../../../utils/imageUpload";
 import { validateHostRegistration, sanitizeDigits } from "../utils/hostValidation";
-import { generateSecure4DigitPin } from "../utils/hostFormatters";
+import { generateSecurePin } from "../utils/hostFormatters";
 
 export function useHostRegistration(setToast) {
   const { addHostDirectly } = useRoseSparkeStore();
@@ -41,16 +41,19 @@ export function useHostRegistration(setToast) {
     );
   }, []);
 
-  // Generate cryptographically secure 4-digit PIN
+  // Generate cryptographically secure 6-digit PIN
   const handleGenerateRandomPin = useCallback(() => {
     triggerAdminHaptic("tap");
     playAdminStepSound();
     try {
-      const securePin = generateSecure4DigitPin();
+      const securePin = generateSecurePin();
       setPin(securePin);
       setShowPin(true);
       if (setToast) {
-        setToast({ message: `Generated Security PIN: ${securePin}`, type: "success" });
+        setToast({
+          message: "Generated a secure 6-digit PIN in the form field.",
+          type: "success",
+        });
       }
     } catch (err) {
       setManualError(err?.message || "Unable to generate secure random PIN.");
@@ -94,6 +97,9 @@ export function useHostRegistration(setToast) {
         phone,
         selectedLanguages,
         pin,
+        gpayNumber,
+        bankAccount,
+        ifsc,
       });
 
       if (!validation.isValid) {
@@ -123,7 +129,7 @@ export function useHostRegistration(setToast) {
           avatar: resolvedPhoto,
           languages: selectedLanguages,
           serviceType: "both",
-          gpayNumber: gpayNumber.trim() || cleanPhone,
+          gpayNumber: gpayNumber.trim(),
           bankAccount: bankAccount.trim(),
           ifsc: ifsc.trim().toUpperCase(),
         });
@@ -140,13 +146,13 @@ export function useHostRegistration(setToast) {
           }
         } else {
           setManualError(
-            res?.message || res?.error || "Failed to register service lady. Please try again."
+            res?.message || res?.error || "Failed to register host. Please try again."
           );
           playAdminErrorSound();
           triggerAdminHaptic("error");
         }
       } catch (err) {
-        setManualError(err?.message || "Failed to register service lady. Please try again.");
+        setManualError(err?.message || "Failed to register host. Please try again.");
         playAdminErrorSound();
         triggerAdminHaptic("error");
       } finally {

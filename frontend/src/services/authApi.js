@@ -9,7 +9,7 @@ import { fetchApi } from "../utils/apiClient";
 const API_BASE = "/auth";
 const TOKEN_KEY = "rosesparke_auth_token";
 
-// Local storage helper for token
+// Local storage helper for caller token
 export const tokenStorage = {
   isAvailable: () => {
     try {
@@ -53,7 +53,8 @@ export const tokenStorage = {
  * Core Request wrapper
  */
 async function request(endpoint, options = {}) {
-  const token = tokenStorage.get();
+  const explicitToken = options.authToken;
+  const token = explicitToken !== undefined ? explicitToken : tokenStorage.get();
 
   const headers = {
     "Content-Type": "application/json",
@@ -64,8 +65,12 @@ async function request(endpoint, options = {}) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
+  const fetchOpts = { ...options };
+  delete fetchOpts.authToken;
+  delete fetchOpts.persistToken;
+
   const response = await fetchApi(`${API_BASE}${endpoint}`, {
-    ...options,
+    ...fetchOpts,
     headers,
     credentials: "include",
   });
@@ -78,7 +83,7 @@ async function request(endpoint, options = {}) {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && token) {
+    if (response.status === 401 && token && explicitToken === undefined) {
       tokenStorage.clear();
     }
     throw buildApiError(
@@ -88,8 +93,7 @@ async function request(endpoint, options = {}) {
     );
   }
 
-  // If a new token is returned, update storage
-  if (data.token) {
+  if (options.persistToken && data.token) {
     tokenStorage.set(data.token);
   }
 
@@ -97,40 +101,6 @@ async function request(endpoint, options = {}) {
 }
 
 export const authApi = {
-  /**
-   * Register with Email & Password (+ mandatory Nickname & explicit 18+ terms acceptance)
-   */
-  async register({ email, password, nickname, otp, is18PlusVerified = false, termsAccepted = false }) {
-    return request("/register", {
-      method: "POST",
-      body: JSON.stringify({ email, password, nickname, otp, is18PlusVerified, termsAccepted }),
-    });
-  },
-
-  /**
-   * 1-Click Connect with Detected Browser / Google Account
-   */
-  async browserQuickConnect({ email, nickname, is18PlusVerified = false, termsAccepted = false }) {
-    const res = await request("/browser-quick-connect", {
-      method: "POST",
-      body: JSON.stringify({ email, nickname, is18PlusVerified, termsAccepted }),
-    });
-    if (res.token) {
-      tokenStorage.set(res.token);
-    }
-    return res;
-  },
-
-  /**
-   * Real-time verification if an email domain exists and has active MX mail servers
-   */
-  async validateEmail(email) {
-    return request("/validate-email", {
-      method: "POST",
-      body: JSON.stringify({ email }),
-    });
-  },
-
   /**
    * Send 6-Digit OTP for Login or Registration
    */
@@ -145,23 +115,10 @@ export const authApi = {
    * Verify Email OTP (+ explicit 18+ terms acceptance & mandatory nickname on registration)
    */
   async verifyOtp({ email, otp, nickname, is18PlusVerified = false, termsAccepted = false, mode }) {
-    const res = await request("/verify-otp", {
+    return request("/verify-otp", {
       method: "POST",
+      persistToken: true,
       body: JSON.stringify({ email, otp, nickname, is18PlusVerified, termsAccepted, mode }),
-    });
-    if (res.token) {
-      tokenStorage.set(res.token);
-    }
-    return res;
-  },
-
-  /**
-   * Resend Verification or Password Reset OTP
-   */
-  async resendOtp({ email, purpose = "verification", mode }) {
-    return request("/resend-otp", {
-      method: "POST",
-      body: JSON.stringify({ email, purpose, mode }),
     });
   },
 
@@ -176,8 +133,9 @@ export const authApi = {
     termsAccepted = false,
     mode = "register",
   }) {
-    const res = await request("/google", {
+    return request("/google", {
       method: "POST",
+      persistToken: true,
       body: JSON.stringify({
         credential,
         pendingToken,
@@ -187,34 +145,18 @@ export const authApi = {
         mode,
       }),
     });
-    if (res.token) {
-      tokenStorage.set(res.token);
-    }
-    return res;
   },
 
   /**
-   * Login with Email & Password
-   */
-  async login({ email, password }) {
-    const res = await request("/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
-    if (res.token) {
-      tokenStorage.set(res.token);
-    }
-    return res;
-  },
-
-  /**
-   * Logout user and clear tokens
+   * Logout user and clear tokens immediately to prevent reload resurrection
    */
   async logout() {
+    const token = tokenStorage.get();
+    tokenStorage.clear();
     try {
-      await request("/logout", { method: "POST" });
-    } finally {
-      tokenStorage.clear();
+      await request("/logout", { method: "POST", authToken: token });
+    } catch {
+      // Token is already cleared locally
     }
   },
 
@@ -246,26 +188,6 @@ export const authApi = {
   },
 
   /**
-   * Request password reset code
-   */
-  async forgotPassword(email) {
-    return request("/forgot-password", {
-      method: "POST",
-      body: JSON.stringify({ email }),
-    });
-  },
-
-  /**
-   * Submit new password with OTP code
-   */
-  async resetPassword({ email, otp, newPassword }) {
-    return request("/reset-password", {
-      method: "POST",
-      body: JSON.stringify({ email, otp, newPassword }),
-    });
-  },
-
-  /**
    * Fetch authenticated caller's call history from backend database
    */
   async getCallHistory() {
@@ -273,7 +195,7 @@ export const authApi = {
   },
 
   /**
-   * Submit safety incident report to backend moderation pipeline
+   * Submit safety incident report to backend moderation pipeline (Caller)
    */
   async reportIncident({ reportedUserId, reason, callId = null, notes = "" }) {
     return request("/report", {
@@ -281,44 +203,6 @@ export const authApi = {
       body: JSON.stringify({ reportedUserId, reason, callId, notes }),
     });
   },
-
-  /**
-   * Caller moderation: Block user and sync ban record to backend
-   */
-  async blockUser({ userId, hostId, reason, ip, session }) {
-    return request("/block-user", {
-      method: "POST",
-      body: JSON.stringify({ userId, hostId, reason, ip, session }),
-    });
-  },
-
-  /**
-   * Fetch authenticated user's server-backed scratch card rewards
-   */
-  async getRewards() {
-    return request("/rewards", { method: "GET" });
-  },
-
-  /**
-   * Claim a server-backed scratch card reward atomically
-   */
-  async claimReward(rewardId) {
-    return request(`/rewards/${encodeURIComponent(rewardId)}/claim`, {
-      method: "POST",
-    });
-  },
 };
-
-export async function reportAndBlockUser(payload) {
-  try {
-    return await authApi.blockUser(payload);
-  } catch (err) {
-    console.warn("[Auth API] reportAndBlockUser network fallback:", err);
-    return {
-      success: false,
-      message: err?.message || "Failed to sync block with server.",
-    };
-  }
-}
 
 export default authApi;

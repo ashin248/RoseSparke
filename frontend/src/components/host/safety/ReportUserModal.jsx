@@ -4,9 +4,9 @@ import { ShieldAlert, X } from "lucide-react";
 import { triggerHaptic } from "../../../utils/haptics";
 
 const REPORT_REASONS = [
-  { id: "nudity", label: "Nudity Report" },
-  { id: "sexual_talking", label: "Sexual Talking Report" },
-  { id: "abuse", label: "Abuse / Harassment Report" },
+  { id: "nudity", label: "Nudity / Indecent Exposure" },
+  { id: "sexual_talking", label: "Inappropriate Sexual Conduct" },
+  { id: "abuse", label: "Abuse / Verbal Harassment" },
   { id: "underage", label: "Underage Caller" },
   { id: "fraud", label: "Fraud / Policy Violation" },
   { id: "other", label: "Other" },
@@ -53,12 +53,12 @@ export function ReportUserModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
       role="presentation"
       onClick={handleClose}
     >
       <div
-        className="max-w-sm w-full bg-[#0a0a14] border border-rose-500/50 rounded-3xl p-5 space-y-3.5 shadow-2xl shadow-rose-950/60 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto"
+        className="max-w-sm w-full bg-[#0a0a14] border border-rose-500/50 rounded-3xl p-5 space-y-3.5 shadow-2xl shadow-rose-950/60 max-h-[90vh] overflow-y-auto"
         role="dialog"
         aria-modal="true"
         aria-labelledby="report-user-modal-title"

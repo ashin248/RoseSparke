@@ -13,8 +13,7 @@ import React from "react";
 import { Building2, KeyRound, Lock, Check, X, Clock } from "lucide-react";
 
 import { triggerHaptic } from "../../../utils/haptics";
-
-const UPI_VPA_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
+import { UPI_VPA_REGEX } from "../../../utils/payoutValidation";
 
 export function renderPayoutStatusBadge(status, refundedAt = null) {
   const payoutStatus = String(status ?? "").toLowerCase();
@@ -74,12 +73,17 @@ export function HostQuickActions({
   activeHost,
   activePayoutRequest,
   payoutHistory = [],
+  payoutMinAmount = 300,
   onOpenWithdrawModal,
   onOpenEditPayoutModal,
   onOpenChangePinModal,
 }) {
   const balanceValue = Number(activeHost?.walletBalance ?? 0);
   const balance = Number.isFinite(balanceValue) ? Math.max(0, balanceValue) : 0;
+  const minWithdraw =
+    Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
+      ? Math.floor(Number(payoutMinAmount))
+      : 300;
 
   const formattedBalance = balance.toLocaleString("en-IN", {
     minimumFractionDigits: 2,
@@ -89,6 +93,7 @@ export function HostQuickActions({
   const hasPin = activeHost?.hasPin !== false;
 
   const bankAccount = String(activeHost?.bankAccount ?? "").trim();
+  const bankLast4 = String(activeHost?.bankAccountLast4 || bankAccount.slice(-4)).slice(-4);
   const ifsc = String(activeHost?.ifsc ?? "").trim();
   const upiVpa = String(
     activeHost?.upiId ||
@@ -97,7 +102,8 @@ export function HostQuickActions({
         : "")
   ).trim();
 
-  const hasBankAccount = bankAccount.length > 0;
+  const preferUpi = activeHost?.preferredPayoutMethod === "upi" && Boolean(upiVpa);
+  const showBankAsDefault = !preferUpi && bankAccount.length > 0;
   const payoutAmountValue = Number(activePayoutRequest?.amount);
 
   const formattedPayoutAmount = Number.isFinite(payoutAmountValue)
@@ -143,7 +149,7 @@ export function HostQuickActions({
             </div>
 
             <span className="text-xs text-purple-300 font-medium">
-              Min ₹300 • Zero Fee Instant Payout
+              Min ₹{minWithdraw} • Zero Fee Payout
             </span>
           </div>
 
@@ -166,13 +172,17 @@ export function HostQuickActions({
 
           <div className="min-w-0">
             <span className="text-xs text-gray-400 font-medium block">
-              {hasBankAccount ? "Bank Account Transfer" : "Google Pay / UPI"}
+              {showBankAsDefault
+                ? "Bank Account Transfer"
+                : upiVpa
+                  ? "Google Pay / UPI"
+                  : "Payout Method"}
             </span>
 
             <div className="text-sm font-black text-white truncate">
-              {hasBankAccount ? (
+              {showBankAsDefault ? (
                 <span>
-                  ••••{bankAccount.slice(-4)}
+                  ••••{bankLast4}
                   {ifsc && (
                     <span className="text-xs text-purple-300 font-mono"> ({ifsc})</span>
                   )}
@@ -229,7 +239,7 @@ export function HostQuickActions({
 
       {/* 4. Latest Payout Request Status */}
       {activePayoutRequest && (
-        <div className="p-2.5 rounded-xl bg-[#090918] border border-pink-500/30 space-y-1 animate-in fade-in duration-200">
+        <div className="p-2.5 rounded-xl bg-[#090918] border border-pink-500/30 space-y-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold text-white">
               Latest Transfer: ₹{formattedPayoutAmount}
@@ -272,7 +282,7 @@ export function HostQuickActions({
                   </span>
                   <span className="text-[10px] text-gray-500 truncate block">
                     {item.method}
-                    {item.utr ? ` • UTR ${item.utr}` : ""}
+                    {item.utr ? ` • UTR: ${item.utr}` : ""}
                   </span>
                 </div>
                 <div className="text-right shrink-0 space-y-0.5">

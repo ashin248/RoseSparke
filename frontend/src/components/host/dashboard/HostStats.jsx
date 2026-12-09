@@ -25,12 +25,24 @@ const formatCurrency = (value) => {
   );
 };
 
-const formatCount = (value) => {
-  const count = Number(value);
+const formatMinutesDisplay = (value) => {
+  const mins = Number(value);
+  if (!Number.isFinite(mins) || mins <= 0) return { text: "0", unit: "mins" };
+  if (mins < 1) return { text: "<1", unit: "min" };
+  const rounded = Math.round(mins);
+  return {
+    text: rounded.toLocaleString("en-IN"),
+    unit: rounded === 1 ? "min" : "mins",
+  };
+};
 
-  return Number.isFinite(count)
-    ? Math.max(0, Math.floor(count)).toLocaleString("en-IN")
-    : "0";
+const formatCallsDisplay = (value) => {
+  const count = Number(value);
+  const safe = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  return {
+    text: safe.toLocaleString("en-IN"),
+    unit: safe === 1 ? "Call" : "Calls",
+  };
 };
 
 export function HostStats({
@@ -41,8 +53,8 @@ export function HostStats({
 }) {
   const todayEarnings = formatCurrency(formattedTodayEarnings);
   const totalEarnings = formatCurrency(lifetimeEarnings);
-  const talkTime = formatCount(todayTalktimeMinutes);
-  const completedCalls = formatCount(todayCallsCount);
+  const talkTime = formatMinutesDisplay(todayTalktimeMinutes);
+  const completedCalls = formatCallsDisplay(todayCallsCount);
 
   return (
     <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
@@ -84,7 +96,7 @@ export function HostStats({
         </span>
 
         <div className="text-2xl sm:text-3xl font-black text-white tracking-tight my-1 truncate">
-          {talkTime} mins
+          {talkTime.text} {talkTime.unit}
         </div>
 
         <span className="text-gray-400 text-xs font-medium">
@@ -99,7 +111,7 @@ export function HostStats({
         </span>
 
         <div className="text-2xl sm:text-3xl font-black text-white tracking-tight my-1 truncate">
-          {completedCalls} Calls
+          {completedCalls.text} {completedCalls.unit}
         </div>
 
         <span className="text-pink-400 text-xs font-semibold">

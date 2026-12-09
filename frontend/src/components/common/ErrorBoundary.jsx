@@ -20,7 +20,14 @@ export default class ErrorBoundary extends React.Component {
   };
 
   handleGoHome = () => {
-    window.location.href = "/";
+    const path = String(window.location?.pathname || "").toLowerCase();
+    if (path.startsWith("/admin")) {
+      window.location.href = "/admin/dashboard";
+    } else if (path.startsWith("/host")) {
+      window.location.href = "/host/dashboard";
+    } else {
+      window.location.href = "/";
+    }
   };
 
   render() {

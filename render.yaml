@@ -52,6 +52,16 @@ services:
         value: "300"
       - key: PAYOUT_DAILY_AUTO_LIMIT_INR
         value: "10000"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_FROM
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
+      - key: EMAIL_LOGO_URL
+        sync: false
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS

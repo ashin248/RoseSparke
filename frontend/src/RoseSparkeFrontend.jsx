@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 
 import {
@@ -31,16 +31,15 @@ import RewardsBox from "./components/rewards/RewardsBox";
 import RewardsModal from "./components/rewards/RewardsModal";
 import Toast from "./components/Toast";
 
-import { normalizeReward, getTotalWonCoins } from "./utils/rewardsManager";
-import { useScreenProtection } from "./hooks/useScreenProtection";
+import { normalizeReward } from "./utils/rewardsManager";
 import { triggerHaptic } from "./utils/haptics";
-import { playCallSound } from "./utils/soundEffects";
 import { DEFAULT_APP_AVATAR } from "./utils/imageUpload";
 
 const EMPTY_ARRAY = [];
 const MAX_CALL_HISTORY = 100;
 const INSTALL_PROMPT_EVENT = "rosesparke:installprompt";
 const APP_INSTALLED_EVENT = "rosesparke:appinstalled";
+const verifiedRedirectOrderIds = new Set();
 
 function getHostOnlineStatus(host) {
   if (!host) return false;
@@ -52,8 +51,6 @@ function getHostServicePreference(host) {
 }
 
 export default function RoseSparkeFrontend() {
-  const { isProtected: isPrivacyProtected } = useScreenProtection();
-
   const {
     authUser,
     userBalance,
@@ -61,8 +58,9 @@ export default function RoseSparkeFrontend() {
     coinPackages,
     callPricing,
     isConfigLoaded,
+    configError,
+    reloadConfig,
     hosts,
-    currentHost,
     activeCallEvent,
     acquireCallLock,
     releaseCallLock,
@@ -71,12 +69,14 @@ export default function RoseSparkeFrontend() {
     isUserBlockedByHost,
     recordCallTransaction,
     endIncomingCall,
+    logoutUser,
   } = useRoseSparkeStore();
 
   const [activeTab, setActiveTab] = useState("discover");
   const [currentLanguage, setCurrentLanguage] = useState(null);
   const [usersList, setUsersList] = useState(() => (Array.isArray(hosts) ? hosts : []));
   const [historyData, setHistoryData] = useState([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(true);
 
   const [activeCall, setActiveCall] = useState(null);
   const [selectedProfileUser, setSelectedProfileUser] = useState(null);
@@ -91,12 +91,18 @@ export default function RoseSparkeFrontend() {
   const [showRewardsModal, setShowRewardsModal] = useState(false);
   const [showBannedModal, setShowBannedModal] = useState(false);
 
+  const lastPaymentToastAtRef = useRef(0);
+  const authUserRef = useRef(authUser);
+  useEffect(() => {
+    authUserRef.current = authUser;
+  }, [authUser]);
+
   const currentUser = useMemo(() => {
     if (!authUser) return null;
 
     return {
       ...authUser,
-      id: authUser.id,
+      id: authUser.id || authUser._id,
       userCode: authUser.userCode || "",
       name: authUser.nickname || authUser.name || "",
       avatar: DEFAULT_APP_AVATAR,
@@ -105,12 +111,21 @@ export default function RoseSparkeFrontend() {
     };
   }, [authUser, userBalance]);
 
+  const authUserId = authUser?.id || authUser?._id || null;
   const coinBalance = userBalance ?? authUser?.coinBalance ?? 0;
   const hostList = Array.isArray(hosts) ? hosts : EMPTY_ARRAY;
-  const isCurrentUserBanned = Boolean(authUser?.id && isUserBanned?.(authUser.id));
+  const isCurrentUserBanned = Boolean(
+    authUser?.isBanned === true || (authUserId && isUserBanned?.(authUserId))
+  );
 
   const masterLanguageMap = useMemo(
-    () => new Map((Array.isArray(languages) ? languages : []).map((language) => [language.name.toLowerCase(), language])),
+    () =>
+      new Map(
+        (Array.isArray(languages) ? languages : []).map((language) => [
+          language.name.toLowerCase(),
+          language,
+        ])
+      ),
     []
   );
 
@@ -130,12 +145,14 @@ export default function RoseSparkeFrontend() {
     return Array.from(languageNames)
       .map((name) => {
         const knownLanguage = masterLanguageMap.get(name.toLowerCase());
-        return knownLanguage || {
-          code: name.slice(0, 2).toLowerCase(),
-          name,
-          nativeName: name,
-          label: name,
-        };
+        return (
+          knownLanguage || {
+            code: name.toLowerCase(),
+            name,
+            nativeName: name,
+            label: name,
+          }
+        );
       })
       .sort((first, second) => {
         if (first.name.toLowerCase() === "english") return -1;
@@ -163,8 +180,9 @@ export default function RoseSparkeFrontend() {
   }, [hostList]);
 
   const refreshCallHistory = useCallback(async () => {
-    if (!authUser?.id) {
+    if (!authUserId) {
       setHistoryData([]);
+      setIsLoadingHistory(false);
       return;
     }
     try {
@@ -174,8 +192,10 @@ export default function RoseSparkeFrontend() {
       }
     } catch (err) {
       console.warn("[CallHistory] Unable to fetch server call history:", err?.message);
+    } finally {
+      setIsLoadingHistory(false);
     }
-  }, [authUser?.id]);
+  }, [authUserId]);
 
   useEffect(() => {
     refreshCallHistory();
@@ -185,8 +205,27 @@ export default function RoseSparkeFrontend() {
     setToast({ message, type });
   }, []);
 
+  const clearToast = useCallback(() => {
+    setToast(null);
+  }, []);
+
+  const showPaymentCreditedToast = useCallback(
+    (coins) => {
+      const now = Date.now();
+      if (now - lastPaymentToastAtRef.current < 4000) return;
+      lastPaymentToastAtRef.current = now;
+      showToast(
+        coins > 0
+          ? `+${Number(coins).toLocaleString()} coins added to your wallet!`
+          : "Payment verified and wallet balance synced.",
+        coins > 0 ? "coins" : "success"
+      );
+    },
+    [showToast]
+  );
+
   const refreshRewards = useCallback(async () => {
-    if (!authUser?.id) {
+    if (!authUserId) {
       setRewardsList([]);
       return;
     }
@@ -199,25 +238,27 @@ export default function RoseSparkeFrontend() {
     } catch (err) {
       console.warn("[Rewards] Unable to fetch server rewards:", err?.message);
     }
-  }, [authUser?.id]);
+  }, [authUserId]);
 
   useEffect(() => {
     refreshRewards();
   }, [refreshRewards]);
 
-  // Handle Cashfree mobile UPI redirect return (?order_id=...)
+  // Handle Cashfree mobile UPI redirect return (?order_id=...) safely under StrictMode
   useEffect(() => {
-    if (!authUser?.id || typeof window === "undefined") return undefined;
+    if (!authUserId || typeof window === "undefined") return undefined;
     const params = new URLSearchParams(window.location.search);
     const redirectOrderId = params.get("order_id");
-    if (!redirectOrderId) return undefined;
+    if (!redirectOrderId || verifiedRedirectOrderIds.has(redirectOrderId)) {
+      return undefined;
+    }
 
+    verifiedRedirectOrderIds.add(redirectOrderId);
     params.delete("order_id");
     const cleanQuery = params.toString();
     const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}${window.location.hash}`;
     window.history.replaceState({}, document.title, cleanUrl);
 
-    let cancelled = false;
     (async () => {
       try {
         let result = null;
@@ -225,13 +266,10 @@ export default function RoseSparkeFrontend() {
           result = await verifyPayment({
             orderId: redirectOrderId,
             paymentMethod: "Cashfree Redirect",
-            userId: authUser.id,
           });
         } catch {
           result = await checkOrderStatus(redirectOrderId);
         }
-
-        if (cancelled) return;
 
         if (typeof result?.newBalance === "number" && Number.isFinite(result.newBalance)) {
           setUserBalance?.(result.newBalance);
@@ -244,13 +282,8 @@ export default function RoseSparkeFrontend() {
 
         if (isPaid) {
           const coins = Number(result?.coinsAdded ?? result?.order?.coins ?? 0);
-          showToast(
-            coins > 0
-              ? `+${coins.toLocaleString()} coins added to your wallet!`
-              : "Payment verified and wallet balance synced.",
-            "coins"
-          );
-        } else if (normalizedStatus === "FAILED") {
+          showPaymentCreditedToast(coins);
+        } else if (normalizedStatus === "FAILED" || normalizedStatus === "EXPIRED") {
           showToast("Payment failed or expired. Please try again.", "error");
         } else {
           showToast(
@@ -259,27 +292,25 @@ export default function RoseSparkeFrontend() {
           );
         }
       } catch (err) {
-        if (!cancelled) {
-          showToast(
-            err?.message || "Unable to verify payment status after redirect.",
-            "warning"
-          );
-        }
+        showToast(
+          err?.message || "Unable to verify payment status after redirect.",
+          "warning"
+        );
       }
     })();
 
-    return () => {
-      cancelled = true;
-    };
-  }, [authUser?.id, setUserBalance, showToast]);
+    return undefined;
+  }, [authUserId, setUserBalance, showPaymentCreditedToast, showToast]);
 
   // Listen to real-time Socket.IO wallet & call settlement updates
   useEffect(() => {
-    if (!authUser?.id) return undefined;
+    if (!authUserId) return undefined;
 
+    const latestUser = authUserRef.current || { id: authUserId };
     socketService.connect({
-      ...authUser,
-      role: authUser.role || "client",
+      ...latestUser,
+      id: authUserId,
+      role: latestUser.role || "client",
     });
 
     const handleWalletUpdated = (data) => {
@@ -287,10 +318,7 @@ export default function RoseSparkeFrontend() {
         setUserBalance?.(data.coinBalance);
       }
       if (data?.source === "payment" && Number(data?.coinsAdded) > 0) {
-        showToast(
-          `+${Number(data.coinsAdded).toLocaleString()} coins added to your wallet!`,
-          "coins"
-        );
+        showPaymentCreditedToast(Number(data.coinsAdded));
       }
     };
 
@@ -339,12 +367,12 @@ export default function RoseSparkeFrontend() {
       if (data?.rewardCreated) {
         refreshRewards();
       }
+      refreshCallHistory();
     };
 
     const handleForceDisconnectNotice = (data) => {
       if (data?.reason === "account_banned") {
         setShowBannedModal(true);
-        showToast(data?.message || "Your account has been restricted.", "error");
       }
     };
 
@@ -357,7 +385,7 @@ export default function RoseSparkeFrontend() {
       socketService.off("call:settled", handleCallSettled);
       socketService.off("call:force-disconnect", handleForceDisconnectNotice);
     };
-  }, [authUser, setUserBalance, showToast, refreshRewards]);
+  }, [authUserId, setUserBalance, showPaymentCreditedToast, refreshRewards, refreshCallHistory]);
 
   useEffect(() => {
     if (window.__deferredInstallPrompt) {
@@ -400,6 +428,30 @@ export default function RoseSparkeFrontend() {
     }
   }, [isCurrentUserBanned]);
 
+  const releaseHostCall = useCallback(
+    (hostId, { clearBusy = true } = {}) => {
+      if (!hostId) return;
+
+      if (typeof releaseCallLock === "function") {
+        releaseCallLock(hostId);
+      } else if (typeof endIncomingCall === "function") {
+        endIncomingCall(hostId);
+      }
+
+      if (clearBusy) {
+        updateHostStatus?.(hostId, { isBusy: false, callStatus: null });
+        setUsersList((previousHosts) =>
+          previousHosts.map((host) =>
+            String(host.id) === String(hostId)
+              ? { ...host, isBusy: false, callStatus: null }
+              : host
+          )
+        );
+      }
+    },
+    [releaseCallLock, endIncomingCall, updateHostStatus]
+  );
+
   useEffect(() => {
     if (!activeCall?.user?.id) return;
 
@@ -409,40 +461,24 @@ export default function RoseSparkeFrontend() {
 
     if (targetHost && !getHostOnlineStatus(targetHost) && !activeCallEvent) {
       showToast("The call has ended because the host went offline.", "info");
+      releaseHostCall(activeCall.user.id);
       setActiveCall(null);
+      refreshCallHistory();
     }
-  }, [activeCall, activeCallEvent, hostList, showToast]);
+  }, [activeCall, activeCallEvent, hostList, showToast, releaseHostCall, refreshCallHistory]);
 
   const activeUsers = useMemo(() => {
-    const mergedHosts = [...usersList];
-
-    if (currentHost?.id) {
-      const currentHostIndex = mergedHosts.findIndex(
-        (host) => String(host.id) === String(currentHost.id)
-      );
-
-      if (currentHostIndex >= 0) {
-        mergedHosts[currentHostIndex] = {
-          ...mergedHosts[currentHostIndex],
-          ...currentHost,
-        };
-      } else {
-        mergedHosts.push(currentHost);
-      }
-    }
-
-    return mergedHosts.map((host) => {
+    return usersList.map((host) => {
       const liveHost =
-        hostList.find((item) => String(item.id) === String(host.id)) ||
-        (currentHost?.id && String(currentHost.id) === String(host.id) ? currentHost : null);
+        hostList.find((item) => String(item.id) === String(host.id)) || null;
 
       if (!liveHost) return host;
 
       const callerBlocked = Boolean(
-        (authUser?.id && isUserBlockedByHost?.(liveHost.id, authUser.id)) ||
-        (authUser?.id && isUserBanned?.(authUser.id)) ||
-        (Array.isArray(liveHost.blockedUserIds) &&
-          liveHost.blockedUserIds.some((blockedId) => String(blockedId) === String(authUser?.id)))
+        (authUserId && isUserBlockedByHost?.(liveHost.id, authUserId)) ||
+          isCurrentUserBanned ||
+          (Array.isArray(liveHost.blockedUserIds) &&
+            liveHost.blockedUserIds.some((blockedId) => String(blockedId) === String(authUserId)))
       );
 
       const online = callerBlocked ? false : getHostOnlineStatus(liveHost);
@@ -456,7 +492,7 @@ export default function RoseSparkeFrontend() {
         isCallerBlocked: callerBlocked,
       };
     });
-  }, [usersList, hostList, currentHost, authUser?.id, isUserBlockedByHost, isUserBanned]);
+  }, [usersList, hostList, authUserId, isCurrentUserBanned, isUserBlockedByHost]);
 
   const sortedHosts = useMemo(() => {
     const onlineHosts = activeUsers.filter((host) => getHostOnlineStatus(host));
@@ -465,6 +501,43 @@ export default function RoseSparkeFrontend() {
       : onlineHosts;
   }, [activeUsers, currentLanguage]);
 
+  // Merge live Socket.IO host presence/preferences into Call History items
+  const liveHistoryData = useMemo(() => {
+    if (!Array.isArray(historyData) || historyData.length === 0) return EMPTY_ARRAY;
+    const hostById = new Map(
+      activeUsers.map((h) => [String(h.id || h._id), h])
+    );
+    return historyData.map((item) => {
+      const hid = String(item.hostId || item.id || item._id || "");
+      const liveHost = hostById.get(hid);
+      if (!liveHost) {
+        const online = Boolean(item.isOnline ?? item.online);
+        return { ...item, online, isOnline: online };
+      }
+      const online = getHostOnlineStatus(liveHost);
+      return {
+        ...item,
+        id: liveHost.id,
+        online,
+        isOnline: online,
+        isBusy: Boolean(liveHost.isBusy),
+        servicePreference: liveHost.servicePreference || item.servicePreference,
+        serviceType: liveHost.serviceType || item.serviceType,
+        image: liveHost.image || item.image,
+        avatar: liveHost.avatar || item.avatar,
+      };
+    });
+  }, [historyData, activeUsers]);
+
+  const liveSelectedHistoryItem = useMemo(() => {
+    if (!selectedHistoryItem) return null;
+    const targetId = String(selectedHistoryItem.callId || selectedHistoryItem._id || selectedHistoryItem.id || "");
+    const match = liveHistoryData.find(
+      (h) => String(h.callId || h._id || h.id || "") === targetId
+    );
+    return match || selectedHistoryItem;
+  }, [selectedHistoryItem, liveHistoryData]);
+
   const handleLanguageChange = (language) => {
     setCurrentLanguage(language);
     triggerHaptic(10);
@@ -472,21 +545,36 @@ export default function RoseSparkeFrontend() {
   };
 
   const startCall = (selectedHost, callType) => {
-    if (!authUser?.id) {
+    if (activeCall) {
+      return;
+    }
+
+    if (!authUserId) {
       showToast("Please sign in before starting a call.", "warning");
       return;
     }
 
-    if (isUserBanned?.(authUser.id) || isUserBlockedByHost?.(selectedHost.id, authUser.id)) {
+    if (isCurrentUserBanned) {
+      triggerHaptic([30, 80, 40]);
+      setShowBannedModal(true);
+      showToast("Your account is currently restricted from making calls.", "error");
+      return;
+    }
+
+    const targetHostId = selectedHost?.id || selectedHost?._id;
+    if (!targetHostId) {
+      showToast("This host is currently unavailable.", "warning");
+      return;
+    }
+
+    if (isUserBlockedByHost?.(targetHostId, authUserId)) {
       triggerHaptic([30, 80, 40]);
       showToast("This host is currently unavailable.", "warning");
       return;
     }
 
     const hostData =
-      (currentHost?.id && String(currentHost.id) === String(selectedHost.id) ? currentHost : null) ||
-      hostList.find((host) => String(host.id) === String(selectedHost.id)) ||
-      selectedHost;
+      hostList.find((host) => String(host.id) === String(targetHostId)) || selectedHost;
 
     if (!getHostOnlineStatus(hostData)) {
       triggerHaptic([20, 50, 20]);
@@ -495,9 +583,12 @@ export default function RoseSparkeFrontend() {
     }
 
     const servicePreference = getHostServicePreference(hostData);
-    const supportsCallType = callType === "voice"
-      ? servicePreference.includes("both") || servicePreference.includes("audio") || servicePreference.includes("voice")
-      : servicePreference.includes("both") || servicePreference.includes("video");
+    const supportsCallType =
+      callType === "voice"
+        ? servicePreference.includes("both") ||
+          servicePreference.includes("audio") ||
+          servicePreference.includes("voice")
+        : servicePreference.includes("both") || servicePreference.includes("video");
 
     if (!supportsCallType) {
       triggerHaptic(15);
@@ -516,13 +607,16 @@ export default function RoseSparkeFrontend() {
       return;
     }
 
-    if (authUser.isWalletFrozen) {
+    if (authUser?.isWalletFrozen) {
       triggerHaptic([30, 80, 40]);
       showToast("Your wallet is currently frozen by moderation. Calls are paused.", "warning");
       return;
     }
 
     if (!isConfigLoaded) {
+      if (configError) {
+        reloadConfig?.();
+      }
       showToast("Loading platform rates, please try again in a moment.", "info");
       return;
     }
@@ -544,7 +638,7 @@ export default function RoseSparkeFrontend() {
 
     const lockResult = acquireCallLock(hostData.id, {
       callerName: currentUser?.name || "",
-      callerId: authUser.id,
+      callerId: authUserId,
       callerImage: DEFAULT_APP_AVATAR,
       hostId: hostData.id,
       type: callType === "voice" ? "audio" : "video",
@@ -568,7 +662,6 @@ export default function RoseSparkeFrontend() {
     );
 
     triggerHaptic(15);
-    playCallSound();
     setActiveCall({
       id: lockResult.callEvent?.callId || `call_${Date.now()}`,
       user: { ...hostData, isBusy: true, callStatus: "ringing" },
@@ -580,25 +673,6 @@ export default function RoseSparkeFrontend() {
   const handleVoiceCall = (host) => startCall(host, "voice");
   const handleVideoCall = (host) => startCall(host, "video");
 
-  const releaseHostCall = (hostId) => {
-    if (!hostId) return;
-
-    if (typeof releaseCallLock === "function") {
-      releaseCallLock(hostId);
-    } else if (typeof endIncomingCall === "function") {
-      endIncomingCall(hostId);
-    }
-
-    updateHostStatus?.(hostId, { isBusy: false, callStatus: null });
-    setUsersList((previousHosts) =>
-      previousHosts.map((host) =>
-        String(host.id) === String(hostId)
-          ? { ...host, isBusy: false, callStatus: null }
-          : host
-      )
-    );
-  };
-
   const handleCallEnded = (summary) => {
     const host = summary?.user;
     if (!host?.id) {
@@ -606,7 +680,8 @@ export default function RoseSparkeFrontend() {
       return;
     }
 
-    releaseHostCall(host.id);
+    const preserveBusy = Boolean(summary?.wasHostBusy);
+    releaseHostCall(host.id, { clearBusy: !preserveBusy });
     setActiveCall(null);
 
     const isConnected = Boolean(summary.isConnected);
@@ -615,31 +690,39 @@ export default function RoseSparkeFrontend() {
 
     const hostEarnings = Number(summary.hostEarningsRupees ?? summary.providerAmount ?? 0);
     const adminCommission = Number(summary.adminCommissionRupees ?? summary.platformAmount ?? 0);
-    const rewardsAmount = Number(summary.rewardFundRupees ?? summary.rewardsRupees ?? summary.rewardsAmount ?? 0);
-    const cashfreeFee = Number(summary.cashfreeFeeRupees ?? summary.cashfreeAmount ?? summary.gatewayRupees ?? 0);
+    const rewardsAmount = Number(
+      summary.rewardFundRupees ?? summary.rewardsRupees ?? summary.rewardsAmount ?? 0
+    );
+    const cashfreeFee = Number(
+      summary.cashfreeFeeRupees ?? summary.cashfreeAmount ?? summary.gatewayRupees ?? 0
+    );
 
-    if (isConnected && (coinsDeducted > 0 || customerAmount > 0)) {
+    if (isConnected) {
       if (
         typeof summary.remainingBalance === "number" &&
-        Number.isFinite(summary.remainingBalance)
+        Number.isFinite(summary.remainingBalance) &&
+        summary.serverSynced
       ) {
         setUserBalance?.(summary.remainingBalance);
       } else {
-        authApi.getMe().then((meRes) => {
-          if (meRes?.success && typeof meRes?.user?.coinBalance === "number") {
-            setUserBalance?.(meRes.user.coinBalance);
-          }
-        }).catch(() => {});
+        authApi
+          .getMe()
+          .then((meRes) => {
+            if (meRes?.success && typeof meRes?.user?.coinBalance === "number") {
+              setUserBalance?.(meRes.user.coinBalance);
+            }
+          })
+          .catch(() => {});
       }
 
-      if (typeof recordCallTransaction === "function") {
+      if (typeof recordCallTransaction === "function" && (coinsDeducted > 0 || customerAmount > 0)) {
         recordCallTransaction({
           callId: summary.callId || `call_${Date.now()}`,
-          callerId: authUser?.id || "",
+          callerId: authUserId || "",
           callerName: currentUser?.name || "",
           hostId: host.id,
           hostName: host.name || "",
-          callType: summary.callType || (activeCall?.type === "video" ? "video" : "audio"),
+          callType: summary.callType === "video" ? "video" : "audio",
           duration: summary.duration,
           durationSeconds: summary.durationSeconds,
           totalBilledRupees: customerAmount,
@@ -653,14 +736,16 @@ export default function RoseSparkeFrontend() {
         });
       }
 
-      showToast(
-        `Call ended: ${summary.duration || "00:00"} • ${coinsDeducted} coins used`,
-        "success"
-      );
+      if (coinsDeducted > 0) {
+        showToast(
+          `Call ended: ${summary.duration || "00:00"} • ${coinsDeducted.toLocaleString()} coins used`,
+          "success"
+        );
+      }
       setCallEndSummary(summary);
       refreshRewards();
-    } else {
-      showToast(`Call ended with ${host.name || "host"} (${summary.duration || ""})`, "info");
+    } else if (summary.duration && summary.duration !== "00:00") {
+      showToast(`Call ended with ${host.name || "host"} (${summary.duration})`, "info");
     }
 
     refreshCallHistory();
@@ -672,14 +757,23 @@ export default function RoseSparkeFrontend() {
     return match || selectedProfileUser;
   }, [selectedProfileUser, activeUsers]);
 
-  const handleCallClose = () => {
-    if (activeCall?.user?.id) {
-      releaseHostCall(activeCall.user.id);
-    }
-    setActiveCall(null);
-  };
+  const handleCallClose = useCallback(() => {
+    setActiveCall((prev) => {
+      if (prev?.user?.id) {
+        releaseHostCall(prev.user.id);
+      }
+      return null;
+    });
+  }, [releaseHostCall]);
 
   const handleRewardClaimed = async (rewardId) => {
+    if (isCurrentUserBanned) {
+      throw new Error("Restricted accounts cannot claim rewards.");
+    }
+    if (authUser?.isWalletFrozen) {
+      throw new Error("Wallet is frozen. Reward claims are temporarily paused.");
+    }
+
     const res = await claimRewardApi(rewardId);
     const updatedCard = normalizeReward(res?.reward);
 
@@ -702,9 +796,9 @@ export default function RoseSparkeFrontend() {
     const rewardCoins = Number(res?.coinsAdded ?? 0);
     if (!res?.alreadyClaimed) {
       if (!updatedCard?.isBetterLuck && rewardCoins > 0) {
-        showToast(`🎉 ${rewardCoins} coins added from your reward.`, "coins");
+        showToast(`🎉 ${rewardCoins.toLocaleString()} coins added from your reward.`, "coins");
       } else {
-        showToast("Better luck next time! Keep participating to earn rewards.", "info");
+        showToast("Better luck next time! Keep calling to win coin rewards.", "info");
       }
     }
 
@@ -716,15 +810,24 @@ export default function RoseSparkeFrontend() {
 
   const handleCoinPackSelection = (pack) => {
     if (!pack) return;
-    if (!authUser?.id) {
+    if (!authUserId) {
       showToast("Please sign in before purchasing coins.", "warning");
+      return;
+    }
+    if (isCurrentUserBanned) {
+      setShowBannedModal(true);
+      showToast("Restricted accounts cannot purchase coins.", "error");
+      return;
+    }
+    if (authUser?.isWalletFrozen) {
+      showToast("Your wallet is currently frozen. Coin purchases are paused.", "warning");
       return;
     }
     setSelectedPack(pack);
   };
 
   const handleConfirmPurchase = (pack, result) => {
-    if (!result?.success || result?.isPaid === false) {
+    if (!result?.success || result?.isPaid !== true) {
       setSelectedPack(null);
       return;
     }
@@ -738,41 +841,22 @@ export default function RoseSparkeFrontend() {
     if (hasServerBalance) {
       setUserBalance?.(result.newBalance);
     } else {
-      authApi.getMe().then((meRes) => {
-        if (meRes?.success && typeof meRes?.user?.coinBalance === "number") {
-          setUserBalance?.(meRes.user.coinBalance);
-        }
-      }).catch(() => {});
+      authApi
+        .getMe()
+        .then((meRes) => {
+          if (meRes?.success && typeof meRes?.user?.coinBalance === "number") {
+            setUserBalance?.(meRes.user.coinBalance);
+          }
+        })
+        .catch(() => {});
     }
 
-    if (creditedCoins > 0) {
-      showToast(
-        `+${creditedCoins.toLocaleString()} coins added to your wallet!`,
-        "coins"
-      );
-    } else {
-      showToast("Payment verified and wallet balance synced.", "success");
-    }
-
+    showPaymentCreditedToast(creditedCoins);
     setSelectedPack(null);
   };
 
   return (
-    <div
-      className={`flex h-full w-full flex-col overflow-hidden bg-[#070712] text-white transition-all ${
-        isPrivacyProtected ? "pointer-events-none blur-3xl" : ""
-      }`}
-    >
-      {isPrivacyProtected && (
-        <div className="fixed inset-0 z-[9999999] flex flex-col items-center justify-center bg-black p-6 text-center text-white">
-          <ShieldAlert className="mb-3 h-12 w-12 animate-pulse text-rose-500" />
-          <h2 className="text-base font-bold">Privacy Protection Active</h2>
-          <p className="mt-1 max-w-xs text-xs text-gray-400">
-            Screenshots and screen recordings are restricted while privacy protection is active.
-          </p>
-        </div>
-      )}
-
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#070712] text-white transition-all">
       <Header
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -783,11 +867,14 @@ export default function RoseSparkeFrontend() {
         availableLanguages={availableLanguages}
         onOpenStore={() => setActiveTab("store")}
         onDownloadApp={() => setShowDownloadModal(true)}
+        onNicknameUpdated={(updatedName) =>
+          showToast(`Nickname updated to ${updatedName}.`, "success")
+        }
       />
 
       <main className="min-h-0 w-full flex-1 overflow-y-auto overscroll-y-contain px-3.5 pb-3 pt-1.5 scroll-smooth">
         {activeTab === "discover" && (
-          <div className="animate-in space-y-3 fade-in duration-300">
+          <div className="space-y-3">
             {sortedHosts.length > 0 ? (
               <div className="grid grid-cols-2 gap-3 transition-all duration-300">
                 {sortedHosts.map((host) => (
@@ -816,37 +903,61 @@ export default function RoseSparkeFrontend() {
         )}
 
         {activeTab === "history" && (
-          <div className="animate-in space-y-4 fade-in duration-200">
-            <HistorySection
-              items={historyData}
-              onVoiceCall={handleVoiceCall}
-              onVideoCall={handleVideoCall}
-              onSelectItem={setSelectedHistoryItem}
-              showToast={showToast}
-            />
+          <div className="space-y-4">
+            {isLoadingHistory ? (
+              <div className="py-16 text-center text-xs text-gray-400">
+                Loading call history...
+              </div>
+            ) : (
+              <HistorySection
+                items={liveHistoryData}
+                onVoiceCall={handleVoiceCall}
+                onVideoCall={handleVideoCall}
+                onSelectItem={setSelectedHistoryItem}
+                showToast={showToast}
+              />
+            )}
           </div>
         )}
 
         {activeTab === "store" && (
-          <div className="animate-in space-y-4 fade-in duration-200">
+          <div className="space-y-4">
             <RewardsBox
               unscratchedCount={rewardsList.filter((reward) => !reward.isScratched).length}
-              totalWonCoins={getTotalWonCoins(rewardsList)}
               onClick={() => {
                 triggerHaptic(10);
                 setShowRewardsModal(true);
               }}
             />
 
-            <div className="grid grid-cols-2 gap-3">
-              {(Array.isArray(coinPackages) ? coinPackages : []).map((pack) => (
-                <CoinPackCard
-                  key={pack.id}
-                  pack={pack}
-                  onBuy={handleCoinPackSelection}
-                />
-              ))}
-            </div>
+            {!isConfigLoaded ? (
+              <div className="py-12 text-center space-y-3 rounded-2xl border border-white/5 bg-[#0b0c13] px-4">
+                <p className="text-xs text-gray-400">
+                  {configError
+                    ? "Unable to load coin packages right now."
+                    : "Loading coin packages..."}
+                </p>
+                {configError && (
+                  <button
+                    type="button"
+                    onClick={() => reloadConfig?.()}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {(Array.isArray(coinPackages) ? coinPackages : []).map((pack) => (
+                  <CoinPackCard
+                    key={pack.id}
+                    pack={pack}
+                    onBuy={handleCoinPackSelection}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -874,15 +985,18 @@ export default function RoseSparkeFrontend() {
         />
       )}
 
-      {selectedHistoryItem && (
+      {liveSelectedHistoryItem && (
         <HistoryDetailModal
-          historyItem={selectedHistoryItem}
+          historyItem={liveSelectedHistoryItem}
           onClose={() => setSelectedHistoryItem(null)}
-          onCallAgain={(item) =>
-            item?.callType === "video" || item?.lastCallType === "video"
+          onCallAgain={(item) => {
+            const callTypeStr = String(
+              item?.callType || item?.lastCallType || item?.callDirection || ""
+            ).toLowerCase();
+            return callTypeStr.includes("video")
               ? handleVideoCall(item)
-              : handleVoiceCall(item)
-          }
+              : handleVoiceCall(item);
+          }}
         />
       )}
 
@@ -915,7 +1029,11 @@ export default function RoseSparkeFrontend() {
       )}
 
       {showBannedModal && (
-        <div className="animate-in fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-xl fade-in duration-200">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-xl"
+        >
           <div className="w-full max-w-sm space-y-4 rounded-3xl border border-rose-500/30 bg-[#0F0F22] p-6 text-center text-white shadow-2xl">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border-2 border-rose-500/40 bg-rose-500/20 text-rose-400">
               <ShieldAlert className="h-8 w-8 animate-pulse" />
@@ -923,22 +1041,25 @@ export default function RoseSparkeFrontend() {
 
             <div>
               <span className="rounded-full border border-rose-500/20 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-rose-400">
-                Action Required
+                Account Suspended
               </span>
               <h3 className="mt-2 text-lg font-bold text-white">
                 Account Restricted
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-gray-400">
-                Your account has been restricted by the platform administrator. You cannot initiate audio or video calls while this restriction is active.
+                Your account has been restricted by the platform administrator. Calls, purchases, and rewards are disabled while this restriction is active.
               </p>
             </div>
 
             <button
               type="button"
-              onClick={() => setShowBannedModal(false)}
-              className="w-full cursor-pointer rounded-xl bg-white/10 py-3 text-xs font-semibold text-white transition-colors hover:bg-white/15"
+              onClick={async () => {
+                setShowBannedModal(false);
+                await logoutUser?.();
+              }}
+              className="w-full cursor-pointer rounded-xl bg-rose-600 hover:bg-rose-500 py-3 text-xs font-bold text-white transition-colors"
             >
-              Close Notice
+              Sign Out
             </button>
           </div>
         </div>
@@ -948,6 +1069,7 @@ export default function RoseSparkeFrontend() {
         isOpen={showDownloadModal}
         onClose={() => setShowDownloadModal(false)}
         installPrompt={installPrompt}
+        onInstallPromptConsumed={() => setInstallPrompt(null)}
         showToast={showToast}
       />
 
@@ -959,7 +1081,7 @@ export default function RoseSparkeFrontend() {
         coinBalance={coinBalance}
       />
 
-      <Toast toast={toast} onClose={() => setToast(null)} />
+      <Toast toast={toast} onClose={clearToast} />
     </div>
   );
 }

@@ -5,6 +5,7 @@ export default function ReportsTable({
   reports,
   getClientData,
   isLoadingDossier,
+  isModerating,
   onBanUser,
   onUnbanUser,
   onFreezeWallet,
@@ -37,6 +38,7 @@ export default function ReportsTable({
                 report={report}
                 client={getClientData(report.userId)}
                 isLoadingDossier={isLoadingDossier}
+                isModerating={isModerating}
                 onBanUser={onBanUser}
                 onUnbanUser={onUnbanUser}
                 onFreezeWallet={onFreezeWallet}

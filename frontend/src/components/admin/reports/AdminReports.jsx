@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { Link } from "react-router-dom";
-import { Shield, Lock } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import ReportsHeader from "./components/ReportsHeader";
 import ReportsStats from "./components/ReportsStats";
 import ReportsSearch from "./components/ReportsSearch";
@@ -15,9 +14,52 @@ import { useReportFilters } from "./hooks/useReportFilters";
 import { useReportModeration } from "./hooks/useReportModeration";
 import { useDossier } from "./hooks/useDossier";
 
+function getModerationConfirmCopy(action) {
+  const userName = action?.report?.userName || "this user";
+  const userId = action?.report?.userCode || action?.report?.userId || "";
+  switch (action?.type) {
+    case "ban":
+      return {
+        title: "Confirm Permanent Ban",
+        body: `Permanently ban ${userName} (${userId})? Their active session will be revoked and future logins blocked.`,
+        confirmLabel: "Yes, Ban User",
+        confirmClass: "bg-rose-600 hover:bg-rose-500 text-white",
+      };
+    case "unban":
+      return {
+        title: "Confirm Unban User",
+        body: `Lift the ban and restore account access for ${userName} (${userId})?`,
+        confirmLabel: "Yes, Unban User",
+        confirmClass: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      };
+    case "freeze":
+      return {
+        title: "Confirm Freeze Wallet",
+        body: `Freeze and lock the coin balance for ${userName} (${userId})?`,
+        confirmLabel: "Yes, Freeze Wallet",
+        confirmClass: "bg-cyan-600 hover:bg-cyan-500 text-white",
+      };
+    case "unfreeze":
+      return {
+        title: "Confirm Unfreeze Wallet",
+        body: `Restore and unfreeze the coin wallet for ${userName} (${userId})?`,
+        confirmLabel: "Yes, Unfreeze Wallet",
+        confirmClass: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      };
+    case "resolve":
+    default:
+      return {
+        title: "Confirm Resolve Incident",
+        body: `Mark incident report #${action?.report?.id} against ${userName} as resolved?`,
+        confirmLabel: "Yes, Mark Resolved",
+        confirmClass: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      };
+  }
+}
+
 export default function AdminReports() {
   const reports = useReports();
-  const filters = useReportFilters(reports.allReports);
+  const filters = useReportFilters(reports.allReports, reports.getClientData);
   const moderation = useReportModeration(reports.showNotification);
   const dossier = useDossier();
 
@@ -32,33 +74,9 @@ export default function AdminReports() {
     );
   }, [reports.allReports, inspectIncidentId]);
 
-  const isAuthenticated = reports.adminSession?.isAuthenticated === true;
-
-  if (!isAuthenticated) {
-    return (
-      <div className="min-h-[100dvh] w-full bg-[#070712] text-white flex flex-col justify-center items-center px-4 relative overflow-hidden font-sans">
-        <div className="fixed top-[-10%] left-[-10%] w-[400px] h-[400px] rounded-full bg-rose-600/10 blur-[100px] pointer-events-none" />
-        <div className="w-full max-w-md p-8 rounded-3xl bg-[#0F0F22]/90 backdrop-blur-2xl border border-white/10 shadow-[0_15px_50px_rgba(0,0,0,0.7)] text-center relative z-10">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
-            <Lock className="w-8 h-8" />
-          </div>
-          <h2 className="text-2xl font-black text-white">Admin Authorization Required</h2>
-          <p className="text-xs text-gray-400 mt-2">
-            Please log in with your administrative credentials to access Incident Moderation.
-          </p>
-          <div className="mt-6 space-y-3">
-            <Link
-              to="/admin/login"
-              className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 text-white font-extrabold text-sm flex items-center justify-center gap-2"
-            >
-              <Shield className="w-4 h-4" />
-              <span>Go to Admin Login</span>
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const confirmCopy = moderation.pendingAction
+    ? getModerationConfirmCopy(moderation.pendingAction)
+    : null;
 
   return (
     <div className="min-h-[100dvh] w-full bg-[#070712] text-white flex flex-col justify-between selection:bg-rose-500 selection:text-white relative overflow-x-hidden font-sans">
@@ -71,6 +89,7 @@ export default function AdminReports() {
       <ReportsHeader
         pendingCount={reports.pendingCount}
         notice={reports.notice}
+        onDismissNotice={reports.dismissNotification}
         onSignOut={reports.handleSignOut}
       />
 
@@ -110,12 +129,17 @@ export default function AdminReports() {
 
         {/* 3. ABUSE REPORTS FEED (TABLE OR CARDS VIEW) */}
         {filters.filteredReports.length === 0 ? (
-          <ReportsEmptyState />
+          <ReportsEmptyState
+            isLoading={reports.isLoadingReports && reports.allReports.length === 0}
+            hasActiveFilters={filters.hasActiveFilters}
+            onClearFilters={filters.clearFilters}
+          />
         ) : filters.viewMode === "table" ? (
           <ReportsTable
             reports={filters.filteredReports}
             getClientData={reports.getClientData}
             isLoadingDossier={dossier.isLoadingDossier}
+            isModerating={moderation.isModerating}
             onBanUser={moderation.handleBanUser}
             onUnbanUser={moderation.handleUnbanUser}
             onFreezeWallet={moderation.handleFreezeWallet}
@@ -129,6 +153,7 @@ export default function AdminReports() {
             reports={filters.filteredReports}
             getClientData={reports.getClientData}
             isLoadingDossier={dossier.isLoadingDossier}
+            isModerating={moderation.isModerating}
             onBanUser={moderation.handleBanUser}
             onUnbanUser={moderation.handleUnbanUser}
             onFreezeWallet={moderation.handleFreezeWallet}
@@ -145,6 +170,7 @@ export default function AdminReports() {
         inspectIncident={inspectIncident}
         client={inspectIncident ? reports.getClientData(inspectIncident.userId) : null}
         isLoadingDossier={dossier.isLoadingDossier}
+        isModerating={moderation.isModerating}
         onClose={() => setInspectIncidentId(null)}
         onBanUser={moderation.handleBanUser}
         onUnbanUser={moderation.handleUnbanUser}
@@ -160,6 +186,55 @@ export default function AdminReports() {
         dossierError={dossier.dossierError}
         onClose={dossier.closeDossier}
       />
+
+      {/* MODERATION ACTION CONFIRMATION MODAL */}
+      {moderation.pendingAction && confirmCopy && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={(event) => {
+            if (!moderation.isModerating && event.target === event.currentTarget) {
+              moderation.cancelPendingAction();
+            }
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="moderation-confirm-title"
+            className="max-w-md w-full rounded-3xl bg-[#0c0c1e] border border-rose-500/40 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+              <h3 id="moderation-confirm-title" className="text-base font-black text-white">
+                {confirmCopy.title}
+              </h3>
+            </div>
+
+            <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+              {confirmCopy.body}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={moderation.isModerating}
+                onClick={moderation.cancelPendingAction}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={moderation.isModerating}
+                onClick={moderation.confirmPendingAction}
+                className={`px-4 py-2 rounded-xl text-xs font-black cursor-pointer disabled:opacity-50 ${confirmCopy.confirmClass}`}
+              >
+                {moderation.isModerating ? "Processing..." : confirmCopy.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer */}
       <footer className="p-4 sm:p-6 border-t border-white/10 text-center text-xs text-gray-500">

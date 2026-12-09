@@ -9,9 +9,20 @@ export default function CoinPackCard({ pack, onBuy }) {
   const { callPricing } = useRoseSparkeStore();
   if (!pack) return null;
 
-  const isHighTier = pack.id >= 5;
-  const is99Plan = pack.price === 99 || pack.id === 3;
-  const isMaxPack = pack.price === 1999 || pack.id === 7;
+  const coinsCount = Number(pack.coins) || 0;
+  const priceValue = Number(pack.price ?? pack.priceINR) || 0;
+  const formattedCoins = coinsCount.toLocaleString("en-IN");
+  const formattedPrice = priceValue.toLocaleString("en-IN");
+
+  const hasExplicitPopular =
+    pack.isPopular !== undefined || pack.popular !== undefined || Boolean(pack.badge);
+  const isPopularPack = hasExplicitPopular
+    ? Boolean(pack.isPopular || pack.popular || pack.badge)
+    : priceValue === 99;
+  const popularLabel =
+    typeof pack.badge === "string" && pack.badge.trim() ? pack.badge.trim() : "Popular";
+  const isHighTier = coinsCount >= 500 || Number(pack.id) >= 5;
+  const isMaxPack = Boolean(pack.isMax || pack.isBestValue) || priceValue >= 1999;
 
   const handleBuyClick = (event) => {
     event?.stopPropagation();
@@ -20,7 +31,7 @@ export default function CoinPackCard({ pack, onBuy }) {
     onBuy?.(pack);
   };
 
-  const cardStyle = is99Plan
+  const cardStyle = isPopularPack
     ? "border border-amber-500/85 shadow-[0_0_16px_rgba(245,158,11,0.25)] ring-1 ring-amber-400/40"
     : isMaxPack
       ? "border border-pink-500/75 shadow-[0_0_16px_rgba(236,72,153,0.22)] ring-1 ring-pink-500/30"
@@ -29,23 +40,36 @@ export default function CoinPackCard({ pack, onBuy }) {
   const audioRate = Number(callPricing?.audioCoinsPerMinute) || 0;
   const videoRate = Number(callPricing?.videoCoinsPerMinute) || 0;
 
+  const formatShortMinutes = (coins, rate) => {
+    if (rate <= 0) return "...";
+    const mins = coins / rate;
+    if (mins >= 10 || Number.isInteger(mins)) return `${Math.floor(mins)}m`;
+    return `${mins.toFixed(1)}m`;
+  };
+
   const audioDuration =
-    pack.audioTimeShort ??
-    (audioRate > 0 ? `${Math.floor(pack.coins / audioRate)}m` : "...");
+    pack.audioTimeShort ?? formatShortMinutes(coinsCount, audioRate);
 
   const videoDuration =
-    pack.videoTimeShort ??
-    (videoRate > 0 ? `${(pack.coins / videoRate).toFixed(1)}m` : "...");
+    pack.videoTimeShort ?? formatShortMinutes(coinsCount, videoRate);
 
   return (
     <div
       onClick={handleBuyClick}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          handleBuyClick(e);
+        }
+      }}
       className={`relative rounded-[22px] p-3.5 bg-[#0d0f18] transition-all duration-300 flex flex-col justify-between cursor-pointer active:scale-98 select-none overflow-hidden ${cardStyle}`}
     >
-      {is99Plan && (
+      {isPopularPack && (
         <div className="absolute top-2.5 right-2.5 z-10">
           <span className="px-2 py-0.5 rounded-full bg-[#f59e0b] text-black font-black text-[9px] uppercase tracking-wider shadow-sm">
-            Popular
+            {popularLabel}
           </span>
         </div>
       )}
@@ -57,7 +81,7 @@ export default function CoinPackCard({ pack, onBuy }) {
           }`}
         >
           <span className="text-xl sm:text-2xl font-black text-white tracking-tight leading-none">
-            {pack.coins}
+            {formattedCoins}
           </span>
 
           <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider mt-0.5">
@@ -86,7 +110,7 @@ export default function CoinPackCard({ pack, onBuy }) {
       <div className="mt-2 grid grid-cols-2 gap-1.5 py-1 px-1.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-[10px]">
         <div
           className="flex items-center gap-1 text-pink-300 min-w-0"
-          title={`Audio call: ${pack.audioTime ?? ""}`}
+          title={pack.audioTime ? `Audio call: ${pack.audioTime}` : `Audio call: ${audioDuration}`}
         >
           <Phone className="w-2.5 h-2.5 shrink-0 text-pink-400" />
 
@@ -97,7 +121,7 @@ export default function CoinPackCard({ pack, onBuy }) {
 
         <div
           className="flex items-center gap-1 text-cyan-300 min-w-0"
-          title={`Video call: ${pack.videoTime ?? ""}`}
+          title={pack.videoTime ? `Video call: ${pack.videoTime}` : `Video call: ${videoDuration}`}
         >
           <Video className="w-2.5 h-2.5 shrink-0 text-cyan-400" />
 
@@ -109,7 +133,7 @@ export default function CoinPackCard({ pack, onBuy }) {
 
       <div className="mt-2 flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06]">
         <span className="text-base sm:text-lg font-black text-white tracking-tight">
-          ₹{pack.price}
+          ₹{formattedPrice}
         </span>
 
         <button

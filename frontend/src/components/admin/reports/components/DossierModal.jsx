@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import DossierSection from "./DossierSection";
 import { downloadDossierJson, printDossier } from "../utils/dossierExport";
+import { formatSafeDateTime } from "../utils/reportFormatters";
 
 export default function DossierModal({
   dossierData,
@@ -17,8 +18,20 @@ export default function DossierModal({
   if (!dossierData && !dossierError) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
-      <div className="max-w-3xl w-full max-h-[90vh] bg-[#0c0c1a] border border-violet-500/50 rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200 text-left">
+    <div
+      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose?.();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dossier-modal-title"
+        className="max-w-3xl w-full max-h-[90vh] bg-[#0c0c1a] border border-violet-500/50 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left"
+      >
         {/* Dossier Header */}
         <div className="px-6 py-4 border-b border-white/10 bg-[#070714] flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -26,23 +39,28 @@ export default function DossierModal({
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
-                <span>Section 79 IT Act Law Enforcement Audit Dossier</span>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40 font-mono">
-                  VERIFIED AUDIT
+              <h3
+                id="dossier-modal-title"
+                className="text-sm sm:text-base font-black text-white flex items-center gap-2 flex-wrap"
+              >
+                <span>Section 79 IT Act Compliance Audit Dossier</span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-violet-950 text-violet-300 border border-violet-500/40 font-mono">
+                  AUDIT LOG EXPORT
                 </span>
               </h3>
               <p className="text-[11px] text-gray-400 font-mono">
                 User ID: {dossierData?.userRegistration?.userCode || dossierData?.userRegistration?.userId || "N/A"} • Generated:{" "}
-                {dossierData?.complianceCertificate?.generatedAt
-                  ? new Date(dossierData.complianceCertificate.generatedAt).toLocaleString()
-                  : new Date().toLocaleString()}
+                {formatSafeDateTime(
+                  dossierData?.complianceCertificate?.generatedAt,
+                  "Not recorded"
+                )}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close audit dossier"
             className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -59,46 +77,45 @@ export default function DossierModal({
             </div>
           ) : (
             <>
-              {/* Section 1: Statutory Authority & Intermediary Certificate */}
-              <DossierSection title="1. Statutory Authority &amp; Cryptographic Intermediary Certificate">
+              {/* Section 1: Server-Recorded Compliance Metadata */}
+              <DossierSection title="1. Server-Recorded Compliance Metadata">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
                   <div className="p-2.5 rounded-xl bg-black/40 border border-white/5 space-y-0.5">
                     <span className="text-gray-500 block text-[10px]">Statutory Authority:</span>
                     <span className="text-violet-300 font-semibold">
                       {dossierData.complianceCertificate?.statutoryAuthority ||
-                        "Information Technology Act, 2000 (Section 79)"}
+                        "Not specified in record"}
                     </span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-black/40 border border-white/5 space-y-0.5">
                     <span className="text-gray-500 block text-[10px]">Data Retention Standard:</span>
                     <span className="text-white">
                       {dossierData.complianceCertificate?.dataRetentionStandard ||
-                        "Rule 3(1)(h) 180-Day Data Retention Standard"}
+                        "Not specified in record"}
                     </span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-black/40 border border-white/5 space-y-0.5">
                     <span className="text-gray-500 block text-[10px]">Platform Intermediary:</span>
                     <span className="text-pink-300">
                       {dossierData.complianceCertificate?.platformName ||
-                        "RoseSparke Live Audio/Video Intermediary"}
+                        "Not specified in record"}
                     </span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-black/40 border border-white/5 space-y-0.5">
-                    <span className="text-gray-500 block text-[10px]">Transmission Security:</span>
+                    <span className="text-gray-500 block text-[10px]">Transmission Mode:</span>
                     <span className="text-cyan-300">
                       {dossierData.complianceCertificate?.transmissionMode ||
-                        "End-to-End P2P WebRTC (DTLS 1.2 / SRTP 128-bit AES)"}
+                        "Not specified in record"}
                     </span>
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-xl bg-emerald-950/20 border border-emerald-500/20 text-[11px] text-emerald-300">
-                  <span className="font-bold">Server Media Storage Guarantee: </span>
-                  <span>
-                    {dossierData.complianceCertificate?.serverMediaStorage ||
-                      "ZERO (No raw audio/video frames are stored, recorded, or intercepted by RoseSparke servers)"}
-                  </span>
-                </div>
+                {dossierData.complianceCertificate?.serverMediaStorage && (
+                  <div className="p-2.5 rounded-xl bg-emerald-950/20 border border-emerald-500/20 text-[11px] text-emerald-300">
+                    <span className="font-bold">Server Media Storage Note: </span>
+                    <span>{dossierData.complianceCertificate.serverMediaStorage}</span>
+                  </div>
+                )}
               </DossierSection>
 
               {/* Section 2: User Account Registration & Forensic Records */}
@@ -173,11 +190,10 @@ export default function DossierModal({
                     <div className="p-2 rounded-xl bg-black/40 border border-white/5">
                       <span className="text-gray-500 block text-[10px]">Terms Acceptance Timestamp:</span>
                       <span className="text-white">
-                        {dossierData.legalConsentAndAgeVerification.termsAcceptedAt
-                          ? new Date(
-                              dossierData.legalConsentAndAgeVerification.termsAcceptedAt
-                            ).toLocaleString()
-                          : "N/A"}
+                        {formatSafeDateTime(
+                          dossierData.legalConsentAndAgeVerification.termsAcceptedAt,
+                          "N/A"
+                        )}
                       </span>
                     </div>
                   </div>
@@ -212,7 +228,7 @@ export default function DossierModal({
                           </span>
                         </div>
                         <span className="text-gray-400 text-[10px]">
-                          {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : "Recent"}
+                          {formatSafeDateTime(entry.timestamp, "Recent")}
                         </span>
                       </div>
                     ))}
@@ -253,7 +269,7 @@ export default function DossierModal({
         {/* Dossier Footer Actions */}
         <div className="px-6 py-4 border-t border-white/10 bg-[#0a0a18] flex flex-wrap items-center justify-between gap-3">
           <span className="text-[10px] text-gray-500 font-mono">
-            Verified Cryptographic Intermediary Certificate
+            Server-generated audit record export
           </span>
           <div className="flex items-center gap-2">
             {dossierData && (
@@ -269,7 +285,7 @@ export default function DossierModal({
 
                 <button
                   type="button"
-                  onClick={printDossier}
+                  onClick={() => printDossier(dossierData)}
                   className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-all"
                 >
                   <Printer className="w-3.5 h-3.5" />

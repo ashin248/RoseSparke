@@ -39,24 +39,31 @@ export const adminTokenStorage = {
   },
 };
 
-async function apiFetch(endpoint, options = {}) {
-  const token = adminTokenStorage.get();
+async function apiFetch(endpoint, options = {}, base = API_BASE) {
+  const explicitToken = options.authToken;
+  const token = explicitToken !== undefined ? explicitToken : adminTokenStorage.get();
 
   const headers = {
     ...options.headers,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
-  return fetchApi(`${API_BASE}${endpoint}`, {
-    ...options,
+  const fetchOpts = { ...options };
+  delete fetchOpts.authToken;
+
+  return fetchApi(`${base}${endpoint}`, {
+    ...fetchOpts,
     headers,
     credentials: "include",
   });
 }
 
-async function parseAdminResponse(res) {
-  if (res.status === 401) {
+async function parseAdminResponse(res, { clearOn401 = true } = {}) {
+  if (res.status === 401 && clearOn401) {
     adminTokenStorage.clear();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("rosesparke:admin-unauthorized"));
+    }
   }
 
   let data;
@@ -104,8 +111,9 @@ export const adminApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
+      authToken: null,
     });
-    const data = await parseAdminResponse(res);
+    const data = await parseAdminResponse(res, { clearOn401: false });
     if (res.ok && data.token) {
       adminTokenStorage.set(data.token);
     }
@@ -113,14 +121,16 @@ export const adminApi = {
   },
 
   async logout() {
+    const token = adminTokenStorage.get();
+    adminTokenStorage.clear();
     try {
-      await apiFetch("/logout", { method: "POST" }).catch(() => {});
-    } finally {
-      adminTokenStorage.clear();
+      await apiFetch("/logout", { method: "POST", authToken: token }).catch(() => {});
+    } catch {
+      // Token already cleared locally
     }
   },
 
-  async changePassword(currentPassword, newPassword, username = "admin") {
+  async changePassword(currentPassword, newPassword, username = "") {
     const res = await apiFetch("/change-password", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -131,11 +141,6 @@ export const adminApi = {
 
   async getMetrics() {
     const res = await apiFetch("/metrics");
-    return parseAdminResponse(res);
-  },
-
-  async getDashboard() {
-    const res = await apiFetch("/dashboard");
     return parseAdminResponse(res);
   },
 
@@ -179,17 +184,27 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async getLadiesList() {
-    const res = await apiFetch("/ladies-list");
-    return parseAdminResponse(res);
-  },
-
   async updateLady(hostId, updateData) {
     const res = await apiFetch(`/ladies/${encodeURIComponent(hostId)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updateData),
     });
+    return parseAdminResponse(res);
+  },
+
+  async updateHostStatus(hostId, statusPayload) {
+    const res = await apiFetch(
+      `/${encodeURIComponent(hostId)}/status`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          typeof statusPayload === "object" ? statusPayload : { status: statusPayload }
+        ),
+      },
+      "/hosts"
+    );
     return parseAdminResponse(res);
   },
 
@@ -202,11 +217,6 @@ export const adminApi = {
 
   async getClients() {
     const res = await apiFetch("/clients");
-    return parseAdminResponse(res);
-  },
-
-  async getClientsList() {
-    const res = await apiFetch("/clients-list");
     return parseAdminResponse(res);
   },
 
@@ -260,13 +270,6 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async deleteClient(userId) {
-    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}`, {
-      method: "DELETE",
-    });
-    return parseAdminResponse(res);
-  },
-
   async getReports() {
     const res = await apiFetch("/reports");
     return parseAdminResponse(res);
@@ -277,15 +280,6 @@ export const adminApi = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "resolved", actionTaken }),
-    });
-    return parseAdminResponse(res);
-  },
-
-  async warnReport(reportId, actionTaken = "Official Warning Issued by Moderator") {
-    const res = await apiFetch(`/reports/${encodeURIComponent(reportId)}/warn`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ actionTaken }),
     });
     return parseAdminResponse(res);
   },

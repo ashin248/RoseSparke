@@ -27,11 +27,17 @@ async function apiFetch(endpoint, options = {}) {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
-  return fetchApi(`${API_BASE}${endpoint}`, {
+  const res = await fetchApi(`${API_BASE}${endpoint}`, {
     ...options,
     headers,
     credentials: "include",
   });
+
+  if (res.status === 401 && token) {
+    tokenStorage.clear();
+  }
+
+  return res;
 }
 
 export async function createPaymentOrder({ packId }) {
@@ -59,7 +65,6 @@ export async function verifyPayment({
   orderId,
   paymentId = null,
   paymentMethod = "Cashfree Checkout",
-  userId = null,
 }) {
   const response = await apiFetch("/verify-payment", {
     method: "POST",
@@ -70,7 +75,6 @@ export async function verifyPayment({
       orderId,
       paymentId,
       paymentMethod,
-      userId,
     }),
   });
 
@@ -81,8 +85,6 @@ export async function verifyPayment({
 
   return data;
 }
-
-export const verifyPaymentSignature = verifyPayment;
 
 export async function checkOrderStatus(orderId) {
   const response = await apiFetch(`/status/${encodeURIComponent(orderId)}`, {
@@ -112,23 +114,33 @@ export function loadCashfreeCheckoutScript() {
   if (cashfreeScriptPromise) return cashfreeScriptPromise;
 
   cashfreeScriptPromise = new Promise((resolve) => {
+    let settled = false;
     const script = document.createElement("script");
     script.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
     script.async = true;
-    script.onload = () => {
-      if (typeof window.Cashfree !== "function") {
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      if (!ok) {
         cashfreeScriptPromise = null;
         script.remove();
-        resolve(false);
-        return;
       }
-      resolve(true);
+      resolve(ok);
+    };
+
+    const timeoutId = setTimeout(() => {
+      console.warn("Cashfree checkout script load timed out.");
+      finish(false);
+    }, 15000);
+
+    script.onload = () => {
+      finish(typeof window.Cashfree === "function");
     };
     script.onerror = () => {
       console.warn("Failed to load Cashfree checkout script.");
-      cashfreeScriptPromise = null;
-      script.remove();
-      resolve(false);
+      finish(false);
     };
     document.body.appendChild(script);
   });

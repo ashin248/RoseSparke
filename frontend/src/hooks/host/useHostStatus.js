@@ -4,19 +4,30 @@
  * standby preferences, and availability feedback notifications.
  */
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { triggerHaptic } from "../../utils/haptics";
+import hostApi from "../../services/hostApi";
 import hostSocket from "../../services/host/hostSocket";
 
 export function useHostStatus({ activeHost, activeCallEvent, updateHostStatus } = {}) {
   const [availabilityFeedback, setAvailabilityFeedback] = useState(null);
-  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
+  const feedbackTimerRef = useRef(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   // Standby View Toggle for "Both" Mode ('video' | 'audio')
   const [standbyCallType, setStandbyCallType] = useState(() => {
-    return String(activeHost?.serviceType || activeHost?.servicePreference || "")
-      .toLowerCase()
-      .includes("audio")
+    const raw = String(activeHost?.serviceType || activeHost?.servicePreference || "").toLowerCase();
+    return raw.includes("audio") && !raw.includes("both") && !raw.includes("video")
       ? "audio"
       : "video";
   });
@@ -36,77 +47,141 @@ export function useHostStatus({ activeHost, activeCallEvent, updateHostStatus } 
   }, [activeCallEvent, activeHost?.servicePreference, activeHost?.serviceType, standbyCallType]);
 
   const showFeedback = useCallback((feedback, duration = 3500) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
     setAvailabilityFeedback(feedback);
     if (duration > 0) {
-      setTimeout(() => {
+      feedbackTimerRef.current = setTimeout(() => {
+        if (!isMountedRef.current) return;
         setAvailabilityFeedback((current) => (current === feedback ? null : current));
+        feedbackTimerRef.current = null;
       }, duration);
     }
   }, []);
 
-  // Online / Offline Master Toggle
-  const handleToggleOnline = useCallback((forceValue) => {
-    if (!activeHost?.id) return;
-    triggerHaptic(15);
-    const newOnline = forceValue !== undefined
-      ? Boolean(forceValue)
-      : !(activeHost.online ?? activeHost.isOnline ?? false);
+  // Online / Offline Master Toggle (persisted via HTTP API + real-time Socket.IO)
+  const handleToggleOnline = useCallback(
+    async (forceValue) => {
+      if (!activeHost?.id) return;
+      triggerHaptic(15);
+      const prevOnline = Boolean(activeHost.online ?? activeHost.isOnline ?? false);
+      const newOnline = forceValue !== undefined ? Boolean(forceValue) : !prevOnline;
 
-    if (updateHostStatus) {
-      updateHostStatus(activeHost.id, { online: newOnline, isOnline: newOnline });
-    }
+      if (updateHostStatus) {
+        updateHostStatus(activeHost.id, { online: newOnline, isOnline: newOnline });
+      }
 
-    hostSocket.updateStatus(activeHost, { online: newOnline, isOnline: newOnline });
+      try {
+        const res = await hostApi.updateStatus(activeHost.id, {
+          online: newOnline,
+          isOnline: newOnline,
+        });
+        if (!res?.success) {
+          throw new Error(res?.message || "Unable to update availability on server.");
+        }
 
-    showFeedback({
-      message: newOnline
-        ? "🟢 Workstation is Online • Discover visibility active & ready to receive calls"
-        : "⚪ Workstation is Offline (DND / Away) • Hidden from Discover & incoming calls blocked",
-      type: newOnline ? "online" : "offline",
-    });
-  }, [activeHost, updateHostStatus, showFeedback]);
+        hostSocket.updateStatus(activeHost, { online: newOnline, isOnline: newOnline });
+
+        showFeedback({
+          message: newOnline
+            ? "🟢 Workstation is Online • Discover visibility active & ready to receive calls"
+            : "⚪ Workstation is Offline (DND / Away) • Hidden from Discover & incoming calls blocked",
+          type: newOnline ? "online" : "offline",
+        });
+      } catch (err) {
+        if (updateHostStatus) {
+          updateHostStatus(activeHost.id, { online: prevOnline, isOnline: prevOnline });
+        }
+        showFeedback({
+          message: err?.message || "Failed to update availability status. Please try again.",
+          type: "reported",
+        });
+      }
+    },
+    [activeHost, updateHostStatus, showFeedback]
+  );
 
   // Interactive Service Mode Switcher ("Audio Call" | "Video Call" | "Both")
-  const handleSelectServiceMode = useCallback((mode) => {
-    if (!activeHost?.id) return;
-    triggerHaptic(15);
-    const normalizedMode = mode.toLowerCase().includes("audio")
-      ? "Audio Call"
-      : mode.toLowerCase().includes("video")
-      ? "Video Call"
-      : "Both";
+  const handleSelectServiceMode = useCallback(
+    async (mode) => {
+      if (!activeHost?.id) return;
+      triggerHaptic(15);
+      const lower = String(mode || "").toLowerCase();
+      const normalizedMode =
+        lower.includes("both") || (lower.includes("audio") && lower.includes("video"))
+          ? "Both"
+          : lower.includes("audio")
+          ? "Audio Call"
+          : lower.includes("video")
+          ? "Video Call"
+          : "Both";
 
-    const typeMode = normalizedMode === "Audio Call" ? "audio" : normalizedMode === "Video Call" ? "video" : "both";
+      const typeMode =
+        normalizedMode === "Audio Call"
+          ? "audio"
+          : normalizedMode === "Video Call"
+          ? "video"
+          : "both";
 
-    if (typeMode === "audio") {
-      setStandbyCallType("audio");
-    } else if (typeMode === "video") {
-      setStandbyCallType("video");
-    }
+      const prevPref = activeHost.servicePreference || "Both";
+      const prevType = activeHost.serviceType || "both";
+      const prevStandby = standbyCallType;
 
-    const isCurrentOnline = Boolean(activeHost.online ?? activeHost.isOnline ?? false);
-    if (updateHostStatus) {
-      updateHostStatus(activeHost.id, {
-        servicePreference: normalizedMode,
-        serviceType: typeMode,
-      });
-    }
+      if (typeMode === "audio") {
+        setStandbyCallType("audio");
+      } else {
+        setStandbyCallType("video");
+      }
 
-    hostSocket.updateStatus(activeHost, {
-      online: isCurrentOnline,
-      isOnline: isCurrentOnline,
-      servicePreference: normalizedMode,
-      serviceType: typeMode,
-    });
-  }, [activeHost, updateHostStatus]);
+      const isCurrentOnline = Boolean(activeHost.online ?? activeHost.isOnline ?? false);
+      if (updateHostStatus) {
+        updateHostStatus(activeHost.id, {
+          servicePreference: normalizedMode,
+          serviceType: typeMode,
+        });
+      }
+
+      try {
+        const res = await hostApi.updateStatus(activeHost.id, {
+          online: isCurrentOnline,
+          isOnline: isCurrentOnline,
+          servicePreference: normalizedMode,
+          serviceType: typeMode,
+        });
+        if (!res?.success) {
+          throw new Error(res?.message || "Unable to save service mode on server.");
+        }
+
+        hostSocket.updateStatus(activeHost, {
+          online: isCurrentOnline,
+          isOnline: isCurrentOnline,
+          servicePreference: normalizedMode,
+          serviceType: typeMode,
+        });
+      } catch (err) {
+        setStandbyCallType(prevStandby);
+        if (updateHostStatus) {
+          updateHostStatus(activeHost.id, {
+            servicePreference: prevPref,
+            serviceType: prevType,
+          });
+        }
+        showFeedback({
+          message: err?.message || "Failed to update service mode. Please try again.",
+          type: "reported",
+        });
+      }
+    },
+    [activeHost, standbyCallType, updateHostStatus, showFeedback]
+  );
 
   return {
     isHostOnline,
     standbyCallType,
     setStandbyCallType,
     isAudioExperience,
-    statusDropdownOpen,
-    setStatusDropdownOpen,
     availabilityFeedback,
     setAvailabilityFeedback: showFeedback,
     handleToggleOnline,

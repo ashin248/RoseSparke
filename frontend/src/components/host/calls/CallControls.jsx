@@ -13,6 +13,8 @@ import React from "react";
 import {
   Mic,
   MicOff,
+  Video,
+  VideoOff,
   SwitchCamera,
   PhoneOff,
   PhoneCall,
@@ -29,12 +31,14 @@ export function CallControls({
   isHostOnline = false,
   activeCallEvent = null,
   isMuted = false,
+  isVideoOff = false,
   isFrontCamera = true,
   isSpeakerOn = true,
   moreMenuOpen = false,
   setMoreMenuOpen,
   moreMenuRef,
   onToggleMute,
+  onToggleVideo,
   onFlipCamera,
   onToggleSpeaker,
   onAcceptCall,
@@ -122,6 +126,29 @@ export function CallControls({
 
       <span className="text-[11px] font-bold tracking-tight text-gray-200">
         {isMuted ? "Unmute" : "Mute"}
+      </span>
+    </div>
+  );
+
+  const renderVideoToggleControl = () => (
+    <div className="flex flex-col items-center gap-1">
+      {renderControlButton({
+        onClick: () => handleAction(onToggleVideo),
+        title: isVideoOff ? "Turn Camera On" : "Turn Camera Off",
+        active: isVideoOff,
+        activeClassName:
+          "border-2 border-rose-500 bg-rose-600/90 text-white shadow-[0_0_15px_rgba(244,63,94,0.5)]",
+        inactiveClassName:
+          "border-white/25 bg-black/60 text-white backdrop-blur-md hover:border-white/50",
+        icon: isVideoOff ? (
+          <VideoOff className="h-5 w-5 text-white" />
+        ) : (
+          <Video className="h-5 w-5 text-gray-200" />
+        ),
+      })}
+
+      <span className="text-[11px] font-bold tracking-tight text-gray-200">
+        {isVideoOff ? "Cam Off" : "Camera"}
       </span>
     </div>
   );
@@ -249,15 +276,11 @@ export function CallControls({
   );
 
   const renderMoreMenu = () => (
-    <div className="absolute bottom-full right-0 z-40 mb-3 w-56 space-y-1 rounded-2xl border border-blue-500/50 bg-[#090616]/95 p-2 text-xs shadow-2xl backdrop-blur-2xl sm:w-60">
+    <div className="absolute bottom-full right-0 z-40 mb-3 w-60 space-y-1 rounded-2xl border border-blue-500/50 bg-[#090616]/95 p-2 text-xs shadow-2xl backdrop-blur-2xl sm:w-64">
       {!isAudioExperience && (
         <button
           type="button"
-          onClick={() =>
-            handleReportCategory(
-              "Nudity Report (Indecent Exposure)"
-            )
-          }
+          onClick={() => handleReportCategory("nudity")}
           className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/10"
         >
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 border-rose-500 bg-rose-500/15">
@@ -267,18 +290,14 @@ export function CallControls({
           </span>
 
           <span className="text-xs font-bold tracking-wide text-white">
-            Nudity Report
+            Block &amp; Report: Nudity
           </span>
         </button>
       )}
 
       <button
         type="button"
-        onClick={() =>
-          handleReportCategory(
-            "Sexual Talking Report (Explicit Conversation)"
-          )
-        }
+        onClick={() => handleReportCategory("sexual_talking")}
         className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/10"
       >
         <span className="flex h-5 w-5 shrink-0 items-center justify-center">
@@ -292,23 +311,19 @@ export function CallControls({
         </span>
 
         <span className="text-xs font-bold tracking-wide text-yellow-400">
-          Sexual Talking Report
+          Block &amp; Report: Sexual Conduct
         </span>
       </button>
 
       <button
         type="button"
-        onClick={() =>
-          handleReportCategory(
-            "Abuse / Harassment Report (Misconduct & Verbal Abuse)"
-          )
-        }
+        onClick={() => handleReportCategory("abuse")}
         className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/10"
       >
         <ShieldAlert className="h-4 w-4 shrink-0 text-rose-500" />
 
         <span className="text-xs font-bold tracking-wide text-white">
-          Abuse / Harassment Report
+          Block &amp; Report: Abuse
         </span>
       </button>
 
@@ -350,7 +365,7 @@ export function CallControls({
   // 2. Ringing
   if (isRinging) {
     return (
-      <div className="pointer-events-auto relative z-20 flex animate-in items-end justify-center gap-2 bg-gradient-to-t from-black/90 via-black/40 to-transparent px-2 pb-3 pt-10 fade-in sm:gap-3.5 sm:px-4 sm:pb-4">
+      <div className="pointer-events-auto relative z-20 flex items-end justify-center gap-2 bg-gradient-to-t from-black/90 via-black/40 to-transparent px-2 pb-3 pt-10 sm:gap-3.5 sm:px-4 sm:pb-4">
         {renderMuteControl()}
 
         {!isAudioExperience && renderCameraFlipControl()}
@@ -386,8 +401,10 @@ export function CallControls({
   // 3. Connected
   if (isConnected) {
     return (
-      <div className="pointer-events-auto relative z-20 flex animate-in items-end justify-center gap-2 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-2 pb-3 pt-12 fade-in sm:gap-3.5 sm:px-4 sm:pb-4">
+      <div className="pointer-events-auto relative z-20 flex items-end justify-center gap-2 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-2 pb-3 pt-12 sm:gap-3 sm:px-4 sm:pb-4">
         {renderMuteControl()}
+
+        {!isAudioExperience && typeof onToggleVideo === "function" && renderVideoToggleControl()}
 
         {!isAudioExperience && renderCameraFlipControl()}
 
@@ -400,7 +417,7 @@ export function CallControls({
     );
   }
 
-  // 4. Standby
+  // 4. Standby (hide caller report/block menu when no caller is connected)
   return (
     <div className="pointer-events-auto relative z-20 flex items-center justify-between gap-3 px-3 pb-3 sm:px-6">
       {renderMuteControl()}
@@ -413,7 +430,11 @@ export function CallControls({
         </span>
       </div>
 
-      {renderMoreMenuButton()}
+      {!isAudioExperience && typeof onToggleVideo === "function" ? (
+        renderVideoToggleControl()
+      ) : (
+        <div className="w-12" aria-hidden="true" />
+      )}
     </div>
   );
 }

@@ -4,41 +4,63 @@
 
 // Violation reason tag styling
 export function getReasonTagBadgeClass(reasonTag) {
-  switch (reasonTag) {
-    case "Nudity":
-      return "bg-rose-500/20 text-rose-300 border border-rose-500/40";
-    case "Sexual Talking":
-      return "bg-pink-500/20 text-pink-300 border border-pink-500/40";
-    case "Abusive Language":
-      return "bg-amber-500/20 text-amber-300 border border-amber-500/40";
-    case "Underage Caller":
-      return "bg-purple-500/20 text-purple-300 border border-purple-500/40";
-    case "Fraud":
-      return "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40";
-    default:
-      return "bg-blue-500/20 text-blue-300 border border-blue-500/40";
+  const normalized = String(reasonTag || "").toLowerCase();
+  if (normalized.includes("nudity")) {
+    return "bg-rose-500/20 text-rose-300 border border-rose-500/40";
   }
+  if (normalized.includes("sexual")) {
+    return "bg-pink-500/20 text-pink-300 border border-pink-500/40";
+  }
+  if (normalized.includes("abusive") || normalized.includes("harassment")) {
+    return "bg-amber-500/20 text-amber-300 border border-amber-500/40";
+  }
+  if (normalized.includes("underage")) {
+    return "bg-purple-500/20 text-purple-300 border border-purple-500/40";
+  }
+  if (normalized.includes("fraud") || normalized.includes("scam")) {
+    return "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40";
+  }
+  return "bg-blue-500/20 text-blue-300 border border-blue-500/40";
 }
 
-// Format friendly date and time
-export function formatReportDateTime(timestamp) {
-  if (!timestamp) return { date: "—", time: "—" };
-  const d = new Date(timestamp);
-  if (isNaN(d.getTime())) {
-    return { date: String(timestamp), time: "" };
+// Compute consistent effective moderation status across stats, filters, rows, cards, and modals
+export function getEffectiveReportStatus(report, client = null) {
+  const rawStatus = String(report?.status || "").toLowerCase();
+  const isBanned = rawStatus === "banned" || Boolean(client?.isBanned);
+  const isFrozen = rawStatus === "frozen" || Boolean(client?.isWalletFrozen);
+  const isWarned = rawStatus === "warned";
+  const isResolved = rawStatus === "resolved" || rawStatus === "dismissed";
+  const isPending = rawStatus === "pending" && !isBanned && !isFrozen;
+
+  return {
+    rawStatus,
+    isBanned,
+    isFrozen,
+    isWarned,
+    isResolved,
+    isPending,
+  };
+}
+
+// Safely format call duration without producing "00:00 mins" or "undefined mins"
+export function formatReportDuration(rawDuration) {
+  if (rawDuration == null) return "—";
+  const str = String(rawDuration).trim();
+  if (!str) return "—";
+  if (str.includes(":") || /min|sec|hr/i.test(str)) {
+    return str;
   }
-  const dateStr = d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "Asia/Kolkata",
-  });
-  const timeStr =
-    d.toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-      timeZone: "Asia/Kolkata",
-    }) + " IST";
-  return { date: dateStr, time: timeStr };
+  const num = Number(str);
+  if (Number.isFinite(num)) {
+    return `${num} ${num === 1 ? "min" : "mins"}`;
+  }
+  return str;
+}
+
+// Guard timestamps against Invalid Date
+export function formatSafeDateTime(value, fallback = "N/A") {
+  if (!value) return fallback;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  return d.toLocaleString();
 }

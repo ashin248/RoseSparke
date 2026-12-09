@@ -5,6 +5,7 @@ export default function ReportsCards({
   reports,
   getClientData,
   isLoadingDossier,
+  isModerating,
   onBanUser,
   onUnbanUser,
   onFreezeWallet,
@@ -21,6 +22,7 @@ export default function ReportsCards({
           report={report}
           client={getClientData(report.userId)}
           isLoadingDossier={isLoadingDossier}
+          isModerating={isModerating}
           onBanUser={onBanUser}
           onUnbanUser={onUnbanUser}
           onFreezeWallet={onFreezeWallet}

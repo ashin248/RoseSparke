@@ -7,7 +7,6 @@ import {
   UserPlus,
   Users,
   UserSquare2,
-  Lock,
   ExternalLink,
   ArrowRight,
   LogOut,
@@ -204,12 +203,18 @@ export default function AdminDashboard() {
     ? reportedUsers
     : EMPTY_ARRAY;
 
-  const liveHostsCount = safeHosts.filter((host) => host?.isApproved !== false).length;
+  const approvedHosts = safeHosts.filter((host) => host?.isApproved !== false);
+  const liveHostsCount = approvedHosts.length;
+  const onlineHostsCount = approvedHosts.filter((host) =>
+    Boolean(host?.isOnline ?? host?.online)
+  ).length;
   const totalClientsCount = safeClients.length;
 
   const pendingReportsCount = safeReports.filter(
     (report) => report?.status === "pending"
   ).length;
+
+  const adminLabel = adminSession?.adminName || adminSession?.adminId || "Admin";
 
   const handleSignOut = async () => {
     triggerHaptic(10);
@@ -225,47 +230,6 @@ export default function AdminDashboard() {
     triggerHaptic(15);
     playAdminStepSound();
   };
-
-  if (!isAuthenticated) {
-    return (
-      <div className="min-h-[100dvh] w-full bg-[#070712] text-white flex flex-col justify-center items-center px-4 relative overflow-hidden font-sans">
-        <div className="fixed top-[-10%] left-[-10%] w-[400px] h-[400px] rounded-full bg-cyan-600/10 blur-[100px] pointer-events-none" />
-        <div className="fixed bottom-[-10%] right-[-10%] w-[400px] h-[400px] rounded-full bg-pink-600/10 blur-[120px] pointer-events-none" />
-
-        <div className="w-full max-w-md p-8 rounded-3xl bg-[#0F0F22]/90 backdrop-blur-2xl border border-white/10 shadow-[0_15px_50px_rgba(0,0,0,0.7)] text-center relative z-10 animate-in fade-in zoom-in-95 duration-300">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400 shadow-lg shadow-rose-500/20">
-            <Lock className="w-8 h-8" />
-          </div>
-
-          <h2 className="text-2xl font-black text-white tracking-tight">
-            Admin Authorization Required
-          </h2>
-
-          <p className="text-xs sm:text-sm text-gray-400 mt-2 leading-relaxed">
-            Please log in with your administrative credentials to access the
-            RoseSparke management command center.
-          </p>
-
-          <div className="mt-6 space-y-3">
-            <Link
-              to="/admin/login"
-              className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] hover:opacity-95 text-white font-extrabold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-pink-950/40 active:scale-[0.98]"
-            >
-              <Shield className="w-4 h-4" />
-              <span>Go to Admin Login</span>
-            </Link>
-
-            <Link
-              to="/"
-              className="block w-full py-3 px-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-white font-semibold text-xs transition-all"
-            >
-              ← Back to User App
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-[100dvh] w-full bg-[#070712] text-white flex flex-col justify-between selection:bg-cyan-500 selection:text-white relative overflow-x-hidden font-sans">
@@ -337,7 +301,7 @@ export default function AdminDashboard() {
 
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 font-medium">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="font-mono font-bold">admin</span>
+              <span className="font-mono font-bold truncate max-w-[120px]">{adminLabel}</span>
             </div>
 
             <button
@@ -360,9 +324,9 @@ export default function AdminDashboard() {
             to="/admin/register-lady"
             onClick={handleCardClick}
             icon={UserPlus}
-            badge="Add Provider"
-            title="Register Service Lady"
-            description="Onboard and instantly activate female service provider profiles."
+            badge="Add Host"
+            title="Register Host"
+            description="Onboard and activate host profiles directly or via invite links."
             actionLabel="Open Registration"
             theme={CARD_THEMES.cyan}
           />
@@ -371,10 +335,10 @@ export default function AdminDashboard() {
             to="/admin/ladies-list"
             onClick={handleCardClick}
             icon={Users}
-            badge={`${liveHostsCount} Active Hosts`}
-            title="Full Service Ladies List"
+            badge={`${onlineHostsCount} Online • ${liveHostsCount} Hosts`}
+            title="Hosts Directory"
             description="Browse directory, manage online status, and inspect host earnings."
-            actionLabel="Manage Ladies"
+            actionLabel="Manage Hosts"
             theme={CARD_THEMES.purple}
           />
 
@@ -382,10 +346,10 @@ export default function AdminDashboard() {
             to="/admin/clients-list"
             onClick={handleCardClick}
             icon={UserSquare2}
-            badge={`${totalClientsCount} Callers & Users`}
-            title="Full Client List"
-            description="Manage caller accounts, adjust coin balances, and review call history."
-            actionLabel="View All Clients"
+            badge={`${totalClientsCount} Users`}
+            title="Users Directory"
+            description="Manage user accounts, adjust coin balances, and review call history."
+            actionLabel="View All Users"
             theme={CARD_THEMES.teal}
           />
 

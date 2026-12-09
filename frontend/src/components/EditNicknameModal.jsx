@@ -32,15 +32,26 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
   const debounceRef = useRef(null);
   const requestIdRef = useRef(0);
 
+  const currentNickname = authUser?.nickname || "";
+  const isUnchanged =
+    nickname.trim().toLowerCase() === currentNickname.trim().toLowerCase();
+
   useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape" && !isSubmitting) {
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
+      window.removeEventListener("keydown", handleKeyDown);
       if (debounceRef.current) {
         clearTimeout(debounceRef.current);
       }
 
       requestIdRef.current += 1;
     };
-  }, []);
+  }, [isSubmitting, onClose]);
 
   const handleNicknameChange = (value) => {
     const cleanNickname = sanitizeNicknameInput(value);
@@ -118,7 +129,12 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
       return;
     }
 
-    if (status && !status.available) {
+    if (isUnchanged) {
+      onClose?.();
+      return;
+    }
+
+    if (status && !status.available && !status.error) {
       setError("Please pick an available nickname.");
       return;
     }
@@ -147,8 +163,18 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-in fade-in duration-200">
-      <div className="relative flex w-full max-w-sm flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0F0F22] p-6 shadow-2xl animate-in zoom-in-95 duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isSubmitting) onClose?.();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Edit Your Nickname"
+        className="relative flex w-full max-w-sm flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0F0F22] p-6 shadow-2xl"
+      >
         <button
           type="button"
           onClick={onClose}
@@ -197,7 +223,11 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
                   ) : status?.available ? (
                     <span className="flex items-center gap-1 font-semibold text-emerald-400">
                       <Check className="h-2.5 w-2.5" />
-                      Available
+                      {status.message || "Available"}
+                    </span>
+                  ) : status?.error ? (
+                    <span className="font-semibold text-amber-400">
+                      Check unavailable
                     </span>
                   ) : status ? (
                     <span className="font-semibold text-rose-400">
@@ -245,8 +275,9 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
               disabled={
                 isSubmitting ||
                 isChecking ||
+                isUnchanged ||
                 nickname.length < 3 ||
-                (status !== null && !status.available)
+                (status !== null && !status.available && !status.error)
               }
               className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-pink-500 to-purple-600 py-2.5 text-xs font-bold text-white shadow-lg shadow-pink-500/25 transition-all hover:from-pink-400 hover:to-purple-500 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
             >

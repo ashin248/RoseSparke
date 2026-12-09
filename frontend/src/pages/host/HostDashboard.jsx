@@ -27,7 +27,6 @@ export function HostDashboard() {
   const dashboard = useHostDashboard();
 
   const {
-    navigate,
     activeHost,
     activeHostAvatar,
     activeSection,
@@ -37,7 +36,7 @@ export function HostDashboard() {
     hostCalls,
     hostPayouts,
     // Ledger & Stats
-    filteredCallLedger,
+    mergedLedger,
     ledgerFilter,
     setLedgerFilter,
     searchCaller,
@@ -81,6 +80,7 @@ export function HostDashboard() {
     showNewPin,
     setShowNewPin,
     pinChangeError,
+    pinSuccessToast,
     openChangePinModal,
     handleChangePinSubmit,
     // Photo
@@ -92,10 +92,11 @@ export function HostDashboard() {
     setPhotoError,
     isUploadingHostPhoto,
     setIsUploadingHostPhoto,
+    photoSuccessToast,
     openPhotoModal,
     handleSavePhoto,
     // Auth
-    logoutHost,
+    handleSafeLogout,
   } = dashboard;
 
   // Unauthenticated / No Host Session Guard
@@ -106,7 +107,7 @@ export function HostDashboard() {
           <ShieldAlert className="w-10 h-10 text-pink-500 mx-auto" />
           <h2 className="text-base font-bold">No Host Session Found</h2>
           <p className="text-xs text-gray-400">
-            Please log in or select an existing creator profile to view the workstation dashboard.
+            Please log in with your Host account to view the workstation dashboard.
           </p>
           <div className="pt-2 flex flex-col gap-2">
             <Link
@@ -218,10 +219,7 @@ export function HostDashboard() {
             activeHostAvatar={activeHostAvatar}
             onOpenPhotoModal={openPhotoModal}
             onSwitchSection={handleSwitchSection}
-            onLogout={() => {
-              logoutHost();
-              navigate("/host/login", { replace: true });
-            }}
+            onLogout={handleSafeLogout}
             showHomeButton={true}
           />
         ) : null
@@ -238,7 +236,6 @@ export function HostDashboard() {
       {/* SECTION 1: Calls Workstation */}
       {activeSection === "calls" && (
         <HostCalls
-          isEmbedded={true}
           isAudioExperience={isAudioExperience}
           isHostOnline={isHostOnline}
           activeHost={activeHost}
@@ -276,15 +273,11 @@ export function HostDashboard() {
           moreMenuOpen={isAudioExperience ? audioMoreMenuOpen : moreMenuOpen}
           setMoreMenuOpen={isAudioExperience ? setAudioMoreMenuOpen : setMoreMenuOpen}
           moreMenuRef={isAudioExperience ? audioMoreMenuRef : moreMenuRef}
-          formattedTodayEarnings={formattedTodayEarnings}
           onSwitchSection={handleSwitchSection}
           onToggleOnline={handleToggleOnline}
           onOpenPhotoModal={openPhotoModal}
           onOpenChangePinModal={openChangePinModal}
-          onLogout={() => {
-            logoutHost();
-            navigate("/host/login", { replace: true });
-          }}
+          onLogout={handleSafeLogout}
           onAcceptCall={() => handleAcceptCall(incomingOfferRef.current)}
           onDeclineCall={handleDeclineCall}
           onEndCall={handleEndActiveCall}
@@ -299,7 +292,6 @@ export function HostDashboard() {
       {/* SECTION 2: Financial Overview & About */}
       {activeSection === "about" && (
         <HostOverview
-          isEmbedded={true}
           formattedTodayEarnings={formattedTodayEarnings}
           lifetimeEarnings={lifetimeEarnings}
           todayTalktimeMinutes={todayTalktimeMinutes}
@@ -307,13 +299,14 @@ export function HostDashboard() {
           activeHost={activeHost}
           activePayoutRequest={activePayoutRequest}
           payoutHistory={payoutHistory}
+          payoutMinAmount={payoutMinAmount}
           onOpenWithdrawModal={() => {
             setWithdrawError("");
             setShowWithdrawModal(true);
           }}
           onOpenEditPayoutModal={() => setShowEditPayoutModal(true)}
           onOpenChangePinModal={openChangePinModal}
-          callLedger={filteredCallLedger}
+          callLedger={mergedLedger}
           ledgerFilter={ledgerFilter}
           setLedgerFilter={setLedgerFilter}
           searchCaller={searchCaller}
@@ -396,6 +389,7 @@ export function HostDashboard() {
         setPhotoError={setPhotoError}
         isUploadingHostPhoto={isUploadingHostPhoto}
         setIsUploadingHostPhoto={setIsUploadingHostPhoto}
+        photoSuccessToast={photoSuccessToast}
         onSavePhoto={handleSavePhoto}
         showChangePinModal={showChangePinModal}
         setShowChangePinModal={setShowChangePinModal}
@@ -406,6 +400,7 @@ export function HostDashboard() {
         showNewPin={showNewPin}
         setShowNewPin={setShowNewPin}
         pinChangeError={pinChangeError}
+        pinSuccessToast={pinSuccessToast}
         onChangePinSubmit={handleChangePinSubmit}
       />
     </HostLayout>

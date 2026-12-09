@@ -9,11 +9,16 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
+import {
+  getEffectiveReportStatus,
+  formatReportDuration,
+} from "../utils/reportFormatters";
 
 export default function IncidentDetailsModal({
   inspectIncident,
   client,
   isLoadingDossier,
+  isModerating,
   onClose,
   onBanUser,
   onUnbanUser,
@@ -24,14 +29,25 @@ export default function IncidentDetailsModal({
 }) {
   if (!inspectIncident) return null;
 
-  const isIncidentBanned =
-    inspectIncident.status === "banned" || Boolean(client?.isBanned);
-  const isIncidentFrozen =
-    inspectIncident.status === "frozen" || Boolean(client?.isWalletFrozen);
+  const { isBanned: isIncidentBanned, isFrozen: isIncidentFrozen } =
+    getEffectiveReportStatus(inspectIncident, client);
+  const formattedCoins = Number(client?.coinBalance ?? 0).toLocaleString();
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="max-w-lg w-full max-h-[90vh] overflow-y-auto bg-[#0a0a14] border border-rose-500/50 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl shadow-rose-950/60 animate-in zoom-in-95 duration-200">
+    <div
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose?.();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="incident-details-title"
+        className="max-w-lg w-full max-h-[90vh] overflow-y-auto bg-[#0a0a14] border border-rose-500/50 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl shadow-rose-950/60"
+      >
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -39,7 +55,9 @@ export default function IncidentDetailsModal({
               <ShieldAlert className="w-6 h-6 animate-pulse" />
             </div>
             <div>
-              <h3 className="text-lg font-black text-white">Incident Forensic Snapshot</h3>
+              <h3 id="incident-details-title" className="text-lg font-black text-white">
+                Incident Forensic Snapshot
+              </h3>
               <p className="text-[11px] text-gray-400 font-mono">
                 Incident ID: {inspectIncident.id} • {inspectIncident.timestamp}
               </p>
@@ -85,13 +103,25 @@ export default function IncidentDetailsModal({
             <div className="p-2 rounded-xl bg-white/5">
               <div className="text-gray-400 text-[10px]">Current Coin Balance</div>
               <div className="text-emerald-400 font-bold text-sm">
-                🪙 {client?.coinBalance ?? 0} Coins
+                🪙 {formattedCoins} Coins
               </div>
             </div>
             <div className="p-2 rounded-xl bg-white/5">
               <div className="text-gray-400 text-[10px]">Account Status</div>
-              <div className="text-rose-400 font-bold text-sm uppercase">
-                {isIncidentBanned ? "Banned" : "Active"}
+              <div
+                className={`font-bold text-sm uppercase ${
+                  isIncidentBanned
+                    ? "text-rose-400"
+                    : isIncidentFrozen
+                    ? "text-cyan-400"
+                    : "text-emerald-400"
+                }`}
+              >
+                {isIncidentBanned
+                  ? "Banned"
+                  : isIncidentFrozen
+                  ? "Frozen"
+                  : "Active"}
               </div>
             </div>
           </div>
@@ -112,7 +142,9 @@ export default function IncidentDetailsModal({
           </div>
           <div className="flex justify-between text-gray-300">
             <span>Call Duration Before Drop:</span>
-            <span className="font-mono text-white">{inspectIncident.callDuration} mins</span>
+            <span className="font-mono text-white">
+              {formatReportDuration(inspectIncident.callDuration)}
+            </span>
           </div>
           <div className="flex justify-between text-gray-300">
             <span>Violation Tag:</span>
@@ -154,11 +186,9 @@ export default function IncidentDetailsModal({
             {!isIncidentBanned ? (
               <button
                 type="button"
-                onClick={() => {
-                  onBanUser(inspectIncident);
-                  onClose();
-                }}
-                className="w-full sm:flex-1 py-3 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-rose-950/60 cursor-pointer active:scale-[0.98]"
+                disabled={isModerating}
+                onClick={() => onBanUser(inspectIncident, null, onClose)}
+                className="w-full sm:flex-1 py-3 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-rose-950/60 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <Ban className="w-4 h-4" />
                 <span>Permanent Ban</span>
@@ -166,11 +196,9 @@ export default function IncidentDetailsModal({
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  onUnbanUser(inspectIncident);
-                  onClose();
-                }}
-                className="w-full sm:flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-gray-200 font-black text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                disabled={isModerating}
+                onClick={() => onUnbanUser(inspectIncident, null, onClose)}
+                className="w-full sm:flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-gray-200 font-black text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <Unlock className="w-4 h-4 text-emerald-400" />
                 <span>Pardon &amp; Unban</span>
@@ -180,11 +208,9 @@ export default function IncidentDetailsModal({
             {!isIncidentFrozen ? (
               <button
                 type="button"
-                onClick={() => {
-                  onFreezeWallet(inspectIncident);
-                  onClose();
-                }}
-                className="w-full sm:flex-1 py-3 rounded-2xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 font-black text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                disabled={isModerating}
+                onClick={() => onFreezeWallet(inspectIncident, null, onClose)}
+                className="w-full sm:flex-1 py-3 rounded-2xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 font-black text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <Coins className="w-4 h-4" />
                 <span>Freeze Wallet</span>
@@ -192,25 +218,21 @@ export default function IncidentDetailsModal({
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  onUnfreezeWallet(inspectIncident);
-                  onClose();
-                }}
-                className="w-full sm:flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-gray-200 font-black text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                disabled={isModerating}
+                onClick={() => onUnfreezeWallet(inspectIncident, null, onClose)}
+                className="w-full sm:flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-gray-200 font-black text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <Unlock className="w-4 h-4 text-cyan-400" />
                 <span>Unfreeze Wallet</span>
               </button>
             )}
 
-            {inspectIncident.status !== "resolved" && (
+            {inspectIncident.status !== "resolved" && inspectIncident.status !== "dismissed" && (
               <button
                 type="button"
-                onClick={() => {
-                  onResolveReport(inspectIncident);
-                  onClose();
-                }}
-                className="w-full sm:w-auto py-3 px-4 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-black text-xs flex items-center justify-center gap-1 cursor-pointer active:scale-[0.98]"
+                disabled={isModerating}
+                onClick={() => onResolveReport(inspectIncident, null, onClose)}
+                className="w-full sm:w-auto py-3 px-4 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-black text-xs flex items-center justify-center gap-1 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Resolve</span>

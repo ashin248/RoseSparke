@@ -1,5 +1,5 @@
 /**
- * RoseSparke VIP Host Invite Formatting & WhatsApp Dispatch Utilities
+ * RoseSparke Host Invite Formatting & WhatsApp Dispatch Utilities
  * Invite tokens and expirations are generated and validated exclusively on the backend.
  */
 
@@ -22,58 +22,71 @@ export function formatValidityLabel(validity) {
 }
 
 /**
- * Cleans phone number for WhatsApp wa.me link (digits only, no '+' or spaces)
+ * Cleans phone number for WhatsApp wa.me link (digits only with India 91 prefix for 10-digit numbers)
  */
 export function cleanPhoneNumberForWhatsApp(phone) {
-  return String(phone || "").replace(/\D/g, "");
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (digits.length === 10) {
+    return `91${digits}`;
+  }
+  return digits;
 }
 
 /**
  * Builds the official RoseSparke WhatsApp invitation message & wa.me URL
  */
 export function buildWhatsAppInviteUrl({ phone, cleanPhone, nameNote, inviteUrl, validity }) {
-  const targetPhone = cleanPhone || cleanPhoneNumberForWhatsApp(phone);
+  const targetPhone = cleanPhoneNumberForWhatsApp(cleanPhone || phone);
   const nameGreeting = nameNote ? ` *${nameNote.trim()}*` : "";
   const validityText = formatValidityLabel(validity);
+  const phoneLabel = phone ? ` (${phone})` : "";
 
-  const message = [
-    `✨ *RoseSparke Exclusive VIP Host Invitation* ✨`,
+  const lines = [
+    `✨ *RoseSparke Host Invitation* ✨`,
     ``,
-    `Hello${nameGreeting}! You have been personally invited by the RoseSparke Administration to onboard as a Verified Service Provider / Host.`,
+    `Hello${nameGreeting}! You have been invited by the RoseSparke Administration to onboard as a Host.`,
     ``,
-    `🔒 *Your Secure One-Click Activation Link:*`,
-    `${inviteUrl}`,
+    `🔒 *Your Secure Onboarding Link:*`,
+    `${inviteUrl || ""}`,
     ``,
     `💎 *Host Highlights:*`,
-    `• Instant real-time UPI & Bank direct payouts`,
-    `• Complete anonymity & high-paying VIP callers`,
-    `• Flexible online / offline shift freedom`,
+    `• Direct UPI & Bank payouts (subject to platform limits & review)`,
+    `• Private voice & video calling experience`,
+    `• Flexible online / offline shift availability`,
     ``,
-    `⚠️ *Security Notice:* This link is encrypted and strictly registered to your mobile number (${phone}). ${validityText}.`,
+    `⚠️ *Security Notice:* This invite link is registered to your mobile number${phoneLabel}. ${validityText}.`,
     ``,
-    `Tap the link above to complete your profile in 2 minutes and start earning! 🚀`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+    `Tap the link above to complete your profile and get started!`,
+  ];
 
+  const message = lines.join("\n");
   return `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`;
 }
 
 /**
- * Builds WhatsApp message with direct host login credentials
+ * Builds WhatsApp activation notice WITHOUT embedding plaintext PINs in URL query strings.
  */
-export function buildWhatsAppCredentialsUrl({ name, phone, pin, loginUrl }) {
+export function buildWhatsAppCredentialsUrl({ name, phone, loginUrl }) {
   const cleanPhone = cleanPhoneNumberForWhatsApp(phone);
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "";
+  const resolvedLoginUrl =
+    loginUrl && /^https?:\/\//i.test(loginUrl)
+      ? loginUrl
+      : `${origin}${loginUrl || "/host/login"}`;
+
   const message = [
-    `✨ *RoseSparke Creator Account Activated* ✨`,
+    `✨ *RoseSparke Host Account Activated* ✨`,
     ``,
-    `Hello ${name || "Creator"}! Your RoseSparke Host Workstation account is ready and activated.`,
+    `Hello ${name || "Host"}! Your RoseSparke Host Workstation account is ready and activated.`,
     ``,
-    `📱 *Registered Mobile:* ${phone}`,
-    `🔑 *Security PIN:* ${pin || "Set by Admin"}`,
-    `🌐 *Login Link:* ${loginUrl || "/host/login"}`,
+    `📱 *Registered Mobile:* ${phone || "Registered mobile"}`,
+    `🔑 *Security PIN:* Please use the PIN shared securely by your administrator.`,
+    `🌐 *Login Link:* ${resolvedLoginUrl}`,
     ``,
-    `Keep your PIN safe. You can log into your workstation anytime to start receiving calls! 🚀`,
+    `Keep your PIN private and update it from your Host Profile settings if needed.`,
   ].join("\n");
 
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;

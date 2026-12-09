@@ -15,8 +15,10 @@ export function useHostWebRTC({
   isHostOnline = false,
   activeSection = "calls",
   activeCallStatus = null,
+  activeCallId = null,
   onAvailabilityFeedback = null,
   onFatalDisconnect = null,
+  onUnmountActiveCall = null,
 } = {}) {
   const localVideoRef = useRef(null);
   const localStreamRef = useRef(null);
@@ -27,6 +29,16 @@ export function useHostWebRTC({
   const incomingOfferRef = useRef(null);
   const pendingIceCandidatesRef = useRef([]);
   const mediaConnectedCallIdRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const mediaRequestGenRef = useRef(0);
+  const activeCallIdRef = useRef(activeCallId);
+  activeCallIdRef.current = activeCallId;
+  const activeCallStatusRef = useRef(activeCallStatus);
+  activeCallStatusRef.current = activeCallStatus;
+  const isHostOnlineRef = useRef(isHostOnline);
+  isHostOnlineRef.current = isHostOnline;
+  const onUnmountActiveCallRef = useRef(onUnmountActiveCall);
+  onUnmountActiveCallRef.current = onUnmountActiveCall;
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraInUseConflict, setCameraInUseConflict] = useState(false);
@@ -93,6 +105,21 @@ export function useHostWebRTC({
       return null;
     }
 
+    const requestGen = ++mediaRequestGenRef.current;
+    const isStaleMediaRequest = () =>
+      !isMountedRef.current ||
+      mediaRequestGenRef.current !== requestGen ||
+      (!activeCallStatusRef.current && !isHostOnlineRef.current && audioOnlyOverride === null);
+
+    const stopStreamSafely = (streamToStop) => {
+      if (!streamToStop) return;
+      streamToStop.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+    };
+
     const effectiveAudioOnly =
       audioOnlyOverride !== null ? Boolean(audioOnlyOverride) : isAudioExperience;
 
@@ -108,12 +135,17 @@ export function useHostWebRTC({
 
       // Stop only existing video tracks
       if (localStreamRef.current) {
-        localStreamRef.current.getVideoTracks().forEach((vt) => vt.stop());
+        localStreamRef.current.getVideoTracks().forEach((vt) => {
+          try {
+            vt.stop();
+          } catch {}
+        });
       }
 
       let newStream = null;
+      let missingMicFallback = false;
 
-      // If in Audio Call mode, acquire only audio to avoid holding webcam lock
+      // If in Audio Call mode, acquire only audio to avoid holding camera lock
       if (effectiveAudioOnly) {
         if (existingAudioTrack) {
           existingAudioTrack.enabled = !isMutedRef.current;
@@ -121,7 +153,12 @@ export function useHostWebRTC({
           localStreamRef.current = newStream;
         } else {
           try {
-            newStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            const acquired = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            if (isStaleMediaRequest()) {
+              stopStreamSafely(acquired);
+              return null;
+            }
+            newStream = acquired;
             newStream.getAudioTracks().forEach((at) => {
               at.enabled = !isMutedRef.current;
             });
@@ -154,12 +191,14 @@ export function useHostWebRTC({
                 video: { facingMode: { ideal: facing } },
                 audio: false,
               });
+              missingMicFallback = true;
             } catch {
               try {
                 newStream = await navigator.mediaDevices.getUserMedia({
                   video: true,
                   audio: false,
                 });
+                missingMicFallback = true;
               } catch (err2) {
                 if (err2?.name === "NotReadableError") {
                   setCameraInUseConflict(true);
@@ -176,7 +215,11 @@ export function useHostWebRTC({
             audio: false,
           });
           const newVideoTrack = videoOnlyStream.getVideoTracks()[0];
-          newStream = new MediaStream([newVideoTrack, existingAudioTrack]);
+          if (newVideoTrack) {
+            newStream = new MediaStream([newVideoTrack, existingAudioTrack]);
+          } else {
+            stopStreamSafely(videoOnlyStream);
+          }
         } catch (err3) {
           if (err3?.name === "NotReadableError") {
             setCameraInUseConflict(true);
@@ -187,7 +230,11 @@ export function useHostWebRTC({
                 audio: false,
               });
               const newVideoTrack = videoOnlyStream.getVideoTracks()[0];
-              newStream = new MediaStream([newVideoTrack, existingAudioTrack]);
+              if (newVideoTrack) {
+                newStream = new MediaStream([newVideoTrack, existingAudioTrack]);
+              } else {
+                stopStreamSafely(videoOnlyStream);
+              }
             } catch (err4) {
               if (err4?.name === "NotReadableError") {
                 setCameraInUseConflict(true);
@@ -197,7 +244,30 @@ export function useHostWebRTC({
         }
       }
 
+      if (isStaleMediaRequest()) {
+        // Never stop an existingAudioTrack that belongs to an ongoing call; only stop newly acquired tracks
+        if (newStream) {
+          newStream.getTracks().forEach((t) => {
+            if (t !== existingAudioTrack) {
+              try {
+                t.stop();
+              } catch {}
+            }
+          });
+        }
+        return null;
+      }
+
       if (newStream) {
+        if (missingMicFallback && onAvailabilityFeedbackRef.current) {
+          onAvailabilityFeedbackRef.current(
+            {
+              message: "⚠️ Microphone unavailable. Callers may not hear your audio.",
+              type: "offline",
+            },
+            4500
+          );
+        }
         localStreamRef.current = newStream;
         newStream.getAudioTracks().forEach((at) => {
           at.enabled = !isMutedRef.current;
@@ -246,13 +316,19 @@ export function useHostWebRTC({
       return;
     }
 
+    const requestGen = ++mediaRequestGenRef.current;
+
     try {
       const existingAudioTrack = localStreamRef.current
         ?.getAudioTracks()
         ?.find((t) => t.readyState === "live");
 
       if (localStreamRef.current) {
-        localStreamRef.current.getVideoTracks().forEach((vt) => vt.stop());
+        localStreamRef.current.getVideoTracks().forEach((vt) => {
+          try {
+            vt.stop();
+          } catch {}
+        });
       }
 
       let videoOnlyStream = null;
@@ -266,6 +342,15 @@ export function useHostWebRTC({
           video: { facingMode: { ideal: nextFacingMode } },
           audio: false,
         });
+      }
+
+      if (!isMountedRef.current || mediaRequestGenRef.current !== requestGen) {
+        videoOnlyStream?.getTracks?.().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        return;
       }
 
       const newVideoTrack = videoOnlyStream?.getVideoTracks()?.[0];
@@ -516,7 +601,10 @@ export function useHostWebRTC({
     }
     if (remoteCallerStreamRef.current) {
       try {
-        remoteCallerStreamRef.current.getTracks().forEach((t) => t.stop());
+        remoteCallerStreamRef.current.getTracks().forEach((t) => {
+          t.onunmute = null;
+          t.stop();
+        });
       } catch {}
       remoteCallerStreamRef.current = null;
     }
@@ -616,11 +704,25 @@ export function useHostWebRTC({
   // Subscribe to WebRTC ICE-restart renegotiation offers & answers
   useEffect(() => {
     const unsubOffer = hostSocket.subscribeRenegotiateOffer((data) => {
+      if (
+        data?.callId &&
+        activeCallIdRef.current &&
+        String(data.callId) !== String(activeCallIdRef.current)
+      ) {
+        return;
+      }
       if (data?.offer && hostWebrtcRef.current) {
         hostWebrtcRef.current.handleRenegotiateOffer(data.offer);
       }
     });
     const unsubAnswer = hostSocket.subscribeRenegotiateAnswer((data) => {
+      if (
+        data?.callId &&
+        activeCallIdRef.current &&
+        String(data.callId) !== String(activeCallIdRef.current)
+      ) {
+        return;
+      }
       if (data?.answer && hostWebrtcRef.current) {
         hostWebrtcRef.current.handleRenegotiateAnswer(data.answer);
       }
@@ -633,7 +735,11 @@ export function useHostWebRTC({
 
   // Unmount cleanup (camera stays off in standby until explicitly previewed or accepting a call)
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      mediaRequestGenRef.current += 1;
+      onUnmountActiveCallRef.current?.();
       cleanupCallWebRTCRef.current();
     };
   }, []);

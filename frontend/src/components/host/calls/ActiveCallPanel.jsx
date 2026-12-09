@@ -6,7 +6,7 @@
  * Includes host menu, camera preview, draggable PiP, and fullscreen mode.
  */
 
-import React from "react";
+import React, { useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -33,7 +33,7 @@ import {
 import { DEFAULT_APP_AVATAR } from "../../../utils/imageUpload";
 
 import { triggerHaptic } from "../../../utils/haptics";
-import { callPricing } from "../../../config/pricing";
+import { useRoseSparkeStore } from "../../../context/RoseSparkeStore";
 import { formatDurationHHMMSS } from "../../../services/host/hostCallService";
 
 export function ActiveCallPanel({
@@ -71,7 +71,6 @@ export function ActiveCallPanel({
   hostTopMenuOpen,
   setHostTopMenuOpen,
   hostTopMenuRef,
-  formattedTodayEarnings,
   onSwitchSection,
   onToggleOnline,
   onOpenPhotoModal,
@@ -81,12 +80,29 @@ export function ActiveCallPanel({
   // Bottom Controls
   children,
 }) {
+  const { callPricing } = useRoseSparkeStore();
   const hostName = activeHost?.name || "Host";
   const hostOnline = Boolean(isHostOnline);
   const callerName = activeCallEvent?.callerName || "Caller";
+  const walletBalanceNum = Number(activeHost?.walletBalance);
+  const formattedWalletBalance = (
+    Number.isFinite(walletBalanceNum) && walletBalanceNum > 0 ? walletBalanceNum : 0
+  ).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const hasPin = activeHost?.hasPin !== false;
 
   const avatarSrc =
     activeHostAvatar || DEFAULT_APP_AVATAR;
+
+  const attachPipLocalVideo = useCallback(
+    (element) => {
+      const stream = localStreamRef?.current;
+      if (element && stream && element.srcObject !== stream) {
+        element.srcObject = stream;
+        element.play()?.catch(() => {});
+      }
+    },
+    [localStreamRef]
+  );
 
   const callDuration =
     activeCallEvent?.status === "connected"
@@ -138,11 +154,12 @@ export function ActiveCallPanel({
   };
 
   const handleAvatarError = (event) => {
+    event.currentTarget.onerror = null;
     event.currentTarget.src = DEFAULT_APP_AVATAR;
   };
 
   const renderHostTopMenu = () => (
-    <div className="absolute right-0 top-full z-50 mt-2 w-48 space-y-1 rounded-2xl border border-fuchsia-500/80 bg-[#0e071e]/95 p-2 text-left shadow-[0_12px_40px_rgba(217,70,239,0.45),0_0_25px_rgba(0,0,0,0.9)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 sm:w-52">
+    <div className="absolute right-0 top-full z-50 mt-2 w-48 space-y-1 rounded-2xl border border-fuchsia-500/80 bg-[#0e071e]/95 p-2 text-left shadow-[0_12px_40px_rgba(217,70,239,0.45),0_0_25px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:w-52">
       {/* Host Profile */}
       <div className="flex items-center gap-2.5 px-2.5 py-1.5">
         <div className="relative shrink-0">
@@ -184,7 +201,7 @@ export function ActiveCallPanel({
         </div>
 
         <span className="text-xs font-black tracking-tight text-[#10b981]">
-          ₹{formattedTodayEarnings}
+          ₹{formattedWalletBalance}
         </span>
       </button>
 
@@ -251,7 +268,7 @@ export function ActiveCallPanel({
         </div>
 
         <span className="rounded border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
-          {activeHost?.pin ? "••••" : "Not Set"}
+          {hasPin ? "••••" : "Not Set"}
         </span>
       </button>
 
@@ -321,7 +338,13 @@ export function ActiveCallPanel({
 
   const renderCallStatus = (type) => (
     <div className="flex items-center gap-2 rounded-full border border-white/20 bg-black/60 px-3.5 py-1.5 text-xs font-bold text-white shadow-xl backdrop-blur-md">
-      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
+      <span
+        className={`h-2 w-2 shrink-0 rounded-full ${
+          hostOnline
+            ? "animate-pulse bg-emerald-400 shadow-[0_0_8px_#10b981]"
+            : "bg-zinc-500"
+        }`}
+      />
 
       {type === "audio" ? (
         <Activity className="h-3.5 w-3.5 text-teal-400" />
@@ -342,7 +365,7 @@ export function ActiveCallPanel({
   );
 
   const renderOfflineScreen = (type) => (
-    <div className="relative z-10 my-auto flex flex-col items-center justify-center space-y-4 py-4 text-center animate-in fade-in">
+    <div className="relative z-10 my-auto flex flex-col items-center justify-center space-y-4 py-4 text-center">
       <div className="flex h-24 w-24 items-center justify-center rounded-full border-2 border-zinc-700/60 bg-zinc-900/90 shadow-xl">
         <Moon className="h-10 w-10 text-zinc-400" />
       </div>
@@ -372,7 +395,7 @@ export function ActiveCallPanel({
   );
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col animate-in fade-in duration-200">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col">
       {isAudioExperience ? (
         /* AUDIO CALL WORKSTATION */
         <div className="relative flex h-full min-h-0 w-full flex-1 flex-col rounded-[28px] bg-gradient-to-br from-cyan-400 via-teal-400 to-fuchsia-500 p-[1.5px] shadow-[0_0_30px_rgba(6,182,212,0.3)]">
@@ -384,7 +407,13 @@ export function ActiveCallPanel({
             {/* Top Bar */}
             <div className="relative z-20 flex items-center justify-between">
               <div className="flex items-center gap-2 rounded-full border border-teal-500/35 bg-black/60 px-3.5 py-1.5 text-xs font-bold text-white shadow-xl backdrop-blur-md">
-                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    hostOnline
+                      ? "animate-pulse bg-emerald-400 shadow-[0_0_8px_#10b981]"
+                      : "bg-zinc-500"
+                  }`}
+                />
 
                 <Activity className="h-3.5 w-3.5 text-teal-400" />
 
@@ -480,6 +509,28 @@ export function ActiveCallPanel({
                             : "Audio Line Active • Standby"}
                     </span>
                   </div>
+
+                  {activeCallEvent?.status === "ringing" &&
+                    (() => {
+                      const inrRate = Number(
+                        activeCallEvent.hostEarningsPerMin ?? callPricing?.audioHostPerMinute
+                      );
+                      const coinRate = Number(
+                        activeCallEvent.coinsPerMin ??
+                          activeCallEvent.ratePerMin ??
+                          callPricing?.audioCoinsPerMinute
+                      );
+                      const hasInr = Number.isFinite(inrRate) && inrRate > 0;
+                      const hasCoins = Number.isFinite(coinRate) && coinRate > 0;
+                      if (!hasInr && !hasCoins) return null;
+                      return (
+                        <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-3 py-1 text-[11px] font-bold text-emerald-300">
+                          {hasInr && <span>Earn ~₹{inrRate.toFixed(2)}/min</span>}
+                          {hasInr && hasCoins && <span className="text-emerald-400/60">•</span>}
+                          {hasCoins && <span className="text-amber-200">{coinRate}c/min</span>}
+                        </div>
+                      );
+                    })()}
                 </div>
               </div>
             )}
@@ -506,7 +557,7 @@ export function ActiveCallPanel({
             {/* Main Video Feed */}
             <div className="absolute inset-0 z-0 flex items-center justify-center overflow-hidden bg-black">
               {!hostOnline ? (
-                <div className="flex h-full w-full flex-col items-center justify-center space-y-4 bg-gradient-to-b from-[#120722] via-[#080814] to-[#04040a] p-6 text-center animate-in fade-in">
+                <div className="flex h-full w-full flex-col items-center justify-center space-y-4 bg-gradient-to-b from-[#120722] via-[#080814] to-[#04040a] p-6 text-center">
                   <div className="flex h-24 w-24 items-center justify-center rounded-full border-2 border-zinc-700/60 bg-zinc-900/90 shadow-xl">
                     <Moon className="h-10 w-10 text-zinc-400" />
                   </div>
@@ -517,7 +568,7 @@ export function ActiveCallPanel({
                     </h4>
 
                     <p className="mx-auto max-w-xs text-xs text-zinc-400">
-                      You are currently Offline. Turn online to receive video calls from clients.
+                      You are currently Offline. Turn Online to receive video calls from clients.
                     </p>
                   </div>
 
@@ -532,7 +583,7 @@ export function ActiveCallPanel({
                 </div>
               ) : activeCallEvent?.status === "ringing" ? (
                 /* Incoming Video Call */
-                <div className="relative flex h-full w-full flex-col items-center justify-center space-y-4 bg-gradient-to-b from-[#180829] via-[#0d071b] to-[#06040e] p-6 text-center animate-in fade-in">
+                <div className="relative flex h-full w-full flex-col items-center justify-center space-y-4 bg-gradient-to-b from-[#180829] via-[#0d071b] to-[#06040e] p-6 text-center">
                   <div className="relative">
                     <div className="pointer-events-none absolute -inset-6 animate-ping rounded-full border-2 border-emerald-400/40" />
                     <div className="pointer-events-none absolute -inset-3 animate-pulse rounded-full border-2 border-teal-400/60" />
@@ -686,7 +737,7 @@ export function ActiveCallPanel({
 
                         <p className="max-w-[240px] text-[11px] text-gray-400">
                           {cameraInUseConflict
-                            ? "Webcam is currently open in another browser tab or app. Close it there, then retry."
+                            ? "Camera is currently open in another browser tab or app. Close it there, then retry."
                             : "Camera is ready to accept incoming video calls from Discover."}
                         </p>
                       </div>
@@ -740,13 +791,13 @@ export function ActiveCallPanel({
               </div>
             </div>
 
-            {/* Picture-in-Picture */}
+            {/* Picture-in-Picture (contained inside video card frame) */}
             {activeCallEvent?.status === "connected" && (
               <div
                 onMouseDown={handlePipMouseDown}
                 onTouchStart={handlePipTouchStart}
                 style={pipPosition ? { left: `${pipPosition.x}px`, top: `${pipPosition.y}px` } : undefined}
-                className={`${pipPosition ? "fixed" : "absolute right-3.5 top-14"} z-25 h-32 w-24 cursor-grab overflow-hidden rounded-2xl border-2 border-fuchsia-500/60 bg-black/90 shadow-2xl active:cursor-grabbing`}
+                className={`${pipPosition ? "absolute" : "absolute right-3.5 top-14"} z-25 h-32 w-24 cursor-grab touch-none overflow-hidden rounded-2xl border-2 border-fuchsia-500/60 bg-black/90 shadow-2xl active:cursor-grabbing`}
                 title="Drag self preview"
               >
                 {isVideoOff ? (
@@ -775,21 +826,7 @@ export function ActiveCallPanel({
                 ) : (
                   <div className="relative h-full w-full">
                     <video
-                      ref={(element) => {
-                        const stream = localStreamRef?.current;
-
-                        if (
-                          element &&
-                          stream &&
-                          element.srcObject !== stream
-                        ) {
-                          element.srcObject = stream;
-
-                          const playPromise = element.play();
-
-                          playPromise?.catch(() => {});
-                        }
-                      }}
+                      ref={attachPipLocalVideo}
                       autoPlay
                       playsInline
                       muted

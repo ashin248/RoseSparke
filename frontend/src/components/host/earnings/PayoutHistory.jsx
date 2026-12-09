@@ -8,9 +8,9 @@
 
 import React from "react";
 import { X, Building2, Check, AlertTriangle, ShieldCheck } from "lucide-react";
+import { UPI_VPA_REGEX } from "../../../utils/payoutValidation";
 
 const DEFAULT_MIN_WITHDRAWAL_AMOUNT = 300;
-const UPI_VPA_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
 
 const formatCurrency = (value) => {
   const amount = Number(value);
@@ -75,6 +75,9 @@ export function PayoutHistory({
         : "")
   ).trim();
   const resolvedBank = String(activeHost?.bankAccount || "").trim();
+  const maskedBankDisplay = resolvedBank
+    ? `••••${String(activeHost?.bankAccountLast4 || resolvedBank.slice(-4)).slice(-4)}`
+    : "";
   const preferUpi = activeHost?.preferredPayoutMethod === "upi" && Boolean(resolvedUpi);
 
   const hasPayoutDestination = Boolean(resolvedBank) || Boolean(resolvedUpi);
@@ -143,8 +146,9 @@ export function PayoutHistory({
   };
 
   const quickPresets = [minWithdraw, 500, 1000].filter(
-    (v, idx, arr) => v <= maxWithdrawable && arr.indexOf(v) === idx
+    (v, idx, arr) => v >= minWithdraw && v <= maxWithdrawable && arr.indexOf(v) === idx
   );
+  const willQueueForReview = autoPayoutsPaused || exceedsDailyAutoLimit;
 
   return (
     <>
@@ -155,7 +159,7 @@ export function PayoutHistory({
           role="presentation"
         >
           <div
-            className="max-w-sm w-full bg-[#070712] border border-pink-500/40 rounded-3xl p-5 shadow-2xl relative animate-in zoom-in-95 duration-200 space-y-3.5 max-h-[90vh] overflow-y-auto"
+            className="max-w-sm w-full bg-[#070712] border border-pink-500/40 rounded-3xl p-5 shadow-2xl relative space-y-3.5 max-h-[90vh] overflow-y-auto"
             role="dialog"
             aria-modal="true"
             aria-labelledby="withdraw-modal-title"
@@ -224,8 +228,8 @@ export function PayoutHistory({
 
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-white font-bold truncate">
-                  {!preferUpi && resolvedBank
-                    ? `Bank Account: ••••${resolvedBank.slice(-4)}${
+                  {!preferUpi && maskedBankDisplay
+                    ? `Bank Account: ${maskedBankDisplay}${
                         activeHost?.ifsc ? ` (${activeHost.ifsc})` : ""
                       }`
                     : resolvedUpi
@@ -324,9 +328,13 @@ export function PayoutHistory({
                   !hasPayoutDestination ||
                   typeof onRequestPayoutSubmit !== "function"
                 }
-                className="w-full py-2.5 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs shadow-lg shadow-orange-950/60 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs shadow-lg shadow-orange-950/60 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
-                {isSubmittingPayout ? "Transferring..." : "Confirm Instant Transfer"}
+                {isSubmittingPayout
+                  ? "Submitting..."
+                  : willQueueForReview
+                  ? "Submit for Admin Review"
+                  : "Confirm Instant Transfer"}
               </button>
             </form>
           </div>
@@ -340,16 +348,19 @@ export function PayoutHistory({
           role="presentation"
         >
           <div
-            className="max-w-sm w-full bg-[#070712] border border-purple-500/40 rounded-3xl p-5 shadow-2xl relative animate-in zoom-in-95 duration-200 space-y-3.5 max-h-[90vh] overflow-y-auto"
+            className="max-w-sm w-full bg-[#070712] border border-purple-500/40 rounded-3xl p-5 shadow-2xl relative space-y-3.5 max-h-[90vh] overflow-y-auto"
             role="dialog"
             aria-modal="true"
             aria-labelledby="edit-payout-modal-title"
           >
             <button
               type="button"
-              onClick={() => setShowEditPayoutModal?.(false)}
+              disabled={isSavingPayout}
+              onClick={() => {
+                if (!isSavingPayout) setShowEditPayoutModal?.(false);
+              }}
               aria-label="Close payout details"
-              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white transition-colors"
+              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white transition-colors disabled:opacity-40 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -483,8 +494,8 @@ export function PayoutHistory({
                       type="text"
                       inputMode="numeric"
                       placeholder={
-                        resolvedBank
-                          ? `Keep saved (${resolvedBank}) or enter new 9-18 digits`
+                        maskedBankDisplay
+                          ? `Keep saved (${maskedBankDisplay}) or enter new 9-18 digits`
                           : "Enter 9-18 digit account number"
                       }
                       value={editBankAccount ?? ""}
@@ -493,9 +504,9 @@ export function PayoutHistory({
                       autoComplete="off"
                       className="w-full bg-[#0a0a1a] border border-white/15 focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none transition-colors font-mono"
                     />
-                    {resolvedBank && (
+                    {maskedBankDisplay && (
                       <span className="text-[10px] text-gray-400 mt-1 block">
-                        Saved: {resolvedBank} — leave blank to keep this account number when editing Name or IFSC.
+                        Saved: {maskedBankDisplay} — leave blank to keep this account number when editing Name or IFSC.
                       </span>
                     )}
                   </div>
@@ -511,7 +522,7 @@ export function PayoutHistory({
                     <input
                       id="payout-ifsc"
                       type="text"
-                      placeholder="e.g., UBIN0567035"
+                      placeholder="e.g., SBIN0001234"
                       value={editIfsc ?? ""}
                       onChange={(event) => setEditIfsc?.(event.target.value.toUpperCase())}
                       required

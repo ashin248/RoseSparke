@@ -20,9 +20,9 @@ export default function HistorySection({
 }) {
   const sortedItems = sortHistoryItems(items);
 
-  const availableCount = sortedItems.filter((i) => i.online && !i.isBusy).length;
-  const busyCount = sortedItems.filter((i) => i.online && i.isBusy).length;
-  const offlineCount = sortedItems.filter((i) => !i.online).length;
+  const availableCount = sortedItems.filter((i) => Boolean(i.isOnline ?? i.online) && !i.isBusy).length;
+  const busyCount = sortedItems.filter((i) => Boolean(i.isOnline ?? i.online) && Boolean(i.isBusy)).length;
+  const offlineCount = sortedItems.filter((i) => !(i.isOnline ?? i.online)).length;
 
   return (
     <div className="w-full space-y-3">

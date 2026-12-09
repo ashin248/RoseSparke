@@ -1,8 +1,16 @@
 export const DEFAULT_APP_AVATAR = "/rosesparke.logoMain.png";
 
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
 /**
- * Resolves an avatar/profile image URL, replacing missing values or legacy
- * stock placeholder URLs with the RoseSparke app icon.
+ * Resolves an avatar/profile image URL, replacing missing values, unsafe
+ * protocols, or legacy stock placeholder URLs with the RoseSparke app icon.
  */
 export function resolveAvatarSrc(src) {
   const trimmed = typeof src === "string" ? src.trim() : "";
@@ -11,6 +19,7 @@ export function resolveAvatarSrc(src) {
   }
   const lower = trimmed.toLowerCase();
   if (
+    trimmed.startsWith("//") ||
     lower.startsWith("javascript:") ||
     lower.startsWith("vbscript:") ||
     lower.startsWith("data:image/svg+xml") ||
@@ -30,8 +39,8 @@ export function resolveAvatarSrc(src) {
 }
 
 /**
- * Validates and compresses a user-selected image File into a lightweight
- * Data URL so it fits comfortably in localStorage and MongoDB payloads.
+ * Validates and compresses a user-selected raster image File into a lightweight
+ * Data URL. Blocks SVGs and non-image payloads for XSS safety.
  */
 export function compressImageFileToDataUrl(
   file,
@@ -42,8 +51,9 @@ export function compressImageFileToDataUrl(
       reject(new Error("No image file selected."));
       return;
     }
-    if (file.type && !file.type.startsWith("image/")) {
-      reject(new Error("Please choose a valid image file (PNG, JPG, WEBP)."));
+    const normalizedType = String(file.type || "").toLowerCase();
+    if (!normalizedType || !ALLOWED_IMAGE_MIME_TYPES.has(normalizedType)) {
+      reject(new Error("Please choose a valid image file (PNG, JPG, WEBP, or GIF)."));
       return;
     }
     if (file.size > maxInputBytes) {
@@ -55,19 +65,22 @@ export function compressImageFileToDataUrl(
     reader.onerror = () => reject(new Error("Failed to read image file."));
     reader.onload = () => {
       const rawDataUrl = reader.result;
-      if (typeof rawDataUrl !== "string") {
-        reject(new Error("Invalid image data."));
+      if (
+        typeof rawDataUrl !== "string" ||
+        !/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)
+      ) {
+        reject(new Error("Invalid or unsupported image data."));
         return;
       }
 
-      // Preserve animated GIFs directly if compact (SVGs blocked for XSS safety)
-      if (file.type === "image/gif" && file.size < 350 * 1024) {
+      // Preserve animated GIFs directly if compact
+      if (normalizedType === "image/gif" && file.size < 350 * 1024) {
         resolve(rawDataUrl);
         return;
       }
 
       const img = new Image();
-      img.onerror = () => resolve(rawDataUrl);
+      img.onerror = () => reject(new Error("Unable to decode the selected image file."));
       img.onload = () => {
         try {
           const width = img.naturalWidth || img.width || maxSize;
@@ -81,17 +94,22 @@ export function compressImageFileToDataUrl(
           canvas.height = targetH;
           const ctx = canvas.getContext("2d");
           if (!ctx) {
-            resolve(rawDataUrl);
+            reject(new Error("Image processing is unavailable in this browser."));
             return;
           }
           ctx.drawImage(img, 0, 0, targetW, targetH);
-          const outputType = file.type === "image/png" && rawDataUrl.length < 180 * 1024
-            ? "image/png"
-            : "image/jpeg";
+          const outputType =
+            normalizedType === "image/png" && rawDataUrl.length < 180 * 1024
+              ? "image/png"
+              : "image/jpeg";
           const compressed = canvas.toDataURL(outputType, quality);
-          resolve(compressed || rawDataUrl);
+          if (!compressed || !/^data:image\/(png|jpeg);base64,/i.test(compressed)) {
+            reject(new Error("Failed to encode compressed image."));
+            return;
+          }
+          resolve(compressed);
         } catch {
-          resolve(rawDataUrl);
+          reject(new Error("Failed to process image file."));
         }
       };
       img.src = rawDataUrl;

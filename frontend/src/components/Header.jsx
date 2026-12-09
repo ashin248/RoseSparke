@@ -31,6 +31,7 @@ export default function Header({
   availableLanguages = [],
   onOpenStore,
   onDownloadApp,
+  onNicknameUpdated,
 }) {
   const navigate = useNavigate();
   const { logoutUser } = useRoseSparkeStore();
@@ -49,7 +50,10 @@ export default function Header({
   const userEmail = currentUser?.email || "";
   const languageLabel =
     currentLanguage?.label || currentLanguage?.name || "Language";
-  const languageCode = currentLanguage?.code || "EN";
+  const languageCode = (currentLanguage?.code || "EN").slice(0, 2).toUpperCase();
+  const isVerifiedAccount = Boolean(
+    currentUser?.isVerified || currentUser?.emailVerified
+  );
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -177,12 +181,18 @@ export default function Header({
                 </button>
 
                 {profileMenuOpen && (
-                  <div className="absolute right-0 z-50 mt-2 w-56 animate-in zoom-in-95 fade-in duration-150 rounded-2xl border border-white/15 bg-[#0F0F22]/98 py-2 shadow-2xl backdrop-blur-2xl">
+                  <div className="absolute right-0 z-50 mt-2 w-56 rounded-2xl border border-white/15 bg-[#0F0F22]/98 py-2 shadow-2xl backdrop-blur-2xl">
                     <div className="border-b border-white/10 px-3 pb-2">
-                      <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-                        <ShieldCheck className="h-3 w-3 shrink-0 text-cyan-400" />
-                        Verified Account
-                      </span>
+                      {isVerifiedAccount ? (
+                        <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+                          <ShieldCheck className="h-3 w-3 shrink-0 text-cyan-400" />
+                          Verified Account
+                        </span>
+                      ) : (
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                          Member Account
+                        </span>
+                      )}
 
                       <span className="mt-0.5 block truncate text-sm font-bold text-white">
                         {userName}
@@ -287,9 +297,9 @@ export default function Header({
                 </button>
 
                 {langDropdownOpen && (
-                  <div className="absolute right-0 z-50 mt-2 max-h-72 w-56 animate-in zoom-in-95 fade-in duration-150 overflow-y-auto rounded-2xl border border-white/15 bg-[#0F0F22]/98 py-1.5 shadow-2xl backdrop-blur-2xl">
+                  <div className="absolute right-0 z-50 mt-2 max-h-72 w-56 overflow-y-auto rounded-2xl border border-white/15 bg-[#0F0F22]/98 py-1.5 shadow-2xl backdrop-blur-2xl">
                     <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/5 bg-[#0F0F22] px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                      <span>Select Language</span>
+                      <span>Sort Hosts by Language</span>
                       <span className="font-mono text-cyan-400">
                         ({availableLanguages.length})
                       </span>
@@ -303,12 +313,11 @@ export default function Header({
                       availableLanguages.map((language) => {
                         const isSelected =
                           currentLanguage?.name?.toLowerCase() ===
-                            language.name?.toLowerCase() ||
-                          currentLanguage?.code === language.code;
+                          language.name?.toLowerCase();
 
                         return (
                           <button
-                            key={language.code || language.name}
+                            key={language.name}
                             type="button"
                             onClick={() => handleSelectLang(language)}
                             className={`flex w-full cursor-pointer items-center justify-between px-3.5 py-2 text-left text-xs transition-colors ${
@@ -405,6 +414,7 @@ export default function Header({
       {showEditNicknameModal && (
         <EditNicknameModal
           onClose={() => setShowEditNicknameModal(false)}
+          onSuccess={onNicknameUpdated}
         />
       )}
     </>

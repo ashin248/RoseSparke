@@ -21,10 +21,12 @@ export function HostNavigation({
       "both"
   ).toLowerCase();
 
-  const isAudioActive = currentPref.includes("audio");
-  const isVideoActive =
-    !isAudioActive && currentPref.includes("video");
-  const isBothActive = !isAudioActive && !isVideoActive;
+  const hasAudio = currentPref.includes("audio") || currentPref.includes("voice");
+  const hasVideo = currentPref.includes("video");
+  const isBothActive =
+    currentPref.includes("both") || (hasAudio && hasVideo) || (!hasAudio && !hasVideo);
+  const isAudioActive = !isBothActive && hasAudio;
+  const isVideoActive = !isBothActive && hasVideo;
 
   const handleModeSelect = (mode) => {
     triggerHaptic(15);

@@ -69,18 +69,13 @@ export function HostProfileCard({
       <div className="flex items-center gap-4">
         <div className="relative shrink-0">
           <img
+            key={activeHostAvatar || DEFAULT_APP_AVATAR}
             src={activeHostAvatar || DEFAULT_APP_AVATAR}
             alt={`${hostName} profile`}
             className="h-16 w-16 rounded-full object-cover shadow-lg ring-2 ring-fuchsia-500/60"
             onError={(event) => {
-              const image = event.currentTarget;
-
-              if (image.dataset.fallbackApplied === "true") {
-                return;
-              }
-
-              image.dataset.fallbackApplied = "true";
-              image.src = DEFAULT_APP_AVATAR;
+              event.currentTarget.onerror = null;
+              event.currentTarget.src = DEFAULT_APP_AVATAR;
             }}
           />
 

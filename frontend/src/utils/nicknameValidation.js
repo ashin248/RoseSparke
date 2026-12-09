@@ -40,7 +40,6 @@ const RESERVED_NICKNAME_EXACT = new Set([
 ]);
 
 const RESERVED_NICKNAME_SUBSTRINGS = [
-  "admin",
   "support",
   "rosesparke",
   "moderator",
@@ -86,7 +85,7 @@ export function validateNicknameClient(rawValue) {
     return {
       valid: false,
       code: "NICKNAME_REQUIRED",
-      message: "Please choose a nickname to register.",
+      message: "Please choose a nickname.",
     };
   }
   if (!NICKNAME_REGEX.test(clean)) {
@@ -104,6 +103,7 @@ export function validateNicknameClient(rawValue) {
   const isReserved =
     RESERVED_NICKNAME_EXACT.has(lower) ||
     RESERVED_NICKNAME_EXACT.has(compact) ||
+    /^admin\d*$|^admin_|_admin\d*$/i.test(lower) ||
     RESERVED_NICKNAME_SUBSTRINGS.some((word) => compact.includes(word)) ||
     tokens.some((token) => {
       const strippedDigits = token.replace(/\d+$/, "");

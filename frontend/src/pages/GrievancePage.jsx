@@ -13,8 +13,14 @@ import { fetchApi } from "../utils/apiClient";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
 
 export default function GrievancePage() {
-  const { authUser, currentHost } = useRoseSparkeStore();
-  const backTarget = currentHost?.id ? "/host/dashboard" : authUser?.id ? "/" : "/auth";
+  const { authUser, currentHost, adminSession } = useRoseSparkeStore();
+  const backTarget = adminSession?.isAuthenticated
+    ? "/admin/dashboard"
+    : currentHost?.id
+    ? "/host/dashboard"
+    : authUser?.id
+    ? "/"
+    : "/auth";
   const [formData, setFormData] = useState({
     complainantName: "",
     complainantEmail: "",
@@ -41,8 +47,14 @@ export default function GrievancePage() {
     e.preventDefault();
     setErrorMsg("");
 
-    if (!formData.complainantEmail.trim() || !formData.description.trim()) {
-      setErrorMsg("Please provide your email address and a description of the grievance.");
+    const cleanEmail = formData.complainantEmail.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg("Please enter a valid contact email address.");
+      return;
+    }
+
+    if (!formData.description.trim()) {
+      setErrorMsg("Please provide a description of the grievance.");
       return;
     }
 
@@ -168,7 +180,7 @@ export default function GrievancePage() {
 
         {/* Submission Result Success State */}
         {submissionResult ? (
-          <div className="p-8 rounded-3xl bg-emerald-950/30 border border-emerald-500/40 text-center space-y-4 animate-in fade-in zoom-in-95 duration-200">
+          <div className="p-8 rounded-3xl bg-emerald-950/30 border border-emerald-500/40 text-center space-y-4">
             <div className="w-14 h-14 rounded-full bg-emerald-500/20 border border-emerald-500/40 mx-auto flex items-center justify-center text-emerald-400 shadow-xl">
               <FileCheck2 className="w-7 h-7" />
             </div>
@@ -198,7 +210,7 @@ export default function GrievancePage() {
                 Submit Another Report
               </button>
               <Link
-                to="/"
+                to={backTarget}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
               >
                 Return to RoseSparke
@@ -228,21 +240,25 @@ export default function GrievancePage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-gray-300">Your Full Name (Optional)</label>
+                <label htmlFor="grievance-name" className="text-xs font-medium text-gray-300">
+                  Your Full Name (Optional)
+                </label>
                 <input
+                  id="grievance-name"
                   type="text"
                   value={formData.complainantName}
                   onChange={(e) => setFormData({ ...formData, complainantName: e.target.value })}
-                  placeholder="e.g. Rahul Sharma"
+                  placeholder="Enter your name"
                   className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-violet-500"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-gray-300">
+                <label htmlFor="grievance-email" className="text-xs font-medium text-gray-300">
                   Contact Email <span className="text-rose-400">*</span>
                 </label>
                 <input
+                  id="grievance-email"
                   type="email"
                   required
                   value={formData.complainantEmail}
@@ -255,8 +271,11 @@ export default function GrievancePage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-gray-300">Incident Category</label>
+                <label htmlFor="grievance-category" className="text-xs font-medium text-gray-300">
+                  Incident Category
+                </label>
                 <select
+                  id="grievance-category"
                   value={formData.incidentType}
                   onChange={(e) => setFormData({ ...formData, incidentType: e.target.value })}
                   className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-violet-500"
@@ -270,10 +289,11 @@ export default function GrievancePage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-gray-300">
+                <label htmlFor="grievance-reported-id" className="text-xs font-medium text-gray-300">
                   Reported User ID / Nickname / Phone (if known)
                 </label>
                 <input
+                  id="grievance-reported-id"
                   type="text"
                   value={formData.reportedUserId}
                   onChange={(e) => setFormData({ ...formData, reportedUserId: e.target.value })}
@@ -284,10 +304,11 @@ export default function GrievancePage() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-gray-300">
+              <label htmlFor="grievance-description" className="text-xs font-medium text-gray-300">
                 Detailed Statement of Grievance <span className="text-rose-400">*</span>
               </label>
               <textarea
+                id="grievance-description"
                 required
                 rows={4}
                 value={formData.description}
@@ -328,7 +349,7 @@ export default function GrievancePage() {
             Legal Disclaimer regarding Section 79 Intermediary Status:
           </p>
           <p>
-            RoseSparke does not originate transmissions, select recipients, or alter user audiovisual streams. Real-time media streams are encrypted point-to-point via WebRTC DTLS-SRTP and are never recorded on intermediary servers. Pursuant to Rule 3(1)(h), access logs and transaction metadata are preserved for 180 days to aid law enforcement investigations.
+            RoseSparke does not originate transmissions, select recipients, or alter user audiovisual streams. Real-time media streams are encrypted in transit via WebRTC DTLS-SRTP (direct or via TURN relay) and are never recorded on intermediary servers. Pursuant to Rule 3(1)(h), access logs and transaction metadata are preserved for 180 days to aid lawful investigations.
           </p>
         </div>
       </main>

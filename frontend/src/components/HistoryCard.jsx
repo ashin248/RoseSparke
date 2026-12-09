@@ -1,6 +1,6 @@
 
 import React from "react";
-import { Phone, Video, ArrowUpRight } from "lucide-react";
+import { Phone, Video, ArrowUpRight, ArrowDownLeft, PhoneMissed } from "lucide-react";
 
 import { triggerHaptic } from "../utils/haptics";
 import {
@@ -17,9 +17,23 @@ export default function HistoryCard({
 }) {
   if (!item) return null;
 
-  const isAvailable = Boolean(item.online && !item.isBusy);
-  const isBusy = Boolean(item.online && item.isBusy);
-  const isOffline = !item.online;
+  const hostName = item.name || item.hostName || "Host";
+  const isOnline = Boolean(item.isOnline ?? item.online);
+  const isAvailable = isOnline && !item.isBusy;
+  const isBusy = isOnline && Boolean(item.isBusy);
+  const isOffline = !isOnline;
+
+  const rawPref = String(
+    item.servicePreference || item.serviceType || "Both"
+  ).toLowerCase();
+  const hasAudioPref = rawPref.includes("audio") || rawPref.includes("voice");
+  const hasVideoPref = rawPref.includes("video");
+  const isBoth = rawPref.includes("both") || (!hasAudioPref && !hasVideoPref);
+  const allowsAudio = isBoth || hasAudioPref;
+  const allowsVideo = isBoth || hasVideoPref;
+
+  const isMissed = item.status === "missed" || item.type === "missed";
+  const isIncoming = item.type === "incoming";
 
   const statusLabel = isAvailable
     ? "Available"
@@ -44,15 +58,25 @@ export default function HistoryCard({
     triggerHaptic(15);
 
     if (isOffline) {
-      showToast?.(`${item.name} is currently offline`, "info");
+      showToast?.(`${hostName} is currently offline.`, "info");
       return;
     }
 
     if (isBusy) {
       showToast?.(
-        `${item.name} is currently on another call (Line Busy)`,
+        `${hostName} is currently on another call (Line Busy).`,
         "warning"
       );
+      return;
+    }
+
+    if (callType === "audio" && !allowsAudio) {
+      showToast?.(`${hostName} is currently accepting Video calls only.`, "warning");
+      return;
+    }
+
+    if (callType === "video" && !allowsVideo) {
+      showToast?.(`${hostName} is currently accepting Audio calls only.`, "warning");
       return;
     }
 
@@ -100,13 +124,13 @@ export default function HistoryCard({
         typeof onSelectItem === "function" ? "cursor-pointer" : ""
       }`}
     >
-      {/* Avatar and User Information */}
+      {/* Avatar and Host Information */}
       <div className="flex min-w-0 items-center gap-3">
         <div className="relative shrink-0">
           <img
             src={avatarSrc}
             onError={handleAvatarError}
-            alt={item.name || "User"}
+            alt={hostName}
             className={`h-12 w-12 rounded-full object-cover ring-1 ring-cyan-500/20 ${
               isOffline ? "grayscale opacity-60" : ""
             }`}
@@ -120,7 +144,7 @@ export default function HistoryCard({
         <div className="min-w-0 text-left">
           <div className="flex min-w-0 items-center gap-2">
             <h4 className="truncate text-sm font-semibold tracking-wide text-white">
-              {item.name}
+              {hostName}
               {item.age != null ? `, ${item.age}` : ""}
             </h4>
 
@@ -132,7 +156,13 @@ export default function HistoryCard({
           </div>
 
           <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-gray-400">
-            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            {isMissed ? (
+              <PhoneMissed className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            ) : isIncoming ? (
+              <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            ) : (
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            )}
 
             <span className="truncate">
               {item.time || ""}
@@ -147,13 +177,13 @@ export default function HistoryCard({
         <button
           type="button"
           onClick={(event) => handleCall(event, "audio")}
-          aria-disabled={!isAvailable}
-          title={`Call ${item.name} again`}
-          aria-label={`Audio call ${item.name}`}
+          aria-disabled={!isAvailable || !allowsAudio}
+          title={`Call ${hostName} again`}
+          aria-label={`Audio call ${hostName}`}
           className={`${callButtonBase} ${
-            isAvailable
+            isAvailable && allowsAudio
               ? "border-pink-500/30 bg-[#1a0b16] text-pink-400 hover:bg-[#2b1024]"
-              : "cursor-not-allowed border-white/10 bg-white/5 text-gray-400"
+              : "cursor-not-allowed border-white/10 bg-white/5 text-gray-400 opacity-50"
           }`}
         >
           <Phone className="h-4 w-4 fill-current" />
@@ -162,13 +192,13 @@ export default function HistoryCard({
         <button
           type="button"
           onClick={(event) => handleCall(event, "video")}
-          aria-disabled={!isAvailable}
-          title={`Video call ${item.name} again`}
-          aria-label={`Video call ${item.name}`}
+          aria-disabled={!isAvailable || !allowsVideo}
+          title={`Video call ${hostName} again`}
+          aria-label={`Video call ${hostName}`}
           className={`${callButtonBase} ${
-            isAvailable
+            isAvailable && allowsVideo
               ? "border-cyan-500/30 bg-[#081b2a] text-cyan-400 hover:bg-[#0c2a42]"
-              : "cursor-not-allowed border-white/10 bg-white/5 text-gray-400"
+              : "cursor-not-allowed border-white/10 bg-white/5 text-gray-400 opacity-50"
           }`}
         >
           <Video className="h-4 w-4 fill-current" />
@@ -177,8 +207,3 @@ export default function HistoryCard({
     </div>
   );
 }
-
-export {
-  HistoryCard as OnlineHistoryItem,
-  HistoryCard as OfflineHistoryItem,
-};

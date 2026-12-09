@@ -94,30 +94,35 @@ export function useHostPayouts({
   }, []);
 
   useEffect(() => {
+    if (!showEditPayoutModal && saveModalTimeoutRef.current) {
+      clearTimeout(saveModalTimeoutRef.current);
+      saveModalTimeoutRef.current = null;
+    }
+  }, [showEditPayoutModal]);
+
+  useEffect(() => {
     if (Number(storeConfig?.payoutMinAmount) > 0) {
-      setPayoutMinAmount((prev) => (prev > 0 ? prev : Number(storeConfig.payoutMinAmount)));
+      setPayoutMinAmount(Number(storeConfig.payoutMinAmount));
     }
     if (Number(storeConfig?.dailyAutoLimitINR) > 0) {
-      setDailyAutoLimitINR((prev) => (prev > 0 ? prev : Number(storeConfig.dailyAutoLimitINR)));
+      setDailyAutoLimitINR(Number(storeConfig.dailyAutoLimitINR));
     }
   }, [storeConfig?.payoutMinAmount, storeConfig?.dailyAutoLimitINR]);
 
-  // Load Host payout history & authoritative balance from backend
-  const refreshHostPayouts = useCallback(async (hostId) => {
+  // Load Host payout history (and optionally balance/profile on post-withdrawal refresh)
+  const refreshHostPayouts = useCallback(async (hostId, { includeDashboard = false } = {}) => {
     if (!hostId) return;
     setIsLoadingPayouts(true);
     try {
       const [payoutsRes, dashRes] = await Promise.all([
         hostApi.getPayouts(hostId).catch(() => null),
-        hostApi.getHostDashboard(hostId).catch(() => null),
+        includeDashboard ? hostApi.getHostDashboard(hostId).catch(() => null) : Promise.resolve(null),
       ]);
 
       if (payoutsRes?.success && Array.isArray(payoutsRes.payouts)) {
         const formatted = payoutsRes.payouts.map(formatPayoutForCard).filter(Boolean);
         setPayoutHistory(formatted);
-        if (formatted.length > 0) {
-          setActivePayoutRequest(formatted[0]);
-        }
+        setActivePayoutRequest(formatted.length > 0 ? formatted[0] : null);
         if (Number.isFinite(Number(payoutsRes.payoutMinAmount))) {
           setPayoutMinAmount(Number(payoutsRes.payoutMinAmount));
         }
@@ -129,6 +134,13 @@ export function useHostPayouts({
         }
         setAutoPayoutsPaused(Boolean(payoutsRes.autoPayoutsPaused));
         setAutoPayoutsPausedReason(String(payoutsRes.autoPayoutsPausedReason || ""));
+        if (payoutsRes.preferredPayoutMethod) {
+          setCurrentHostRef.current?.((prev) =>
+            prev && String(prev.id) === String(hostId)
+              ? { ...prev, preferredPayoutMethod: payoutsRes.preferredPayoutMethod }
+              : prev
+          );
+        }
       }
 
       if (dashRes?.success && dashRes.host) {
@@ -209,11 +221,8 @@ export function useHostPayouts({
       const host = activeHostRef.current;
       const savedUpi = host.upiId || (UPI_VPA_REGEX.test(String(host.gpayNumber || "")) ? host.gpayNumber : "");
       setEditGpayNumber(savedUpi || "");
-      const unmaskedBank =
-        host.bankAccount && !String(host.bankAccount).includes("•")
-          ? host.bankAccount
-          : "";
-      setEditBankAccount(unmaskedBank);
+      // Never pre-fill plaintext account numbers in DOM inputs; leave blank unless replacing
+      setEditBankAccount("");
       setEditIfsc(host.ifsc || "");
       setEditAccountName(host.bankAccountName || host.bankDetails?.accountName || host.name || "");
       const prefMethod =
@@ -318,7 +327,7 @@ export function useHostPayouts({
           playCoinPurchaseSound();
           setShowWithdrawModal(false);
           setWithdrawAmount("");
-          refreshHostPayouts(activeHost.id);
+          refreshHostPayouts(activeHost.id, { includeDashboard: true });
         } else {
           setWithdrawError(res?.message || "Failed to process withdrawal request.");
         }
@@ -379,7 +388,7 @@ export function useHostPayouts({
           return;
         }
         if (!IFSC_REGEX.test(cleanIfsc)) {
-          setPayoutSaveError("Please enter a valid 11-character bank IFSC code (e.g., UBIN0567035).");
+          setPayoutSaveError("Please enter a valid 11-character bank IFSC code (e.g., SBIN0001234).");
           triggerHaptic(20);
           return;
         }

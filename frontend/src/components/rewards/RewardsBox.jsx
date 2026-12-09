@@ -10,6 +10,12 @@ export default function RewardsBox({
       onClick={onClick}
       role="button"
       tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick?.();
+        }
+      }}
       className="relative p-3.5 sm:p-4 rounded-2xl bg-[#0b0c13] border border-white/[0.08] hover:border-purple-500/35 shadow-xl shadow-black/80 transition-all duration-200 cursor-pointer select-none active:scale-[0.99] text-left flex items-center justify-between gap-3.5 overflow-hidden group"
     >
       {/* Subtle Purple Ambient Lighting in background */}
@@ -101,7 +107,9 @@ export default function RewardsBox({
           )}
         </div>
         <p className="text-xs sm:text-sm text-zinc-400 font-normal mt-0.5">
-          Scratch Cards
+          {unscratchedCount > 0
+            ? `${unscratchedCount} ${unscratchedCount === 1 ? "card" : "cards"} ready to scratch`
+            : "Tap to open your reward cards"}
         </p>
       </div>
 

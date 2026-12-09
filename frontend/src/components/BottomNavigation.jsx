@@ -3,15 +3,14 @@ import { Compass, Clock, Coins } from "lucide-react";
 import { triggerHaptic } from "../utils/haptics";
 
 const TABS = [
-  { id: "discover", labelKey: "discover", fallback: "Discover", icon: Compass },
-  { id: "history", labelKey: "history", fallback: "History", icon: Clock },
-  { id: "store", labelKey: "coinStore", fallback: "Coin Store", icon: Coins },
+  { id: "discover", label: "Discover", icon: Compass },
+  { id: "history", label: "History", icon: Clock },
+  { id: "store", label: "Coin Store", icon: Coins },
 ];
 
 export default function BottomNavigation({
   activeTab,
   setActiveTab,
-  t,
 }) {
   const handleTabClick = (tabId) => {
     triggerHaptic(10);
@@ -24,9 +23,8 @@ export default function BottomNavigation({
       className="shrink-0 z-30 w-full bg-[#080911]/98 backdrop-blur-2xl border-t border-white/10 shadow-[0_-8px_25px_rgba(0,0,0,0.85)] px-2 pt-1 pb-[max(0.6rem,env(safe-area-inset-bottom,0px))]"
     >
       <div className="w-full flex items-center justify-between gap-1 sm:gap-1.5">
-        {TABS.map(({ id, labelKey, fallback, icon: Icon }) => {
+        {TABS.map(({ id, label, icon: Icon }) => {
           const isActive = activeTab === id;
-          const label = t ? t(labelKey) : fallback;
 
           return (
             <button

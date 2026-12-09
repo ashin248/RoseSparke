@@ -109,6 +109,7 @@ export default function AdminRegisterLady() {
             />
 
             <HostInviteList
+              isLoading={invites.isLoadingInvites}
               totalCount={invites.processedInvites.length}
               trackingFilter={invites.trackingFilter}
               setTrackingFilter={invites.setTrackingFilter}
@@ -122,8 +123,8 @@ export default function AdminRegisterLady() {
               onInspectInvite={invites.setSelectedInviteModal}
               onCopyRowLink={invites.handleCopyRowLink}
               onDispatchRowWhatsApp={invites.handleDispatchRowWhatsApp}
-              onRevokeInvite={invites.handleRevokeInvite}
-              onDeleteInvite={invites.handleDeleteInvite}
+              onRevokeInvite={invites.requestRevokeInvite}
+              onDeleteInvite={invites.requestDeleteInvite}
             />
           </div>
         )}
@@ -136,6 +137,75 @@ export default function AdminRegisterLady() {
         onCopyLink={invites.handleCopyRowLink}
         onDispatchWhatsApp={invites.handleDispatchRowWhatsApp}
       />
+
+      {/* DESTRUCTIVE INVITE ACTION CONFIRMATION MODAL */}
+      {invites.pendingAction && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (!invites.isProcessingAction && event.target === event.currentTarget) {
+              invites.setPendingAction(null);
+            }
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="invite-action-confirm-title"
+            className="w-full max-w-sm rounded-3xl bg-[#0c0c1e] border border-rose-500/40 p-6 shadow-2xl space-y-4 text-left"
+          >
+            <h3
+              id="invite-action-confirm-title"
+              className="text-base font-bold text-white"
+            >
+              {invites.pendingAction.type === "revoke"
+                ? "Revoke Invite Token?"
+                : "Delete Invite Record?"}
+            </h3>
+            <p className="text-xs text-gray-300 leading-relaxed">
+              {invites.pendingAction.type === "revoke" ? (
+                <>
+                  Immediately invalidate the invite link for{" "}
+                  <span className="font-bold text-white font-mono">
+                    {invites.pendingAction.invite?.phone}
+                  </span>
+                  ? They will no longer be able to self-register with this link.
+                </>
+              ) : (
+                <>
+                  Permanently remove the invite audit record for{" "}
+                  <span className="font-bold text-white font-mono">
+                    {invites.pendingAction.invite?.phone}
+                  </span>
+                  ? This cannot be undone.
+                </>
+              )}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={invites.isProcessingAction}
+                onClick={() => invites.setPendingAction(null)}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={invites.isProcessingAction}
+                onClick={invites.handleConfirmPendingAction}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {invites.isProcessingAction
+                  ? "Processing..."
+                  : invites.pendingAction.type === "revoke"
+                  ? "Yes, Revoke"
+                  : "Yes, Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

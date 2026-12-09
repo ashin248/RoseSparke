@@ -30,10 +30,10 @@ export default function SecurityShield({ children }) {
         {children}
       </div>
 
-      {/* Privacy protection overlay */}
+      {/* Privacy protection overlay (renders above active call portals) */}
       {isProtected && (
         <div
-          className="fixed inset-0 z-[999999] bg-[#030308]/98 backdrop-blur-3xl flex flex-col items-center justify-center p-6 text-center select-none"
+          className="fixed inset-0 z-[2147483647] bg-[#030308]/98 backdrop-blur-3xl flex flex-col items-center justify-center p-6 text-center select-none"
           style={{
             WebkitUserSelect: "none",
             userSelect: "none",

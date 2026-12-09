@@ -11,7 +11,6 @@ export default function UserProfileModal({
   onVoiceCall,
   onVideoCall,
   showToast,
-  t,
 }) {
   const { callPricing } = useRoseSparkeStore();
   if (!user) return null;
@@ -27,8 +26,10 @@ export default function UserProfileModal({
     user.servicePreference || user.serviceType || "Both"
   ).toLowerCase();
 
-  const isAudioOnly = rawPref.includes("audio") && !rawPref.includes("video");
-  const isVideoOnly = rawPref.includes("video") && !rawPref.includes("audio");
+  const hasAudioPref = rawPref.includes("audio") || rawPref.includes("voice");
+  const hasVideoPref = rawPref.includes("video");
+  const isAudioOnly = hasAudioPref && !hasVideoPref && !rawPref.includes("both");
+  const isVideoOnly = hasVideoPref && !hasAudioPref && !rawPref.includes("both");
 
   const allowsAudio = !isVideoOnly;
   const allowsVideo = !isAudioOnly;
@@ -40,10 +41,10 @@ export default function UserProfileModal({
       : [];
 
   const statusLabel = isOffline
-    ? user.lastSeen || (t ? t("offline") : "Offline")
+    ? user.lastSeen || "Offline"
     : isBusy
-      ? (t ? t("busy") : "Busy")
-      : (t ? t("onlineNow") : "Online Now");
+      ? "Busy"
+      : "Online Now";
 
   const audioRate = callPricing?.audioCoinsPerMinute || "...";
   const videoRate = callPricing?.videoCoinsPerMinute || "...";
@@ -53,7 +54,7 @@ export default function UserProfileModal({
 
     if (isOffline) {
       showToast?.(
-        `${user.name || "User"} is currently offline.`,
+        `${user.name || "Host"} is currently offline.`,
         "warning"
       );
       return;
@@ -69,7 +70,7 @@ export default function UserProfileModal({
 
     if (!allowed) {
       showToast?.(
-        `${user.name || "User"} is currently accepting ${
+        `${user.name || "Host"} is currently accepting ${
           isAudio ? "Video" : "Audio"
         } calls only.`,
         "warning"
@@ -93,14 +94,14 @@ export default function UserProfileModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`${user.name || "User"} profile`}
-        className="relative w-full max-w-sm rounded-3xl bg-[#0F0F22] border border-white/10 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col"
+        aria-label={`${user.name || "Host"} profile`}
+        className="relative w-full max-w-sm rounded-3xl bg-[#0F0F22] border border-white/10 shadow-2xl overflow-hidden flex flex-col"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Close Button */}

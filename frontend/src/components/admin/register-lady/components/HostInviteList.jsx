@@ -13,6 +13,7 @@ import { formatValidityLabel } from "../../../../utils/inviteCrypto";
 import { formatDateTime } from "../utils/hostFormatters";
 
 export default function HostInviteList({
+  isLoading,
   totalCount,
   trackingFilter,
   setTrackingFilter,
@@ -77,11 +78,11 @@ export default function HostInviteList({
       </div>
 
       {/* Table of Invitations */}
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto pb-20">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="border-b border-[#23233b] text-gray-400 text-[11px] font-bold uppercase tracking-wider">
-              <th className="py-3 px-3">PROVIDER / NOTE</th>
+              <th className="py-3 px-3">HOST / NOTE</th>
               <th className="py-3 px-3">ISSUED TIME</th>
               <th className="py-3 px-3">VALIDITY</th>
               <th className="py-3 px-3">STATUS</th>
@@ -89,23 +90,34 @@ export default function HostInviteList({
             </tr>
           </thead>
           <tbody className="divide-y divide-[#1e1e32]">
-            {filteredInvites.length === 0 ? (
+            {isLoading && totalCount === 0 ? (
+              <tr>
+                <td colSpan="5" className="py-8 text-center text-gray-400 text-xs">
+                  Loading host invitations...
+                </td>
+              </tr>
+            ) : filteredInvites.length === 0 ? (
               <tr>
                 <td colSpan="5" className="py-8 text-center text-gray-500 text-xs">
-                  No host invitations created yet.
+                  {totalCount === 0
+                    ? "No host invitations created yet."
+                    : "No invitations match your current filter or search query."}
                 </td>
               </tr>
             ) : (
-              filteredInvites.map((inv) => {
+              filteredInvites.map((inv, rowIndex) => {
                 const isCopied = copiedRowId === inv.id;
+                const isPending = (inv.computedStatus || inv.status) === "pending";
                 const initialLetter = (
-                  inv.phone?.replace(/[^a-zA-Z]/g, "") ||
-                  inv.nameNote?.charAt(0) ||
-                  "P"
+                  inv.nameNote?.trim()?.charAt(0) ||
+                  "H"
                 ).toUpperCase();
                 const createdDates = formatDateTime(inv.createdAt);
                 const expiresDates = formatDateTime(inv.expiresAt);
                 const usedDates = formatDateTime(inv.usedAt);
+                const openUpward =
+                  filteredInvites.length > 2 &&
+                  rowIndex >= filteredInvites.length - 2;
 
                 return (
                   <tr key={inv.id} className="hover:bg-white/[0.02] transition-colors">
@@ -173,13 +185,17 @@ export default function HostInviteList({
 
                     {/* Actions Column: Eye, Copy, More Menu */}
                     <td className="py-3.5 px-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1 relative">
+                      <div
+                        ref={activeMenuId === inv.id ? menuRef : null}
+                        className="inline-flex items-center gap-1 relative"
+                      >
                         {/* Eye icon to view details */}
                         <button
                           type="button"
                           onClick={() => onInspectInvite(inv)}
                           className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                           title="View details"
+                          aria-label="View invitation details"
                         >
                           <Eye className="w-4 h-4" />
                         </button>
@@ -187,9 +203,17 @@ export default function HostInviteList({
                         {/* Copy Link icon */}
                         <button
                           type="button"
+                          disabled={!isPending}
                           onClick={() => onCopyRowLink(inv)}
-                          className="p-1.5 rounded-lg text-gray-400 hover:text-pink-300 hover:bg-white/10 transition-colors cursor-pointer"
-                          title={isCopied ? "Copied!" : "Copy Link"}
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-pink-300 hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                          title={
+                            !isPending
+                              ? "Only active pending invites can be copied"
+                              : isCopied
+                              ? "Copied!"
+                              : "Copy Link"
+                          }
+                          aria-label="Copy invite link"
                         >
                           {isCopied ? (
                             <Check className="w-4 h-4 text-emerald-400" />
@@ -206,6 +230,8 @@ export default function HostInviteList({
                           }
                           className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                           title="More options"
+                          aria-label="More invitation actions"
+                          aria-expanded={activeMenuId === inv.id}
                         >
                           <MoreVertical className="w-4 h-4" />
                         </button>
@@ -213,53 +239,50 @@ export default function HostInviteList({
                         {/* Dropdown Menu */}
                         {activeMenuId === inv.id && (
                           <div
-                            ref={menuRef}
-                            className="absolute right-0 top-8 z-50 w-44 rounded-xl bg-[#0f0f22] border border-white/15 p-1.5 shadow-2xl text-left"
+                            className={`absolute right-0 ${
+                              openUpward ? "bottom-8" : "top-8"
+                            } z-50 w-44 rounded-xl bg-[#0f0f22] border border-white/15 p-1.5 shadow-2xl text-left`}
                           >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDispatchRowWhatsApp(inv);
-                                setActiveMenuId(null);
-                              }}
-                              className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-emerald-400 hover:bg-white/10 flex items-center gap-2 cursor-pointer"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                              <span>Send WhatsApp</span>
-                            </button>
+                            {isPending && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDispatchRowWhatsApp(inv);
+                                    setActiveMenuId(null);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-emerald-400 hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  <span>Send WhatsApp</span>
+                                </button>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onCopyRowLink(inv);
-                                setActiveMenuId(null);
-                              }}
-                              className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-gray-300 hover:bg-white/10 flex items-center gap-2 cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy URL</span>
-                            </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onCopyRowLink(inv);
+                                    setActiveMenuId(null);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-gray-300 hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy URL</span>
+                                </button>
 
-                            {inv.computedStatus === "pending" && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onRevokeInvite(inv.id);
-                                  setActiveMenuId(null);
-                                }}
-                                className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-rose-400 hover:bg-white/10 flex items-center gap-2 cursor-pointer"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>Revoke Token</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onRevokeInvite(inv)}
+                                  className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-rose-400 hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Revoke Token</span>
+                                </button>
+                              </>
                             )}
 
                             <button
                               type="button"
-                              onClick={() => {
-                                onDeleteInvite(inv.id);
-                                setActiveMenuId(null);
-                              }}
+                              onClick={() => onDeleteInvite(inv)}
                               className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-gray-400 hover:text-white hover:bg-white/10 flex items-center gap-2 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

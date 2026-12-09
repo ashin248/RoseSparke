@@ -1,6 +1,6 @@
 /**
  * RoseSparke Host API Service
- * Handles host directory, authentication, status, profile updates, withdrawals, and dashboard stats
+ * Strictly isolated to Host credentials (never falls back to Admin or Caller tokens).
  */
 
 import { extractRetryAfterSeconds } from "../../utils/rateLimitHelper";
@@ -8,15 +8,11 @@ import { fetchApi } from "../../utils/apiClient";
 
 const API_BASE = "/hosts";
 const HOST_TOKEN_KEY = "rosesparke_host_token";
-const ADMIN_TOKEN_KEY = "rosesparke_admin_token";
 
 export const hostTokenStorage = {
   get: () => {
     try {
-      return (
-        localStorage.getItem(HOST_TOKEN_KEY) ||
-        sessionStorage.getItem(ADMIN_TOKEN_KEY)
-      );
+      return localStorage.getItem(HOST_TOKEN_KEY) || null;
     } catch {
       return null;
     }
@@ -37,23 +33,27 @@ export const hostTokenStorage = {
   },
 };
 
-async function apiFetch(endpoint = "", options = {}) {
-  const token = hostTokenStorage.get();
+async function apiFetch(endpoint = "", options = {}, base = API_BASE) {
+  const explicitToken = options.authToken;
+  const token = explicitToken !== undefined ? explicitToken : hostTokenStorage.get();
 
   const headers = {
     ...options.headers,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
-  return fetchApi(`${API_BASE}${endpoint}`, {
-    ...options,
+  const fetchOpts = { ...options };
+  delete fetchOpts.authToken;
+
+  return fetchApi(`${base}${endpoint}`, {
+    ...fetchOpts,
     headers,
     credentials: "include",
   });
 }
 
-async function parseHostResponse(res) {
-  if (res.status === 401) {
+async function parseHostResponse(res, { clearOn401 = true } = {}) {
+  if (res.status === 401 && clearOn401) {
     hostTokenStorage.clear();
   }
 
@@ -100,13 +100,10 @@ export const hostApi = {
   async getHosts(params = {}) {
     const query = new URLSearchParams(params).toString();
     const endpoint = query ? `?${query}` : "";
-    const res = await apiFetch(endpoint);
-    return parseHostResponse(res);
-  },
-
-  async getHost(hostId) {
-    const res = await apiFetch(`/${encodeURIComponent(hostId)}`);
-    return parseHostResponse(res);
+    const res = await fetchApi(`${API_BASE}${endpoint}`, {
+      credentials: "include",
+    });
+    return parseHostResponse(res, { clearOn401: false });
   },
 
   async getHostDashboard(hostId = "", options = {}) {
@@ -121,8 +118,9 @@ export const hostApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ identifier, password }),
+      authToken: null,
     });
-    const data = await parseHostResponse(res);
+    const data = await parseHostResponse(res, { clearOn401: false });
     if (res.ok && data.token) {
       hostTokenStorage.set(data.token);
     }
@@ -130,16 +128,20 @@ export const hostApi = {
   },
 
   async logout() {
+    const token = hostTokenStorage.get();
+    hostTokenStorage.clear();
     try {
-      await apiFetch("/logout", { method: "POST" }).catch(() => {});
-    } finally {
-      hostTokenStorage.clear();
+      await apiFetch("/logout", { method: "POST", authToken: token }).catch(() => {});
+    } catch {
+      // Token already cleared locally
     }
   },
 
   async verifyInvite(token) {
-    const res = await apiFetch(`/join?invite=${encodeURIComponent(token)}`);
-    return parseHostResponse(res);
+    const res = await apiFetch(`/join?invite=${encodeURIComponent(token)}`, {
+      authToken: null,
+    });
+    return parseHostResponse(res, { clearOn401: false });
   },
 
   async joinWithInvite(hostData) {
@@ -147,21 +149,13 @@ export const hostApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(hostData),
+      authToken: null,
     });
-    const data = await parseHostResponse(res);
+    const data = await parseHostResponse(res, { clearOn401: false });
     if (res.ok && data.token) {
       hostTokenStorage.set(data.token);
     }
     return data;
-  },
-
-  async registerHost(hostData) {
-    const res = await apiFetch("", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(hostData),
-    });
-    return parseHostResponse(res);
   },
 
   async updateStatus(hostId, status) {
@@ -184,15 +178,6 @@ export const hostApi = {
       hostTokenStorage.set(data.token);
     }
     return data;
-  },
-
-  async recordCallEnd(hostId, callData) {
-    const res = await apiFetch(`/${encodeURIComponent(hostId)}/call-end`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(callData),
-    });
-    return parseHostResponse(res);
   },
 
   async requestWithdrawal(hostId, payloadOrAmount, paymentMethod = "UPI", accountDetails = {}) {
@@ -219,6 +204,38 @@ export const hostApi = {
     const endpoint = hostId ? `/${encodeURIComponent(hostId)}/payouts` : "/payouts";
     const res = await apiFetch(endpoint);
     return parseHostResponse(res);
+  },
+
+  /**
+   * Host safety: Report an abusive caller authenticated strictly with the Host token.
+   */
+  async reportIncident({ reportedUserId, reason, callId = null, notes = "" }) {
+    const res = await apiFetch(
+      "/report",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reportedUserId, reason, callId, notes }),
+      },
+      "/auth"
+    );
+    return parseHostResponse(res, { clearOn401: false });
+  },
+
+  /**
+   * Host safety: Block a caller authenticated strictly with the Host token.
+   */
+  async blockUser({ userId, hostId, reason, ip = "", session = "" }) {
+    const res = await apiFetch(
+      "/block-user",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, hostId, reason, ip, session }),
+      },
+      "/auth"
+    );
+    return parseHostResponse(res, { clearOn401: false });
   },
 };
 

@@ -22,12 +22,12 @@ export default function HostCredentialsForm({
           onClick={onGenerateRandomPin}
           className="text-[11px] font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 border border-amber-500/30 px-3 py-1 rounded-lg transition-colors cursor-pointer"
         >
-          Generate Random PIN
+          Generate 6-Digit PIN
         </button>
       </div>
 
       <p className="text-xs text-gray-400">
-        Set a 4 to 12 character/digit security PIN or password for this creator. The creator will need this PIN + Mobile number to log into their workstation (<span className="text-cyan-400 font-mono">/host/login</span>). You can WhatsApp or call them with this PIN.
+        Set a 4 to 12 character security PIN or password for this host. They will use this PIN and their mobile number to sign in at (<span className="text-cyan-400 font-mono">/host/login</span>). Share this PIN privately with the host.
       </p>
 
       <div className="max-w-md">
@@ -51,7 +51,8 @@ export default function HostCredentialsForm({
             type="button"
             onClick={() => setShowPin(!showPin)}
             className="text-gray-400 hover:text-white transition-colors cursor-pointer shrink-0"
-            aria-label="Toggle PIN view"
+            aria-label={showPin ? "Hide PIN" : "Show PIN"}
+            aria-pressed={showPin}
           >
             {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>

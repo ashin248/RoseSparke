@@ -64,10 +64,11 @@ export default function ReportsFilters({
         >
           <option value="all">All Violations</option>
           <option value="Nudity">Nudity / Indecency</option>
-          <option value="Sexual Talking">Sexual Talking / Explicit</option>
-          <option value="Abusive Language">Verbal Abuse / Harassment</option>
-          <option value="Underage Caller">Underage Caller</option>
+          <option value="Sexual">Sexual / Explicit Conduct</option>
+          <option value="Abusive">Verbal Abuse / Harassment</option>
+          <option value="Underage">Underage Caller</option>
           <option value="Fraud">Fraud / Violation</option>
+          <option value="Other">Other</option>
         </select>
       </div>
     </div>

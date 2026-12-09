@@ -34,6 +34,7 @@ export function ProfileEditor({
   setPhotoError,
   isUploadingHostPhoto,
   setIsUploadingHostPhoto,
+  photoSuccessToast = false,
   onSavePhoto,
 
   // PIN modal props
@@ -46,6 +47,7 @@ export function ProfileEditor({
   showNewPin,
   setShowNewPin,
   pinChangeError,
+  pinSuccessToast = false,
   onChangePinSubmit,
 }) {
   const handlePhotoUpload = async (event) => {
@@ -89,6 +91,20 @@ export function ProfileEditor({
 
   return (
     <>
+      {(photoSuccessToast || pinSuccessToast) && (
+        <div
+          role="status"
+          className="pointer-events-none fixed inset-x-4 top-16 z-50 mx-auto flex max-w-xs items-center justify-center gap-2 rounded-2xl border border-emerald-500/50 bg-emerald-950/95 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 shadow-2xl"
+        >
+          <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>
+            {pinSuccessToast
+              ? "Security PIN updated successfully."
+              : "Profile photo updated successfully."}
+          </span>
+        </div>
+      )}
+
       {/* 1. Profile Photo Upload Modal */}
       {showPhotoModal && (
         <div
@@ -97,7 +113,7 @@ export function ProfileEditor({
           aria-modal="true"
           aria-labelledby="profile-photo-title"
         >
-          <div className="animate-in zoom-in-95 w-full max-w-xs space-y-4 rounded-3xl border border-fuchsia-500/40 bg-[#070712] p-5 text-left shadow-2xl shadow-fuchsia-950/60 duration-200">
+          <div className="w-full max-w-xs space-y-4 rounded-3xl border border-fuchsia-500/40 bg-[#070712] p-5 text-left shadow-2xl shadow-fuchsia-950/60">
             {/* Header */}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -132,18 +148,13 @@ export function ProfileEditor({
             {/* Avatar Preview */}
             <div className="flex flex-col items-center justify-center space-y-2 py-2">
               <img
+                key={photoDraft || DEFAULT_APP_AVATAR}
                 src={photoDraft || DEFAULT_APP_AVATAR}
                 alt="Host profile preview"
                 className="h-24 w-24 rounded-full object-cover shadow-xl ring-4 ring-fuchsia-500/60"
                 onError={(event) => {
-                  const image = event.currentTarget;
-
-                  if (image.dataset.fallbackApplied === "true") {
-                    return;
-                  }
-
-                  image.dataset.fallbackApplied = "true";
-                  image.src = DEFAULT_APP_AVATAR;
+                  event.currentTarget.onerror = null;
+                  event.currentTarget.src = DEFAULT_APP_AVATAR;
                 }}
               />
 
@@ -228,7 +239,7 @@ export function ProfileEditor({
           aria-modal="true"
           aria-labelledby="security-pin-title"
         >
-          <div className="animate-in zoom-in-95 w-full max-w-xs space-y-4 rounded-3xl border border-cyan-500/40 bg-[#070712] p-5 text-left shadow-2xl shadow-cyan-950/60 duration-200">
+          <div className="w-full max-w-xs space-y-4 rounded-3xl border border-cyan-500/40 bg-[#070712] p-5 text-left shadow-2xl shadow-cyan-950/60">
             {/* Header */}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -283,24 +294,20 @@ export function ProfileEditor({
                   htmlFor="new-security-pin"
                   className="mb-1 block text-[11px] font-semibold text-gray-200"
                 >
-                  New Security PIN (4–8 digits) *
+                  New Security PIN / Password (4–12 chars) *
                 </label>
 
                 <div className="relative">
                   <input
                     id="new-security-pin"
                     type={showNewPin ? "text" : "password"}
-                    inputMode="numeric"
-                    pattern="[0-9]{4,8}"
                     minLength={4}
-                    maxLength={8}
+                    maxLength={12}
                     autoComplete="new-password"
-                    placeholder="Enter new PIN"
+                    placeholder="Enter new PIN (4–12 chars)"
                     value={newPinInput}
                     onChange={(event) =>
-                      setNewPinInput?.(
-                        event.target.value.replace(/\D/g, "").slice(0, 8)
-                      )
+                      setNewPinInput?.(event.target.value.slice(0, 12))
                     }
                     required
                     className="w-full rounded-xl border border-white/15 bg-[#0c0d1c] px-3 py-2 pr-10 font-mono text-sm tracking-widest text-white outline-none transition-colors placeholder:text-gray-500 focus:border-cyan-500"
@@ -336,17 +343,13 @@ export function ProfileEditor({
                 <input
                   id="confirm-security-pin"
                   type={showNewPin ? "text" : "password"}
-                  inputMode="numeric"
-                  pattern="[0-9]{4,8}"
                   minLength={4}
-                  maxLength={8}
+                  maxLength={12}
                   autoComplete="new-password"
                   placeholder="Re-enter new PIN"
                   value={confirmPinInput}
                   onChange={(event) =>
-                    setConfirmPinInput?.(
-                      event.target.value.replace(/\D/g, "").slice(0, 8)
-                    )
+                    setConfirmPinInput?.(event.target.value.slice(0, 12))
                   }
                   required
                   className="w-full rounded-xl border border-white/15 bg-[#0c0d1c] px-3 py-2 font-mono text-sm tracking-widest text-white outline-none transition-colors placeholder:text-gray-500 focus:border-cyan-500"
@@ -359,8 +362,8 @@ export function ProfileEditor({
                 disabled={
                   !newPinInput ||
                   !confirmPinInput ||
-                  newPinInput.length < 4 ||
-                  newPinInput !== confirmPinInput
+                  newPinInput.trim().length < 4 ||
+                  newPinInput.trim() !== confirmPinInput.trim()
                 }
                 className="mt-2 w-full cursor-pointer rounded-full bg-gradient-to-r from-cyan-600 to-blue-600 py-2.5 text-xs font-bold text-white shadow-lg shadow-cyan-950/60 transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
               >

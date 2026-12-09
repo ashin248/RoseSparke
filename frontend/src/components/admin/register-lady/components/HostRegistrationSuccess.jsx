@@ -22,7 +22,7 @@ export default function HostRegistrationSuccess({
   const loginUrl = origin ? `${origin}/host/login` : "/host/login";
 
   const handleCopyCredentials = async () => {
-    const text = `✨ *RoseSparke Creator Account Activated* ✨\n\nHello ${createdHost.name}! Your RoseSparke Host Workstation account has been created by Admin.\n\n📱 *Mobile Number:* ${createdHost.phone}\n🔑 *Security PIN:* ${createdHost.pin || pin}\n🌐 *Login Link:* ${loginUrl}\n\nPlease keep your PIN safe. Log in anytime to start receiving calls! 🚀`;
+    const text = `✨ *RoseSparke Host Account Activated* ✨\n\nHello ${createdHost.name}! Your RoseSparke Host Workstation account has been created by Admin.\n\n📱 *Mobile Number:* ${createdHost.phone}\n🔑 *Security PIN:* ${createdHost.pin || pin}\n🌐 *Login Link:* ${loginUrl}\n\nPlease keep your PIN safe. Log in anytime to start receiving calls!`;
     const copied = await copyToClipboardSafe(text);
     if (copied) {
       triggerAdminHaptic("success");
@@ -31,7 +31,7 @@ export default function HostRegistrationSuccess({
         setToast({ message: "Login credentials copied to clipboard!", type: "success" });
       }
     } else if (setToast) {
-      setToast({ message: "Unable to copy to clipboard.", type: "call" });
+      setToast({ message: "Unable to copy to clipboard.", type: "error" });
     }
   };
 
@@ -39,7 +39,6 @@ export default function HostRegistrationSuccess({
     const waUrl = buildWhatsAppCredentialsUrl({
       name: createdHost.name,
       phone: createdHost.phone,
-      pin: createdHost.pin || pin,
       loginUrl,
     });
     triggerAdminHaptic("tap");
@@ -48,7 +47,7 @@ export default function HostRegistrationSuccess({
   };
 
   return (
-    <div className="p-6 sm:p-8 rounded-2xl bg-emerald-950/30 border border-emerald-500/40 text-center space-y-5 animate-in fade-in">
+    <div className="p-6 sm:p-8 rounded-2xl bg-emerald-950/30 border border-emerald-500/40 text-center space-y-5">
       <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shadow-[0_0_30px_rgba(16,185,129,0.3)]">
         <CheckCircle2 className="w-8 h-8" />
       </div>
@@ -118,9 +117,13 @@ export default function HostRegistrationSuccess({
           className="py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all"
         >
           <MessageCircle className="w-4 h-4 fill-white" />
-          <span>Send via WhatsApp</span>
+          <span>Send Activation Notice</span>
         </button>
       </div>
+
+      <p className="text-[11px] text-gray-400 max-w-md mx-auto">
+        For security, WhatsApp activation notices omit the plaintext PIN. Share the Security PIN directly with the host.
+      </p>
 
       <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
         <button
@@ -128,13 +131,13 @@ export default function HostRegistrationSuccess({
           onClick={onRegisterAnother}
           className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
         >
-          Register Another Lady
+          Register Another Host
         </button>
         <Link
           to="/admin/ladies-list"
           className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold text-xs"
         >
-          View in Ladies List →
+          View in Hosts Directory →
         </Link>
       </div>
     </div>

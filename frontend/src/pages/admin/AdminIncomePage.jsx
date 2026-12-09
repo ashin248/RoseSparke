@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -28,10 +28,50 @@ import { triggerHaptic } from "../../utils/haptics";
 import { playAdminStepSound } from "../../utils/adminAuth";
 import CallTimingSection from "../../components/CallTimingSection";
 import {
+  DEFAULT_APP_AVATAR,
+  resolveAvatarSrc,
+} from "../../utils/imageUpload";
+import {
   IFSC_REGEX,
   BANK_ACCOUNT_REGEX,
   UPI_VPA_REGEX,
 } from "../../utils/payoutValidation";
+
+const getFiniteNumber = (value, fallback) => {
+  if (value === null || value === undefined || value === "") return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+};
+
+const handleAvatarFallback = (event) => {
+  const img = event.currentTarget;
+  if (img.dataset.fallbackApplied === "true") return;
+  img.dataset.fallbackApplied = "true";
+  img.src = DEFAULT_APP_AVATAR;
+};
+
+const getDepositStatusClasses = (status) => {
+  const s = String(status || "").trim().toUpperCase();
+  if (s === "PAID" || s === "SUCCESS" || s === "COMPLETED" || s === "SETTLED") {
+    return "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
+  }
+  if (s === "PENDING" || s === "ACTIVE" || s === "PROCESSING" || s === "INITIATED") {
+    return "bg-amber-500/20 text-amber-300 border-amber-500/30";
+  }
+  return "bg-rose-500/20 text-rose-300 border-rose-500/30";
+};
+
+const formatPayoutTimestamp = (value) => {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString([], {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
 
 function AdminPayoutStatusBadge({ status, refundedAt }) {
   const s = String(status || "").toLowerCase();
@@ -102,7 +142,14 @@ export default function AdminIncomePage() {
   const [adminHosts, setAdminHosts] = useState([]);
   const [payoutFilter, setPayoutFilter] = useState("all"); // 'all' | 'host' | 'admin'
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState("");
   const [liveLiquidityAlert, setLiveLiquidityAlert] = useState(null);
+  const [dismissedAlertKey, setDismissedAlertKey] = useState("");
+  const [confirmFinancialAction, setConfirmFinancialAction] = useState(null);
+
+  const coreFetchSeqRef = useRef(0);
+  const payoutFetchSeqRef = useRef(0);
+  const latestFetchAllRef = useRef(null);
 
   // Toggle inactive hosts view
   const [showInactiveHosts, setShowInactiveHosts] = useState(false);
@@ -132,26 +179,58 @@ export default function AdminIncomePage() {
   const [isReconcilingFees, setIsReconcilingFees] = useState(false);
   const [isSyncingProcessing, setIsSyncingProcessing] = useState(false);
 
-  const fetchAllFinancialData = useCallback(async () => {
+  const fetchCoreFinancialData = useCallback(async () => {
+    const seq = ++coreFetchSeqRef.current;
+    try {
+      const [incRes, settingsRes, ladiesRes] = await Promise.all([
+        adminApi.getIncome(dateFilter, null).catch(() => null),
+        adminApi.getPayoutSettings().catch(() => null),
+        adminApi.getLadies().catch(() => null),
+      ]);
+
+      if (seq !== coreFetchSeqRef.current) return;
+
+      if (incRes && incRes.success) {
+        setIncomeData(incRes);
+        setFetchError("");
+      } else {
+        setFetchError(
+          incRes?.message ||
+            "Unable to refresh live income metrics. Displayed values may be stale."
+        );
+      }
+
+      if (settingsRes && settingsRes.success) {
+        setPayoutSettings(settingsRes);
+      }
+      if (ladiesRes && ladiesRes.success && Array.isArray(ladiesRes.ladies)) {
+        setAdminHosts(ladiesRes.ladies);
+      }
+    } catch (err) {
+      if (seq !== coreFetchSeqRef.current) return;
+      console.error("[AdminIncome] Error fetching financial data:", err);
+      setFetchError(
+        err?.message ||
+          "Network error while refreshing financial data. Displayed values may be stale."
+      );
+    } finally {
+      if (seq === coreFetchSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [dateFilter]);
+
+  const fetchPayoutsOnly = useCallback(async () => {
+    const seq = ++payoutFetchSeqRef.current;
     try {
       const payoutParams = {
         page: payoutPage,
         limit: 25,
         ...(payoutFilter !== "all" ? { recipientType: payoutFilter } : {}),
       };
-      const [incRes, settingsRes, payoutsRes, ladiesRes] = await Promise.all([
-        adminApi.getIncome(dateFilter, null).catch(() => null),
-        adminApi.getPayoutSettings().catch(() => null),
-        adminApi.getPayouts(payoutParams).catch(() => null),
-        adminApi.getLadies().catch(() => null),
-      ]);
+      const payoutsRes = await adminApi.getPayouts(payoutParams).catch(() => null);
+      if (seq !== payoutFetchSeqRef.current) return;
 
-      if (incRes && incRes.success) {
-        setIncomeData(incRes);
-      }
-      if (settingsRes && settingsRes.success) {
-        setPayoutSettings(settingsRes);
-      }
       if (payoutsRes && payoutsRes.success && Array.isArray(payoutsRes.payouts)) {
         setPayoutsList(payoutsRes.payouts);
         setPayoutMeta({
@@ -161,28 +240,38 @@ export default function AdminIncomePage() {
           hasMore: Boolean(payoutsRes.hasMore),
         });
       }
-      if (ladiesRes && ladiesRes.success && Array.isArray(ladiesRes.ladies)) {
-        setAdminHosts(ladiesRes.ladies);
-      }
     } catch (err) {
-      console.error("[AdminIncome] Error fetching financial data:", err);
-    } finally {
-      setLoading(false);
+      if (seq !== payoutFetchSeqRef.current) return;
+      console.error("[AdminIncome] Error fetching payouts:", err);
     }
-  }, [dateFilter, payoutPage, payoutFilter]);
+  }, [payoutPage, payoutFilter]);
+
+  const fetchAllFinancialData = useCallback(async () => {
+    await Promise.all([fetchCoreFinancialData(), fetchPayoutsOnly()]);
+  }, [fetchCoreFinancialData, fetchPayoutsOnly]);
 
   useEffect(() => {
-    fetchAllFinancialData();
+    latestFetchAllRef.current = fetchAllFinancialData;
+  }, [fetchAllFinancialData]);
 
+  useEffect(() => {
+    fetchCoreFinancialData();
+  }, [fetchCoreFinancialData]);
+
+  useEffect(() => {
+    fetchPayoutsOnly();
+  }, [fetchPayoutsOnly]);
+
+  useEffect(() => {
     const pollInterval = setInterval(() => {
       if (document.hidden) return;
-      fetchAllFinancialData();
+      latestFetchAllRef.current?.();
     }, 15000);
 
     return () => {
       clearInterval(pollInterval);
     };
-  }, [fetchAllFinancialData]);
+  }, []);
 
   // Real-time Socket.IO subscription for payout:updated & liquidity/financial alerts
   useEffect(() => {
@@ -194,13 +283,14 @@ export default function AdminIncomePage() {
     });
 
     const handlePayoutUpdated = () => {
-      fetchAllFinancialData();
+      latestFetchAllRef.current?.();
     };
     const handleLiquidityAlert = (alertData) => {
       if (alertData?.active) {
         setLiveLiquidityAlert(alertData);
+        setDismissedAlertKey("");
       }
-      fetchAllFinancialData();
+      latestFetchAllRef.current?.();
     };
     const handleFinancialAlert = (alertData) => {
       if (alertData?.message || alertData?.reason) {
@@ -209,7 +299,7 @@ export default function AdminIncomePage() {
           text: alertData.message || `Financial Alert: ${alertData.reason}`,
         });
       }
-      fetchAllFinancialData();
+      latestFetchAllRef.current?.();
     };
 
     socketService.on("payout:updated", handlePayoutUpdated);
@@ -220,7 +310,7 @@ export default function AdminIncomePage() {
       socketService.off("payout:liquidity-alert", handleLiquidityAlert);
       socketService.off("admin:financial-alert", handleFinancialAlert);
     };
-  }, [fetchAllFinancialData]);
+  }, []);
 
   const activeHostsList = incomeData?.activeHostsToday || [];
   const inactiveHostsList = incomeData?.inactiveHostsToday || [];
@@ -258,11 +348,29 @@ export default function AdminIncomePage() {
   );
   const settlementVarianceINR = Number(incomeData?.settlementVarianceINR ?? 0);
   const unrecoveredRefundsINR = Number(incomeData?.unrecoveredRefundsINR ?? 0);
-  const activeLiquidityAlert = incomeData?.payoutLiquidityAlert?.active
+  const rawLiquidityAlert = incomeData?.payoutLiquidityAlert?.active
     ? incomeData.payoutLiquidityAlert
     : liveLiquidityAlert?.active
     ? liveLiquidityAlert
     : null;
+  const liquidityAlertKey = rawLiquidityAlert
+    ? `${rawLiquidityAlert.updatedAt || rawLiquidityAlert.timestamp || ""}:${rawLiquidityAlert.message || "low_liquidity"}`
+    : "";
+  const activeLiquidityAlert =
+    rawLiquidityAlert && liquidityAlertKey !== dismissedAlertKey
+      ? rawLiquidityAlert
+      : null;
+
+  const platformPct = getFiniteNumber(callPricing?.platformPercentage, 25);
+  const rewardAdminPct = getFiniteNumber(callPricing?.rewardAdminPercentage, 40);
+  const providerPct = getFiniteNumber(callPricing?.providerPercentage, 70);
+  const rewardHostPct = getFiniteNumber(callPricing?.rewardHostPercentage, 60);
+  const rewardsPct = getFiniteNumber(callPricing?.rewardsPercentage, 5);
+  const cashfreePct = getFiniteNumber(callPricing?.cashfreeFeePercentage, 2.36);
+  const coinToRupeeRatio = getFiniteNumber(callPricing?.coinToRupeeRatio, 0.25);
+  const videoCoinsPerMin = getFiniteNumber(callPricing?.videoCoinsPerMinute, 90);
+  const audioCoinsPerMin = getFiniteNumber(callPricing?.audioCoinsPerMinute, 50);
+
   const hostDirectoryList = adminHosts.length > 0 ? adminHosts : hosts || [];
   const totalAdminEarnedINR = Number(incomeData?.totalAdminEarnedINR ?? 0);
   const totalAdminWithdrawnINR = Number(incomeData?.totalAdminWithdrawnINR ?? 0);
@@ -270,12 +378,14 @@ export default function AdminIncomePage() {
     incomeData?.totalAdminPendingWithdrawINR ?? 0
   );
   const totalPayoutFeesINR = Number(incomeData?.totalPayoutFeesINR ?? 0);
-  const periodPayoutFeesINR = Number(
-    incomeData?.periodPayoutFeesINR ?? totalPayoutFeesINR ?? 0
-  );
-  const periodHostWithdrawnINR = Number(
-    incomeData?.periodHostWithdrawnINR ?? incomeData?.totalHostWithdrawnINR ?? 0
-  );
+  const periodPayoutFeesINR =
+    dateFilter === "all"
+      ? Number(incomeData?.periodPayoutFeesINR ?? totalPayoutFeesINR ?? 0)
+      : Number(incomeData?.periodPayoutFeesINR ?? 0);
+  const periodHostWithdrawnINR =
+    dateFilter === "all"
+      ? Number(incomeData?.periodHostWithdrawnINR ?? incomeData?.totalHostWithdrawnINR ?? 0)
+      : Number(incomeData?.periodHostWithdrawnINR ?? 0);
   const unreconciledOrdersCount = Number(incomeData?.unreconciledOrdersCount ?? 0);
   const payoutMinAmount = Number(
     incomeData?.payoutMinAmount ?? payoutSettings?.payoutMinAmount ?? configPayoutMinAmount ?? 0
@@ -283,6 +393,11 @@ export default function AdminIncomePage() {
 
   const adminPayoutAccount =
     payoutSettings?.adminPayoutAccount ?? incomeData?.adminPayoutAccount ?? null;
+  const hasAdminDestination = Boolean(
+    (adminPayoutAccount?.preferredMethod === "upi" && adminPayoutAccount?.upiId) ||
+      adminPayoutAccount?.maskedBankAccount ||
+      adminPayoutAccount?.hasBankAccount
+  );
   const autoPayoutsPaused = Boolean(
     payoutSettings?.autoPayoutsPaused ?? incomeData?.autoPayoutsPaused ?? false
   );
@@ -316,6 +431,20 @@ export default function AdminIncomePage() {
     if (isWithdrawingAdmin) return;
     setAdminWithdrawError("");
     setAdminWithdrawSuccess("");
+
+    if (!hasAdminDestination) {
+      setAdminWithdrawError(
+        "Please configure your Admin bank account or UPI destination before withdrawing."
+      );
+      return;
+    }
+
+    if (payoutMinAmount <= 0) {
+      setAdminWithdrawError(
+        "Minimum withdrawal configuration is still loading. Please try again shortly."
+      );
+      return;
+    }
 
     const amt = Number(String(adminWithdrawAmount || "").trim());
     const maxWithdrawable = maxSafeAdminWithdrawINR;
@@ -380,7 +509,7 @@ export default function AdminIncomePage() {
         return;
       }
     } else if (!UPI_VPA_REGEX.test(cleanUpi)) {
-      setSettingsError("Please enter a valid UPI ID (e.g., admin@okicici).");
+      setSettingsError("Please enter a valid UPI ID (e.g., admin@okaxis).");
       return;
     }
 
@@ -437,7 +566,7 @@ export default function AdminIncomePage() {
     }
   };
 
-  const handleToggleAutoPayoutsPause = async () => {
+  const executeToggleAutoPayoutsPause = async () => {
     if (isTogglingPause) return;
     setIsTogglingPause(true);
     triggerHaptic(15);
@@ -457,13 +586,32 @@ export default function AdminIncomePage() {
             : "Automatic Instant Host Payouts resumed.",
         });
         await fetchAllFinancialData();
+      } else {
+        setPayoutActionMessage({
+          type: "error",
+          text: res?.message || "Failed to update automatic payout pause state.",
+        });
       }
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Network error updating automatic payout settings.",
+      });
     } finally {
       setIsTogglingPause(false);
     }
   };
 
-  const handleTriggerPendingPayout = async (payoutId) => {
+  const handleToggleAutoPayoutsPause = () => {
+    if (isTogglingPause) return;
+    triggerHaptic(12);
+    setConfirmFinancialAction({
+      type: "togglePause",
+      nextPaused: !autoPayoutsPaused,
+    });
+  };
+
+  const executeTriggerPendingPayout = async (payoutId) => {
     if (payoutActionBusyId) return;
     setPayoutActionBusyId(payoutId);
     setPayoutActionMessage(null);
@@ -486,7 +634,7 @@ export default function AdminIncomePage() {
     }
   };
 
-  const handleRejectPendingPayout = async (payoutId) => {
+  const executeRejectPendingPayout = async (payoutId) => {
     if (payoutActionBusyId) return;
     setPayoutActionBusyId(payoutId);
     setPayoutActionMessage(null);
@@ -510,6 +658,20 @@ export default function AdminIncomePage() {
       });
     } finally {
       setPayoutActionBusyId(null);
+    }
+  };
+
+  const handleConfirmFinancialAction = async () => {
+    if (!confirmFinancialAction) return;
+    const action = confirmFinancialAction;
+    setConfirmFinancialAction(null);
+
+    if (action.type === "togglePause") {
+      await executeToggleAutoPayoutsPause();
+    } else if (action.type === "approvePayout") {
+      await executeTriggerPendingPayout(action.payout.payoutId);
+    } else if (action.type === "rejectPayout") {
+      await executeRejectPendingPayout(action.payout.payoutId);
     }
   };
 
@@ -694,6 +856,50 @@ export default function AdminIncomePage() {
           </div>
         </div>
 
+        {/* FETCH ERROR BANNER */}
+        {fetchError && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-2xl bg-rose-950/70 border border-rose-500/50 text-rose-200 text-xs font-semibold flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{fetchError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchAllFinancialData()}
+              className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-[11px] font-bold text-rose-100 shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* GLOBAL ACTION FEEDBACK BANNER */}
+        {payoutActionMessage && (
+          <div
+            role={payoutActionMessage.type === "error" ? "alert" : "status"}
+            className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+              payoutActionMessage.type === "success"
+                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                : payoutActionMessage.type === "warning"
+                ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                : "bg-rose-500/15 border-rose-500/30 text-rose-300"
+            }`}
+          >
+            <span>{payoutActionMessage.text}</span>
+            <button
+              type="button"
+              onClick={() => setPayoutActionMessage(null)}
+              aria-label="Dismiss message"
+              className="text-white/70 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* LOW LIQUIDITY ALERT BANNER */}
         {activeLiquidityAlert && (
           <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-500/60 text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg shadow-rose-950/50">
@@ -711,7 +917,10 @@ export default function AdminIncomePage() {
             </div>
             <button
               type="button"
-              onClick={() => setLiveLiquidityAlert(null)}
+              onClick={() => {
+                setLiveLiquidityAlert(null);
+                setDismissedAlertKey(liquidityAlertKey);
+              }}
               className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-[11px] font-bold text-rose-200 self-end sm:self-center shrink-0 cursor-pointer"
             >
               Dismiss
@@ -732,7 +941,7 @@ export default function AdminIncomePage() {
 
                   <div>
                     <span className="text-[11px] font-black uppercase tracking-wider text-gray-200 font-mono block">
-                      ADMIN PLATFORM REVENUE ({Number(callPricing?.platformPercentage) || 25}% PAID / {Number(callPricing?.rewardAdminPercentage) || 40}% REWARD)
+                      ADMIN PLATFORM REVENUE ({platformPct}% PAID / {rewardAdminPct}% REWARD)
                     </span>
 
                     <div className="text-3xl sm:text-4xl font-black text-white font-sans tracking-tight mt-0.5">
@@ -801,7 +1010,11 @@ export default function AdminIncomePage() {
                     className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-950/50 transition-all cursor-pointer active:scale-95"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Withdraw to Bank</span>
+                    <span>
+                      {adminTransferMode === "upi"
+                        ? "Withdraw to UPI"
+                        : "Withdraw to Bank"}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -814,7 +1027,7 @@ export default function AdminIncomePage() {
                   <Users className="w-3.5 h-3.5" />
                 </div>
                 <span className="font-semibold">
-                  Host Pool ({Number(callPricing?.providerPercentage) || 70}% Paid / {Number(callPricing?.rewardHostPercentage) || 60}% Reward)
+                  Host Pool ({providerPct}% Paid / {rewardHostPct}% Reward)
                 </span>
               </div>
 
@@ -863,7 +1076,7 @@ export default function AdminIncomePage() {
                 </div>
                 <div>
                   <span className="text-xs font-bold text-gray-200 block">
-                    Reward Fund ({Number(callPricing?.rewardsPercentage) || 5}% Paid Net Only)
+                    Reward Fund ({rewardsPct}% Paid Net Only)
                   </span>
                   <span className="text-[11px] text-gray-400 block">
                     Available: ₹{liveRewardFundAvailable.toFixed(2)} • 0% loop on reward spend
@@ -1052,11 +1265,11 @@ export default function AdminIncomePage() {
 
         {/* TAB 1: MY INCOME */}
         {activeTab === "my_income" && (
-          <div className="space-y-4 animate-in fade-in duration-200">
+          <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-3">
                 <h3 className="text-xs font-black text-white uppercase tracking-wider font-mono flex items-center gap-1.5">
-                  <span>REGISTERED SERVICE LADIES</span>
+                  <span>REGISTERED HOSTS</span>
                   <span className="text-cyan-400">•</span>
                   <span>ACTIVE CALLS &amp; EARNINGS ({periodLabelUpper})</span>
                 </h3>
@@ -1102,18 +1315,19 @@ export default function AdminIncomePage() {
               <div className="space-y-3">
                 {activeHostsList.map((host) => {
                   const liveCoinsThisHost = Number(
-                    host.liveCoins || host.coinsEarnedToday || 0
+                    host.liveCoins ?? host.coinsEarnedToday ?? 0
                   );
-                  const grossRupees = liveCoinsThisHost * callPricing.coinToRupeeRatio;
+                  const grossRupees = liveCoinsThisHost * coinToRupeeRatio;
+                  const netRupees = grossRupees * (1 - cashfreePct / 100);
                   const liveHostCash = Number(
                     host.hostEarnings !== undefined
                       ? host.hostEarnings
-                      : grossRupees * (callPricing.providerPercentage / 100)
+                      : netRupees * (providerPct / 100)
                   );
                   const liveOwnerCash = Number(
                     host.ownerEarnings !== undefined
                       ? host.ownerEarnings
-                      : grossRupees * (callPricing.platformPercentage / 100)
+                      : netRupees * (platformPct / 100)
                   );
 
                   return (
@@ -1124,8 +1338,9 @@ export default function AdminIncomePage() {
                       <div className="flex items-center gap-3">
                         <div className="relative shrink-0">
                           <img
-                            src={host.avatar}
-                            alt={host.name}
+                            src={resolveAvatarSrc(host.avatar || host.image)}
+                            onError={handleAvatarFallback}
+                            alt={host.name || "Host"}
                             className="w-12 h-12 rounded-2xl object-cover border border-white/20"
                           />
                           <span
@@ -1158,8 +1373,8 @@ export default function AdminIncomePage() {
                             <span>ID: {host.hostId}</span>
                             <span>•</span>
                             <span>
-                              Rates: {Number(callPricing?.videoCoinsPerMinute) || 90}c/min Video •{" "}
-                              {Number(callPricing?.audioCoinsPerMinute) || 50}c/min Audio
+                              Rates: {videoCoinsPerMin}c/min Video •{" "}
+                              {audioCoinsPerMin}c/min Audio
                             </span>
                             <span>•</span>
                             <span className="text-cyan-400">
@@ -1224,8 +1439,9 @@ export default function AdminIncomePage() {
                     >
                       <div className="flex items-center gap-3">
                         <img
-                          src={host.avatar}
-                          alt={host.name}
+                          src={resolveAvatarSrc(host.avatar || host.image)}
+                          onError={handleAvatarFallback}
+                          alt={host.name || "Host"}
                           className="w-10 h-10 rounded-xl object-cover grayscale"
                         />
                         <div>
@@ -1248,14 +1464,14 @@ export default function AdminIncomePage() {
 
         {/* TAB 2: HOST INCOME */}
         {activeTab === "host_income" && (
-          <div className="space-y-4 animate-in fade-in duration-200">
+          <div className="space-y-4">
             <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  Female Service Providers Payout Directory
+                  Hosts Payout Directory
                 </h3>
                 <p className="text-xs text-gray-400 mt-0.5">
-                  Host call earnings ({Number(callPricing?.providerPercentage) || 70}% of Net Settlement) with automatic instant payouts.
+                  Host call earnings ({providerPct}% of Net Settlement) with automatic instant payouts.
                 </p>
               </div>
               <span className="text-xl font-black text-pink-400 font-mono">
@@ -1275,49 +1491,72 @@ export default function AdminIncomePage() {
                   </p>
                 </div>
               ) : (
-                hostDirectoryList.map((host) => (
-                  <div
-                    key={host._id || host.id || host.hostId}
-                    className="p-4 rounded-2xl bg-[#070e17] border border-[#182332] space-y-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={host.image || host.avatar || "/rosesparke.logoMain.png"}
-                          alt={host.name}
-                          className="w-11 h-11 rounded-xl object-cover"
-                        />
-                        <div>
-                          <h4 className="text-sm font-bold text-white">{host.name}</h4>
-                          <span className="text-xs text-gray-400 font-mono">
-                            {!(host.preferredPayoutMethod === "upi" && host.upiId) &&
-                            (host.bankDetails?.accountNumber || host.bankAccount)
-                              ? `Bank: ••••${String(
-                                  host.bankDetails?.accountNumber || host.bankAccount
-                                ).slice(-4)} (${host.bankDetails?.ifsc || host.ifsc || ""})`
-                              : host.upiId
-                              ? `UPI: ${host.upiId}`
-                              : "Payout Method Not Linked"}
-                          </span>
-                        </div>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-lg bg-pink-500/20 text-pink-300 font-mono text-xs font-bold border border-pink-500/30">
-                        ₹{Number(host.earningsPending ?? host.walletBalance ?? 0).toFixed(2)}
-                      </span>
-                    </div>
+                hostDirectoryList.map((host) => {
+                  const hasBankLinked = Boolean(
+                    host.bankDetails?.accountNumber || host.bankAccount
+                  );
+                  const hasPayoutLinked = Boolean(host.upiId || hasBankLinked);
+                  const hostTotalEarned = Number(
+                    host.earningsTotal ?? host.totalEarned ?? 0
+                  );
 
-                    <div className="flex items-center justify-between text-xs text-gray-400 border-t border-white/5 pt-2.5 font-mono">
-                      <span>Total Earned: ₹{Number(host.earningsTotal || 0).toFixed(2)}</span>
-                      <span>
-                        {Number(callPricing?.videoCoinsPerMinute) || 90}c/m Video •{" "}
-                        {Number(callPricing?.audioCoinsPerMinute) || 50}c/m Audio
-                      </span>
-                      <span className="text-emerald-400 font-semibold font-sans">
-                        Auto-Payout Ready
-                      </span>
+                  return (
+                    <div
+                      key={host._id || host.id || host.hostId}
+                      className="p-4 rounded-2xl bg-[#070e17] border border-[#182332] space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={resolveAvatarSrc(host.image || host.avatar)}
+                            onError={handleAvatarFallback}
+                            alt={host.name || "Host"}
+                            className="w-11 h-11 rounded-xl object-cover"
+                          />
+                          <div>
+                            <h4 className="text-sm font-bold text-white">{host.name}</h4>
+                            <span className="text-xs text-gray-400 font-mono">
+                              {!(host.preferredPayoutMethod === "upi" && host.upiId) &&
+                              hasBankLinked
+                                ? `Bank: ••••${String(
+                                    host.bankDetails?.accountNumber || host.bankAccount
+                                  ).slice(-4)} (${host.bankDetails?.ifsc || host.ifsc || ""})`
+                                : host.upiId
+                                ? `UPI: ${host.upiId}`
+                                : "Payout Method Not Linked"}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-pink-500/20 text-pink-300 font-mono text-xs font-bold border border-pink-500/30">
+                          ₹{Number(host.earningsPending ?? host.walletBalance ?? 0).toFixed(2)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs text-gray-400 border-t border-white/5 pt-2.5 font-mono">
+                        <span>Total Earned: ₹{hostTotalEarned.toFixed(2)}</span>
+                        <span>
+                          {videoCoinsPerMin}c/m Video •{" "}
+                          {audioCoinsPerMin}c/m Audio
+                        </span>
+                        <span
+                          className={`font-semibold font-sans ${
+                            !hasPayoutLinked
+                              ? "text-gray-400"
+                              : autoPayoutsPaused
+                              ? "text-amber-400"
+                              : "text-emerald-400"
+                          }`}
+                        >
+                          {!hasPayoutLinked
+                            ? "Not Linked"
+                            : autoPayoutsPaused
+                            ? "Payouts Paused"
+                            : "Auto-Payout Ready"}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -1325,7 +1564,7 @@ export default function AdminIncomePage() {
 
         {/* TAB 3: CLIENT DEPOSIT INCOME */}
         {activeTab === "deposit_income" && (
-          <div className="space-y-4 animate-in fade-in duration-200">
+          <div className="space-y-4">
             <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-white">Client Coin Recharge Inflow</h3>
@@ -1374,11 +1613,17 @@ export default function AdminIncomePage() {
                         </span>
                       </div>
                       <span className="text-emerald-400 font-bold">
-                        ₹{Number(item.netAmountINR ?? item.grossAmount ?? 0).toFixed(2)}
+                        {item.netAmountINR != null && Number.isFinite(Number(item.netAmountINR))
+                          ? `₹${Number(item.netAmountINR).toFixed(2)}`
+                          : "Pending"}
                       </span>
                       <span className="text-right">
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
-                          {item.status}
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${getDepositStatusClasses(
+                            item.status
+                          )}`}
+                        >
+                          {item.status || "UNKNOWN"}
                         </span>
                       </span>
                     </div>
@@ -1391,27 +1636,7 @@ export default function AdminIncomePage() {
 
         {/* TAB 4: PAYOUTS & INSTANT TRANSFERS */}
         {activeTab === "payouts_ledger" && (
-          <div className="space-y-4 animate-in fade-in duration-200">
-            {payoutActionMessage && (
-              <div
-                className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
-                  payoutActionMessage.type === "success"
-                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                    : payoutActionMessage.type === "warning"
-                    ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
-                    : "bg-rose-500/15 border-rose-500/30 text-rose-300"
-                }`}
-              >
-                <span>{payoutActionMessage.text}</span>
-                <button
-                  type="button"
-                  onClick={() => setPayoutActionMessage(null)}
-                  className="text-white/70 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+          <div className="space-y-4">
 
             {/* Pending Admin Review Queue */}
             {pendingReviewPayouts.length > 0 && (
@@ -1450,7 +1675,12 @@ export default function AdminIncomePage() {
                         <button
                           type="button"
                           disabled={payoutActionBusyId === p.payoutId}
-                          onClick={() => handleTriggerPendingPayout(p.payoutId)}
+                          onClick={() =>
+                            setConfirmFinancialAction({
+                              type: "approvePayout",
+                              payout: p,
+                            })
+                          }
                           className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50"
                         >
                           {payoutActionBusyId === p.payoutId
@@ -1460,7 +1690,12 @@ export default function AdminIncomePage() {
                         <button
                           type="button"
                           disabled={payoutActionBusyId === p.payoutId}
-                          onClick={() => handleRejectPendingPayout(p.payoutId)}
+                          onClick={() =>
+                            setConfirmFinancialAction({
+                              type: "rejectPayout",
+                              payout: p,
+                            })
+                          }
                           className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-xs cursor-pointer disabled:opacity-50"
                         >
                           Reject &amp; Refund
@@ -1563,14 +1798,7 @@ export default function AdminIncomePage() {
                             {p.utr || "—"}
                           </span>
                           <span className="text-[10px] text-gray-500 block">
-                            {p.createdAt
-                              ? new Date(p.createdAt).toLocaleString([], {
-                                  day: "2-digit",
-                                  month: "short",
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })
-                              : ""}
+                            {formatPayoutTimestamp(p.createdAt)}
                           </span>
                         </div>
                         <div className="text-right space-y-1">
@@ -1625,13 +1853,26 @@ export default function AdminIncomePage() {
 
       {/* ADMIN INSTANT WITHDRAWAL MODAL */}
       {showAdminWithdrawModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-sm w-full bg-[#070e17] border border-emerald-500/40 rounded-3xl p-5 shadow-2xl relative space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onMouseDown={(event) => {
+            if (!isWithdrawingAdmin && event.target === event.currentTarget) {
+              setShowAdminWithdrawModal(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-withdraw-title"
+            className="max-w-sm w-full bg-[#070e17] border border-emerald-500/40 rounded-3xl p-5 shadow-2xl relative space-y-4"
+          >
             <button
               type="button"
               disabled={isWithdrawingAdmin}
               onClick={() => setShowAdminWithdrawModal(false)}
-              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white"
+              aria-label="Close withdrawal modal"
+              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white disabled:opacity-50 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1641,9 +1882,13 @@ export default function AdminIncomePage() {
                 <Send className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-base font-black text-white">Withdraw Admin Earnings</h3>
+                <h3 id="admin-withdraw-title" className="text-base font-black text-white">
+                  Withdraw Admin Earnings
+                </h3>
                 <p className="text-[11px] text-gray-400">
-                  Instant Cashfree Payouts V2 Bank Transfer
+                  {adminTransferMode === "upi"
+                    ? "Instant Cashfree Payouts V2 UPI Transfer"
+                    : "Instant Cashfree Payouts V2 Bank Transfer"}
                 </p>
               </div>
             </div>
@@ -1758,10 +2003,19 @@ export default function AdminIncomePage() {
 
               <button
                 type="submit"
-                disabled={isWithdrawingAdmin || maxAdminWithdrawable < payoutMinAmount}
-                className="w-full py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-slate-950 font-black text-xs shadow-lg active:scale-95 transition-all disabled:opacity-40"
+                disabled={
+                  isWithdrawingAdmin ||
+                  payoutMinAmount <= 0 ||
+                  !hasAdminDestination ||
+                  maxAdminWithdrawable < payoutMinAmount
+                }
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-slate-950 font-black text-xs shadow-lg active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
               >
-                {isWithdrawingAdmin ? "Transferring..." : "Confirm Bank Transfer"}
+                {isWithdrawingAdmin
+                  ? "Transferring..."
+                  : adminTransferMode === "upi"
+                  ? "Confirm UPI Transfer"
+                  : "Confirm Bank Transfer"}
               </button>
             </form>
           </div>
@@ -1770,18 +2024,34 @@ export default function AdminIncomePage() {
 
       {/* ADMIN PAYOUT SETTINGS MODAL */}
       {showSettingsModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-sm w-full bg-[#070e17] border border-cyan-500/40 rounded-3xl p-5 shadow-2xl relative space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onMouseDown={(event) => {
+            if (!isSavingSettings && event.target === event.currentTarget) {
+              setShowSettingsModal(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-settings-title"
+            className="max-w-sm w-full bg-[#070e17] border border-cyan-500/40 rounded-3xl p-5 shadow-2xl relative space-y-4"
+          >
             <button
               type="button"
+              disabled={isSavingSettings}
               onClick={() => setShowSettingsModal(false)}
-              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white"
+              aria-label="Close payout settings"
+              className="absolute top-4 right-4 w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white disabled:opacity-50 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
 
             <div>
-              <h3 className="text-base font-black text-white">Admin Payout Settings</h3>
+              <h3 id="admin-settings-title" className="text-base font-black text-white">
+                Admin Payout Settings
+              </h3>
               <p className="text-[11px] text-gray-400">
                 Configure bank account or UPI ID for Admin settlements.
               </p>
@@ -1871,7 +2141,7 @@ export default function AdminIncomePage() {
                     <input
                       type="text"
                       maxLength={11}
-                      placeholder="e.g., UBIN0567035"
+                      placeholder="e.g., SBIN0001234"
                       value={settingsIfsc}
                       onChange={(e) => setSettingsIfsc(e.target.value.toUpperCase())}
                       required
@@ -1907,6 +2177,97 @@ export default function AdminIncomePage() {
         </div>
       )}
 
+      {/* FINANCIAL ACTION CONFIRMATION MODAL */}
+      {confirmFinancialAction && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setConfirmFinancialAction(null);
+            }
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="financial-confirm-title"
+            className="max-w-md w-full bg-[#070e17] border border-amber-500/40 rounded-3xl p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+              <h3 id="financial-confirm-title" className="text-base font-black text-white">
+                {confirmFinancialAction.type === "approvePayout"
+                  ? "Confirm Real-Money Payout Transfer"
+                  : confirmFinancialAction.type === "rejectPayout"
+                  ? "Confirm Reject & Refund Payout"
+                  : confirmFinancialAction.nextPaused
+                  ? "Pause All Automatic Host Payouts?"
+                  : "Resume Automatic Host Payouts?"}
+              </h3>
+            </div>
+
+            <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+              {confirmFinancialAction.type === "approvePayout" ? (
+                <>
+                  Initiate an immediate Cashfree transfer of{" "}
+                  <span className="font-mono font-bold text-emerald-300">
+                    ₹{Number(confirmFinancialAction.payout?.amount || 0).toFixed(2)}
+                  </span>{" "}
+                  to <span className="font-bold text-white">{confirmFinancialAction.payout?.hostName}</span>{" "}
+                  via <span className="font-mono">{confirmFinancialAction.payout?.paymentMethod}</span>? This cannot be undone once settled.
+                </>
+              ) : confirmFinancialAction.type === "rejectPayout" ? (
+                <>
+                  Reject payout request{" "}
+                  <span className="font-mono text-white">{confirmFinancialAction.payout?.payoutId}</span> and
+                  refund{" "}
+                  <span className="font-mono font-bold text-amber-300">
+                    ₹{Number(confirmFinancialAction.payout?.amount || 0).toFixed(2)}
+                  </span>{" "}
+                  back to <span className="font-bold text-white">{confirmFinancialAction.payout?.hostName}</span>&apos;s
+                  wallet?
+                </>
+              ) : confirmFinancialAction.nextPaused ? (
+                "Enabling Emergency Pause will halt instant host payouts and queue all new withdrawal requests for manual Admin review."
+              ) : (
+                "Resuming Automatic Payouts will immediately allow eligible host withdrawals to transfer automatically via Cashfree Payouts V2."
+              )}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmFinancialAction(null)}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmFinancialAction}
+                className={`px-4 py-2 rounded-xl text-xs font-black cursor-pointer ${
+                  confirmFinancialAction.type === "approvePayout"
+                    ? "bg-emerald-500 hover:bg-emerald-600 text-slate-950"
+                    : confirmFinancialAction.type === "rejectPayout"
+                    ? "bg-rose-600 hover:bg-rose-500 text-white"
+                    : confirmFinancialAction.nextPaused
+                    ? "bg-rose-600 hover:bg-rose-500 text-white"
+                    : "bg-emerald-500 hover:bg-emerald-600 text-slate-950"
+                }`}
+              >
+                {confirmFinancialAction.type === "approvePayout"
+                  ? "Yes, Approve & Transfer"
+                  : confirmFinancialAction.type === "rejectPayout"
+                  ? "Yes, Reject & Refund"
+                  : confirmFinancialAction.nextPaused
+                  ? "Yes, Pause Payouts"
+                  : "Yes, Resume Payouts"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Official Call Timing & Revenue Breakdown Benchmarks */}
       <div className="mt-8">
         <CallTimingSection />
@@ -1914,9 +2275,9 @@ export default function AdminIncomePage() {
 
       {/* Footer */}
       <footer className="mt-8 py-4 border-t border-white/5 text-center text-xs text-gray-500">
-        RoseSparke Real-Time Income Architecture • Paid Net Split ({Number(callPricing?.providerPercentage) || 70}% Host •{" "}
-        {Number(callPricing?.platformPercentage) || 25}% Admin •{" "}
-        {Number(callPricing?.rewardsPercentage) || 5}% Rewards after Exact Cashfree PG Fees) • Reward Spend Split (60% Host • 40% Admin • 0% Loop) • Per-Second Billing
+        RoseSparke Real-Time Income Architecture • Paid Net Split ({providerPct}% Host •{" "}
+        {platformPct}% Admin •{" "}
+        {rewardsPct}% Rewards after Exact Cashfree PG Fees) • Reward Spend Split ({rewardHostPct}% Host • {rewardAdminPct}% Admin • 0% Loop) • Per-Second Billing
       </footer>
     </div>
   );

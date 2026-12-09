@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import hostApi from "../../services/hostApi";
 import adminApi, { adminTokenStorage } from "../../services/adminApi";
 import socketService from "../../services/socketService";
+import { clearIceConfigCache } from "../../services/webrtcService";
 import { isCrossOriginApi } from "../../utils/apiClient";
 import { resolveAvatarSrc } from "../../utils/imageUpload";
 import {
@@ -18,27 +19,39 @@ function stripHostSecrets(record) {
   return sanitized;
 }
 
+function isOnAdminRoute() {
+  return (
+    typeof window !== "undefined" &&
+    String(window.location?.pathname || "").toLowerCase().startsWith("/admin")
+  );
+}
+
 /**
  * Custom hook for Host Presence, Management, and Authentication actions.
  */
-export function useHostActions({
-  hosts,
-  setHosts,
-  setCurrentHost,
-  pendingHosts,
-  setPendingHosts: _setPendingHosts,
-  setHostInvites,
-}) {
+export function useHostActions({ hosts, setHosts, setCurrentHost }) {
   const [isHostAuthLoading, setIsHostAuthLoading] = useState(true);
-  const pendingHostsRef = useRef(Array.isArray(pendingHosts) ? pendingHosts : []);
-  useEffect(() => {
-    if (Array.isArray(pendingHosts)) {
-      pendingHostsRef.current = pendingHosts;
-    }
-  }, [pendingHosts]);
+
   // Real-time synchronization of Host Presence & Service Preference via Socket.io
   useEffect(() => {
-    socketService.connect();
+    const pathname =
+      typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
+    const isAuthOrLegalOnly = [
+      "/auth",
+      "/login",
+      "/register",
+      "/host/login",
+      "/host/join",
+      "/admin/login",
+      "/terms",
+      "/privacy",
+      "/grievance",
+      "/report-abuse",
+    ].includes(pathname);
+
+    if (!isAuthOrLegalOnly) {
+      socketService.connect();
+    }
 
     const handleHostStatusChanged = (data) => {
       const hid = String(data?.hostId || data?.userId || "");
@@ -80,17 +93,17 @@ export function useHostActions({
           const initialOnline = hasOnlineField ? isOnline : false;
           const newHostEntry = {
             id: hid,
+            _id: hid,
             name: data.name,
             image: resolvedPhoto,
             avatar: resolvedPhoto,
-            languages: ["Malayalam", "Tamil", "English"],
+            languages: Array.isArray(data.languages) ? data.languages : [],
             online: initialOnline,
             isOnline: initialOnline,
             isBusy: isBusy || false,
             servicePreference: servicePref || "Both",
             serviceType: data.serviceType || "both",
             walletBalance: 0,
-            rating: 5.0,
           };
           return [newHostEntry, ...prev];
         }
@@ -123,7 +136,7 @@ export function useHostActions({
     let isMounted = true;
     async function syncBackendData() {
       const pathname =
-        typeof window !== "undefined" ? window.location.pathname : "";
+        typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
       const hasHostToken = (() => {
         try {
           return Boolean(localStorage.getItem("rosesparke_host_token"));
@@ -136,7 +149,7 @@ export function useHostActions({
         !["/host/login", "/host/join"].includes(pathname);
       const hasHostSession =
         typeof window !== "undefined" &&
-        !adminTokenStorage.get() &&
+        !isOnAdminRoute() &&
         (hasHostToken || (!isCrossOriginApi() && isProtectedHostRoute));
 
       const restoreHostSession = async () => {
@@ -172,12 +185,7 @@ export function useHostActions({
         try {
           const hostRes = await hostApi.getHosts();
           if (isMounted && hostRes && hostRes.success && Array.isArray(hostRes.hosts)) {
-            setHosts(
-              hostRes.hosts.map((h) => {
-                const resolvedPhoto = resolveAvatarSrc(h.image || h.avatar);
-                return { ...h, image: resolvedPhoto, avatar: resolvedPhoto };
-              })
-            );
+            setHosts(hostRes.hosts.map((h) => normalizeHostData(h)).filter(Boolean));
           }
         } catch (err) {
           console.warn("[useHostActions] Failed to fetch hosts:", err?.message);
@@ -185,7 +193,6 @@ export function useHostActions({
       };
 
       if (hasHostSession) {
-        // Reset host presence to offline on server first so public hosts list reflects it immediately
         await restoreHostSession();
         await fetchPublicHosts();
       } else {
@@ -198,32 +205,7 @@ export function useHostActions({
     };
   }, [setHosts, setCurrentHost]);
 
-  // 1-3. Legacy local-only registration/approval actions disabled (enforced on backend /api/hosts & /api/admin)
-  const registerHost = useCallback(
-    () => ({
-      success: false,
-      message: "Host registration must be completed through the backend invite or admin registration endpoint.",
-    }),
-    []
-  );
-
-  const approveHost = useCallback(
-    () => ({
-      success: false,
-      message: "Host approval must be performed via the Administrator backend API.",
-    }),
-    []
-  );
-
-  const rejectHost = useCallback(
-    () => ({
-      success: false,
-      message: "Host rejection must be performed via the Administrator backend API.",
-    }),
-    []
-  );
-
-  // 4. Update Host Status (online, isOnline, isBusy, servicePreference, serviceType)
+  // 1. Update Host Status locally (online, isOnline, isBusy, servicePreference, serviceType)
   const updateHostStatus = useCallback(
     (hostId, statusUpdates) => {
       const rawPref =
@@ -251,36 +233,26 @@ export function useHostActions({
       };
 
       setHosts((prev) =>
-        prev.map((h) => {
-          if (String(h.id) === String(hostId)) {
-            return {
-              ...h,
-              ...updatesToApply,
-            };
-          }
-          return h;
-        })
+        prev.map((h) =>
+          String(h.id) === String(hostId) ? { ...h, ...updatesToApply } : h
+        )
       );
 
-      setCurrentHost((prev) => {
-        if (prev && String(prev.id) === String(hostId)) {
-          return {
-            ...prev,
-            ...updatesToApply,
-          };
-        }
-        return prev;
-      });
+      setCurrentHost((prev) =>
+        prev && String(prev.id) === String(hostId)
+          ? { ...prev, ...updatesToApply }
+          : prev
+      );
     },
     [setHosts, setCurrentHost]
   );
 
-  // 5. Add Host Directly from Admin Panel (Instant Activation)
+  // 2. Add Host Directly from Admin Panel (strictly via adminApi)
   const addHostDirectly = useCallback(
     async (hostData) => {
       let res = null;
       try {
-        res = await hostApi.registerHost({
+        res = await adminApi.registerLady({
           ...hostData,
           isApproved: true,
           online: false,
@@ -294,7 +266,7 @@ export function useHostActions({
         };
       }
 
-      const createdDoc = res?.host;
+      const createdDoc = res?.host || res?.lady;
       const realId = createdDoc?._id || createdDoc?.id;
       if (!res?.success || !realId) {
         return {
@@ -303,45 +275,33 @@ export function useHostActions({
         };
       }
 
-      const resolvedPhoto = resolveAvatarSrc(hostData.image || hostData.avatar);
-      const rawPref = hostData.servicePreference || hostData.serviceType || "Both";
-      const normPref = normalizeServicePreference(rawPref);
-
-      const newHost = {
+      const normalized = normalizeHostData({
+        ...hostData,
+        ...createdDoc,
         id: String(realId),
         _id: String(realId),
-        name: (hostData.name || "").trim(),
-        age: Number(hostData.age) || 22,
-        phone: (hostData.phone || "").trim(),
-        image: resolvedPhoto,
-        avatar: resolvedPhoto,
-        languages:
-          Array.isArray(hostData.languages) && hostData.languages.length > 0
-            ? hostData.languages
-            : ["Hindi", "English"],
+        name: (createdDoc?.name || hostData.name || "").trim(),
+        phone: (createdDoc?.phone || hostData.phone || "").trim(),
+        languages: Array.isArray(createdDoc?.languages)
+          ? createdDoc.languages
+          : Array.isArray(hostData.languages)
+          ? hostData.languages
+          : [],
         online: Boolean(createdDoc?.isOnline ?? createdDoc?.online ?? false),
         isOnline: Boolean(createdDoc?.isOnline ?? createdDoc?.online ?? false),
         isBusy: false,
-        servicePreference: normPref,
-        serviceType: servicePreferenceToType(normPref),
-        gpayNumber: (hostData.gpayNumber || hostData.phone || "").trim(),
-        bankAccount: (hostData.bankAccount || "").trim(),
-        ifsc: (hostData.ifsc || "").toUpperCase().trim(),
-        walletBalance: 0,
+        walletBalance: Number(createdDoc?.walletBalance) || 0,
         isApproved: true,
-        rating: 5.0,
-        appliedAt: "Added by Admin",
-        bio: hostData.bio || "Verified creator activated directly by administrator.",
-        shifts: Array.isArray(hostData.shifts) ? hostData.shifts : [],
-      };
+      });
 
-      setHosts((prev) => [newHost, ...prev.filter((h) => String(h.id) !== String(realId))]);
-      return { success: true, host: newHost };
+      const safeHost = stripHostSecrets(normalized);
+      setHosts((prev) => [safeHost, ...prev.filter((h) => String(h.id) !== String(realId))]);
+      return { success: true, host: safeHost };
     },
     [setHosts]
   );
 
-  // 6. Toggle Host Online / Offline (Admin & Host presence)
+  // 3. Toggle Host Online / Offline (Admin uses adminApi, Host uses hostApi)
   const toggleHostOnline = useCallback(
     async (hostId) => {
       if (!hostId) {
@@ -385,10 +345,10 @@ export function useHostActions({
       };
 
       try {
-        const res = await hostApi.updateStatus(hostId, {
-          isOnline: nextOnline,
-          online: nextOnline,
-        });
+        const useAdminAuth = isOnAdminRoute() && Boolean(adminTokenStorage.get());
+        const res = useAdminAuth
+          ? await adminApi.updateHostStatus(hostId, { isOnline: nextOnline, online: nextOnline })
+          : await hostApi.updateStatus(hostId, { isOnline: nextOnline, online: nextOnline });
         if (!res?.success) {
           revertState();
           return {
@@ -409,14 +369,15 @@ export function useHostActions({
         revertState();
         return {
           success: false,
-          message: err?.data?.message || err?.message || "Failed to update host availability on server.",
+          message:
+            err?.data?.message || err?.message || "Failed to update host availability on server.",
         };
       }
     },
     [hosts, setHosts, setCurrentHost]
   );
 
-  // 7. Update Host Profile (Admin and Host settings)
+  // 4. Update Host Profile (strictly routed by active portal)
   const updateHostProfile = useCallback(
     async (hostId, updatedFields) => {
       if (!hostId) {
@@ -437,7 +398,8 @@ export function useHostActions({
       }
 
       try {
-        const res = adminTokenStorage.get()
+        const useAdminAuth = isOnAdminRoute() && Boolean(adminTokenStorage.get());
+        const res = useAdminAuth
           ? await adminApi.updateLady(hostId, normalized)
           : await hostApi.updateProfile(hostId, normalized);
         if (!res?.success) {
@@ -448,16 +410,44 @@ export function useHostActions({
         }
 
         const safeLocalFields = stripHostSecrets(normalized);
+        if (
+          typeof safeLocalFields.bankAccount === "string" &&
+          safeLocalFields.bankAccount.trim() &&
+          !safeLocalFields.bankAccount.includes("•")
+        ) {
+          const digits = safeLocalFields.bankAccount.trim();
+          safeLocalFields.bankAccountLast4 = digits.slice(-4);
+          safeLocalFields.bankAccount = `••••${digits.slice(-4)}`;
+        }
+        const serverHostPatch =
+          res?.host && typeof res.host === "object"
+            ? stripHostSecrets({
+                ...(res.host.bankAccount !== undefined ? { bankAccount: res.host.bankAccount } : {}),
+                ...(res.host.bankAccountLast4 !== undefined ? { bankAccountLast4: res.host.bankAccountLast4 } : {}),
+                ...(res.host.bankAccountName !== undefined ? { bankAccountName: res.host.bankAccountName } : {}),
+                ...(res.host.ifsc !== undefined ? { ifsc: res.host.ifsc } : {}),
+                ...(res.host.upiId !== undefined ? { upiId: res.host.upiId } : {}),
+                ...(res.host.gpayNumber !== undefined ? { gpayNumber: res.host.gpayNumber } : {}),
+                ...(res.host.preferredPayoutMethod !== undefined
+                  ? { preferredPayoutMethod: res.host.preferredPayoutMethod }
+                  : {}),
+                ...(normalized.pin ? { hasPin: true } : {}),
+              })
+            : normalized.pin
+            ? { hasPin: true }
+            : {};
+
+        const mergedLocalPatch = { ...safeLocalFields, ...serverHostPatch };
         setHosts((prev) =>
           prev.map((h) =>
             String(h.id) === String(hostId)
-              ? stripHostSecrets({ ...h, ...safeLocalFields })
+              ? stripHostSecrets({ ...h, ...mergedLocalPatch })
               : h
           )
         );
         setCurrentHost((prev) =>
           prev && String(prev.id) === String(hostId)
-            ? stripHostSecrets({ ...prev, ...safeLocalFields })
+            ? stripHostSecrets({ ...prev, ...mergedLocalPatch })
             : prev
         );
 
@@ -472,111 +462,38 @@ export function useHostActions({
     [setHosts, setCurrentHost]
   );
 
-  // 8. Remove Host
+  // 5. Remove Host (Admin — surgical rollback on failure)
   const removeHost = useCallback(
     async (hostId) => {
       if (!hostId) throw new Error("Host ID is required.");
-      let prevHosts = null;
-      setHosts((prev) => {
-        prevHosts = prev;
-        return prev.filter((h) => String(h.id) !== String(hostId));
-      });
+      const idStr = String(hostId);
+      const removedHost = (hosts || []).find((h) => String(h.id) === idStr) || null;
+      setHosts((prev) => prev.filter((h) => String(h.id) !== idStr));
+
       try {
-        const res = await adminApi.deleteLady(hostId);
+        const res = await adminApi.deleteLady(idStr);
         if (!res?.success) {
-          if (prevHosts) setHosts(prevHosts);
+          if (removedHost) {
+            setHosts((prev) =>
+              prev.some((h) => String(h.id) === idStr) ? prev : [removedHost, ...prev]
+            );
+          }
           throw new Error(res?.message || "Failed to remove host on server.");
         }
         return { success: true };
       } catch (err) {
-        if (prevHosts) setHosts(prevHosts);
+        if (removedHost) {
+          setHosts((prev) =>
+            prev.some((h) => String(h.id) === idStr) ? prev : [removedHost, ...prev]
+          );
+        }
         throw err;
       }
     },
-    [setHosts]
+    [hosts, setHosts]
   );
 
-  // 9. Update Host Security PIN (100% Backend-Authoritative)
-  const updateHostPin = useCallback(
-    async (hostId, newPin) => {
-      const cleanPin = String(newPin || "").trim();
-      if (!cleanPin || cleanPin.length < 4) {
-        return { success: false, message: "Security PIN must be at least 4 characters." };
-      }
-      if (!hostId) {
-        return { success: false, message: "Host ID is required." };
-      }
-      return updateHostProfile(hostId, { pin: cleanPin });
-    },
-    [updateHostProfile]
-  );
-
-  // 10. Host Invite Management for Admin
-  const createHostInvite = useCallback(
-    (inviteData) => {
-      const fallbackId =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? `inv_${crypto.randomUUID()}`
-          : `inv_${Date.now()}`;
-      const newInvite = {
-        id: inviteData.id || fallbackId,
-        token: inviteData.token,
-        phone: inviteData.phone,
-        cleanPhone:
-          inviteData.cleanPhone ||
-          String(inviteData.phone || "").replace(/\D/g, ""),
-        nameNote: (inviteData.nameNote || "").trim(),
-        validity: inviteData.validity || "24h",
-        createdAt: Number(inviteData.createdAt) || Date.now(),
-        expiresAt:
-          Number(inviteData.expiresAt) || Date.now() + 24 * 60 * 60 * 1000,
-        status: inviteData.status || "pending",
-        usedAt: inviteData.usedAt || null,
-        role: "host",
-      };
-      setHostInvites((prev) => [newInvite, ...(prev || [])]);
-      return newInvite;
-    },
-    [setHostInvites]
-  );
-
-  const revokeHostInvite = useCallback(
-    (inviteId) => {
-      setHostInvites((prev) =>
-        (prev || []).map((inv) =>
-          inv.id === inviteId ? { ...inv, status: "revoked" } : inv
-        )
-      );
-      return { success: true };
-    },
-    [setHostInvites]
-  );
-
-  const deleteHostInvite = useCallback(
-    (inviteId) => {
-      setHostInvites((prev) =>
-        (prev || []).filter((inv) => inv.id !== inviteId)
-      );
-      return { success: true };
-    },
-    [setHostInvites]
-  );
-
-  const markHostInviteUsed = useCallback(
-    (tokenOrId) => {
-      setHostInvites((prev) =>
-        (prev || []).map((inv) =>
-          inv.id === tokenOrId || inv.token === tokenOrId
-            ? { ...inv, status: "used", usedAt: Date.now() }
-            : inv
-        )
-      );
-      return { success: true };
-    },
-    [setHostInvites]
-  );
-
-  // 11. Host Authentication
+  // 6. Host Authentication
   const loginHost = useCallback(
     async (phone, pin) => {
       const cleanInputPhone = String(phone || "").replace(/\D/g, "");
@@ -589,35 +506,24 @@ export function useHostActions({
         return { success: false, message: "Please enter your security PIN / Password" };
       }
 
-      // Try backend API directly with user-supplied credentials
       try {
         const res = await hostApi.login(cleanInputPhone, enteredPin);
         if (res && res.success && res.host) {
-          const resolvedOnline =
-            res.host.isOnline !== undefined
-              ? Boolean(res.host.isOnline)
-              : res.host.online !== undefined
-              ? Boolean(res.host.online)
-              : false;
-          const hostData = stripHostSecrets({
-            ...res.host,
-            online: resolvedOnline,
-            isOnline: resolvedOnline,
-          });
+          const hostData = stripHostSecrets(normalizeHostData(res.host));
           setCurrentHost(hostData);
-          if (hostData.id) {
+          if (hostData?.id) {
             setHosts((prev) =>
               prev.map((h) =>
                 String(h.id) === String(hostData.id)
-                  ? { ...h, online: resolvedOnline, isOnline: resolvedOnline, isBusy: false }
+                  ? {
+                      ...h,
+                      online: hostData.online,
+                      isOnline: hostData.isOnline,
+                      isBusy: false,
+                    }
                   : h
               )
             );
-          }
-          if (res.token) {
-            try {
-              localStorage.setItem("rosesparke_host_token", res.token);
-            } catch {}
           }
           return { success: true, host: hostData };
         }
@@ -649,30 +555,23 @@ export function useHostActions({
         message: "Unable to authenticate host account with server.",
       };
     },
-    [setCurrentHost]
+    [setCurrentHost, setHosts]
   );
 
   const logoutHost = useCallback(() => {
     setCurrentHost(null);
     socketService.resetSession();
+    clearIceConfigCache();
     hostApi.logout?.().catch(() => {});
   }, [setCurrentHost]);
 
   return {
     isHostAuthLoading,
-    registerHost,
-    approveHost,
-    rejectHost,
     updateHostStatus,
     addHostDirectly,
     toggleHostOnline,
     updateHostProfile,
     removeHost,
-    updateHostPin,
-    createHostInvite,
-    revokeHostInvite,
-    deleteHostInvite,
-    markHostInviteUsed,
     loginHost,
     logoutHost,
   };

@@ -25,6 +25,7 @@ import {
   EyeOff,
   Upload,
   RotateCcw,
+  AlertCircle,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import { triggerHaptic } from "../../utils/haptics";
@@ -50,7 +51,35 @@ const LANGUAGES = [
   "Kannada",
   "Marathi",
   "Telugu",
+  "Bengali",
+  "Gujarati",
+  "Punjabi",
+  "Urdu",
 ];
+
+const formatIndianPhone = (phone) => {
+  const raw = String(phone || "").trim();
+  if (!raw) return "No phone";
+  if (raw.startsWith("+")) return raw;
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) {
+    return `+91 ${digits.slice(2)}`;
+  }
+  return `+91 ${raw}`;
+};
+
+const generateSecureHostPin = () => {
+  if (!globalThis.crypto?.getRandomValues) return null;
+  const range = 900000;
+  const maxUnbiased = Math.floor(0x100000000 / range) * range;
+  const buf = new Uint32Array(1);
+  let value;
+  do {
+    globalThis.crypto.getRandomValues(buf);
+    value = buf[0];
+  } while (value >= maxUnbiased);
+  return String(100000 + (value % range));
+};
 
 const CARD_BORDER_THEMES = [
   "border-[#3b1d60] shadow-[0_0_25px_rgba(59,29,96,0.25)]",
@@ -80,46 +109,16 @@ const getHostStatus = (host) => {
   return host.isBusy ? "busy" : "available";
 };
 
-const getHostTotalEarned = (host, transactions, payouts) => {
+const getHostTotalEarned = (host) => {
   if (!host) return 0;
 
-  const storedTotal = Number(host.totalEarned);
+  const rawTotal = host.earningsTotal ?? host.totalEarned;
+  const storedTotal = Number(rawTotal);
   const validStoredTotal =
-    Number.isFinite(storedTotal) && storedTotal > 0 ? storedTotal : 0;
-
-  const hostTransactions = transactions.filter(
-    (transaction) =>
-      String(transaction?.hostId) === String(host.id) ||
-      (transaction?.hostName &&
-        transaction.hostName === host.name)
-  );
-
-  const transactionEarnings = hostTransactions.reduce(
-    (total, transaction) =>
-      total + (Number(transaction?.hostEarningsRupees) || 0),
-    0
-  );
-
-  const withdrawnAmount = payouts
-    .filter(
-      (payout) => String(payout?.hostId) === String(host.id)
-    )
-    .reduce(
-      (total, payout) => total + (Number(payout?.amount) || 0),
-      0
-    );
-
+    Number.isFinite(storedTotal) && storedTotal >= 0 ? storedTotal : 0;
   const walletBalance = Number(host.walletBalance) || 0;
 
-  // Avoid adding transaction earnings and withdrawals together:
-  // payout records may represent money already counted in earnings.
-  return Math.max(
-    validStoredTotal,
-    transactionEarnings,
-    walletBalance + withdrawnAmount,
-    walletBalance,
-    0
-  );
+  return Math.max(validStoredTotal, walletBalance, 0);
 };
 
 const getShiftDurationMinutes = (duration) => {
@@ -137,8 +136,6 @@ const getShiftDurationMinutes = (duration) => {
 export default function AdminLadiesList() {
   const {
     hosts = EMPTY_ARRAY,
-    callTransactions = EMPTY_ARRAY,
-    payoutLogs = EMPTY_ARRAY,
     toggleHostOnline,
     updateHostProfile,
     removeHost,
@@ -146,22 +143,19 @@ export default function AdminLadiesList() {
   } = useRoseSparkeStore();
 
   const safeHosts = Array.isArray(hosts) ? hosts : EMPTY_ARRAY;
-  const safeTransactions = Array.isArray(callTransactions)
-    ? callTransactions
-    : EMPTY_ARRAY;
-  const safePayoutLogs = Array.isArray(payoutLogs)
-    ? payoutLogs
-    : EMPTY_ARRAY;
 
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [viewMode, setViewMode] = useState("grid");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(null);
+  const [isLoadingHosts, setIsLoadingHosts] = useState(true);
 
   const searchInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
 
-  const [selectedHistoryHost, setSelectedHistoryHost] = useState(null);
+  const [selectedHistoryHostId, setSelectedHistoryHostId] = useState(null);
+  const [confirmOfflineHost, setConfirmOfflineHost] = useState(null);
+  const [togglingOnlineId, setTogglingOnlineId] = useState(null);
 
   const [editingHost, setEditingHost] = useState(null);
   const [editName, setEditName] = useState("");
@@ -179,9 +173,23 @@ export default function AdminLadiesList() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
-    if (typeof syncAdminData === "function") {
-      syncAdminData();
-    }
+    let active = true;
+    const load = async () => {
+      if (typeof syncAdminData !== "function") {
+        if (active) setIsLoadingHosts(false);
+        return;
+      }
+      setIsLoadingHosts(true);
+      try {
+        await syncAdminData();
+      } finally {
+        if (active) setIsLoadingHosts(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
   }, [syncAdminData]);
 
   useEffect(() => {
@@ -211,21 +219,27 @@ export default function AdminLadiesList() {
     []
   );
 
-  const showNotice = (message) => {
-    setNotice(message);
+  const showNotice = (message, type = "success") => {
+    setNotice({ message, type });
 
     if (noticeTimerRef.current) {
       clearTimeout(noticeTimerRef.current);
     }
 
     noticeTimerRef.current = setTimeout(() => {
-      setNotice("");
+      setNotice(null);
       noticeTimerRef.current = null;
-    }, 3500);
+    }, 4000);
   };
 
-  const getTotalEarned = (host) =>
-    getHostTotalEarned(host, safeTransactions, safePayoutLogs);
+  const selectedHistoryHost = useMemo(
+    () =>
+      safeHosts.find((h) => String(h?.id) === String(selectedHistoryHostId)) ||
+      null,
+    [safeHosts, selectedHistoryHostId]
+  );
+
+  const getTotalEarned = (host) => getHostTotalEarned(host);
 
   const handleOpenEdit = (host) => {
     if (!host) return;
@@ -273,24 +287,38 @@ export default function AdminLadiesList() {
     const cleanPin = editPin.trim();
 
     if (!cleanName) {
-      showNotice("Please enter a name.");
+      showNotice("Please enter a name.", "error");
       return;
     }
 
     if (!Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 99) {
-      showNotice("Age must be between 18 and 99.");
+      showNotice("Age must be a whole number between 18 and 99.", "error");
       return;
     }
 
-    if (!cleanPhone) {
-      showNotice("Please enter a mobile number.");
-      return;
-    }
-
-    if (cleanPin && (cleanPin.length < 4 || cleanPin.length > 12)) {
+    const phoneDigits = cleanPhone.replace(/\D/g, "");
+    const normalizedCore =
+      phoneDigits.length === 12 && phoneDigits.startsWith("91")
+        ? phoneDigits.slice(2)
+        : phoneDigits;
+    if (!/^[6-9]\d{9}$/.test(normalizedCore)) {
       playAdminErrorSound();
       triggerAdminHaptic("error");
-      showNotice("New PIN must be 4–12 characters.");
+      showNotice("Please enter a valid 10-digit Indian mobile number.", "error");
+      return;
+    }
+
+    if (!Array.isArray(editLanguages) || editLanguages.length === 0) {
+      playAdminErrorSound();
+      triggerAdminHaptic("error");
+      showNotice("Please select at least one spoken language.", "error");
+      return;
+    }
+
+    if (editPin.length > 0 && (!cleanPin || cleanPin.length < 4 || cleanPin.length > 12)) {
+      playAdminErrorSound();
+      triggerAdminHaptic("error");
+      showNotice("New PIN must be 4–12 non-empty characters.", "error");
       return;
     }
 
@@ -323,7 +351,7 @@ export default function AdminLadiesList() {
 
       playAdminSuccessSound();
       triggerAdminHaptic("success");
-      showNotice(`Updated profile for ${cleanName}`);
+      showNotice(`Updated profile for ${cleanName}`, "success");
 
       setEditingHost(null);
       setEditPin("");
@@ -331,7 +359,7 @@ export default function AdminLadiesList() {
     } catch (error) {
       playAdminErrorSound();
       triggerAdminHaptic("error");
-      showNotice(error?.message || "Unable to update host profile.");
+      showNotice(error?.message || "Unable to update host profile.", "error");
     } finally {
       setIsSavingEdit(false);
     }
@@ -353,21 +381,22 @@ export default function AdminLadiesList() {
 
       playAdminSuccessSound();
       triggerAdminHaptic("success");
-      showNotice(`Removed host ${hostToRemove.name} from directory.`);
+      showNotice(`Removed host ${hostToRemove.name} from directory.`, "success");
       setDeletingHost(null);
     } catch (error) {
       playAdminErrorSound();
       triggerAdminHaptic("error");
-      showNotice(error?.message || "Unable to remove this host.");
+      showNotice(error?.message || "Unable to remove this host.", "error");
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const handleToggleOnline = async (host) => {
-    if (!host || typeof toggleHostOnline !== "function") return;
+  const executeToggleOnline = async (host) => {
+    if (!host || togglingOnlineId === host.id || typeof toggleHostOnline !== "function") return;
 
     const nextStatus = !isHostOnline(host);
+    setTogglingOnlineId(host.id);
 
     triggerHaptic(12);
     playAdminStepSound();
@@ -383,12 +412,27 @@ export default function AdminLadiesList() {
       showNotice(
         `${host.name || "Host"} is now ${
           nextStatus ? "Available Online" : "Offline"
-        }`
+        }`,
+        "success"
       );
     } catch (error) {
       playAdminErrorSound();
-      showNotice(error?.message || "Unable to change host availability.");
+      showNotice(error?.message || "Unable to change host availability.", "error");
+    } finally {
+      setTogglingOnlineId(null);
     }
+  };
+
+  const handleToggleOnline = (host) => {
+    if (!host || togglingOnlineId === host.id) return;
+
+    if (getHostStatus(host) === "busy") {
+      triggerHaptic(15);
+      setConfirmOfflineHost(host);
+      return;
+    }
+
+    executeToggleOnline(host);
   };
 
   const filteredHosts = useMemo(() => {
@@ -479,30 +523,26 @@ export default function AdminLadiesList() {
       }
     });
 
-    const transactionCallCount = safeTransactions.filter(
-      (transaction) =>
-        String(transaction?.hostId) === String(host.id) ||
-        (transaction?.hostName &&
-          transaction.hostName === host.name)
-    ).length;
-
     const totalHours = Math.floor(totalMinutes / 60);
     const remainingMinutes = totalMinutes % 60;
+    const minUnit = remainingMinutes === 1 ? "min" : "mins";
 
     const totalOnlineHoursStr =
       totalHours > 0
         ? `${totalHours} hr${totalHours > 1 ? "s" : ""}${
-            remainingMinutes ? ` ${remainingMinutes} min` : ""
+            remainingMinutes ? ` ${remainingMinutes} ${minUnit}` : ""
           }`
-        : `${remainingMinutes} mins`;
+        : `${remainingMinutes} ${minUnit}`;
+
+    const reportedTotalCalls = Number(host.totalCalls) || 0;
 
     return {
       totalEarned: getTotalEarned(host),
       walletBalance: Number(host.walletBalance) || 0,
-      totalCallsAttended: Math.max(totalCalls, transactionCallCount),
+      totalCallsAttended: Math.max(totalCalls, reportedTotalCalls),
       totalOnlineHoursStr,
     };
-  }, [selectedHistoryHost, safeTransactions, safePayoutLogs]);
+  }, [selectedHistoryHost]);
 
   const toggleLanguage = (language) => {
     setEditLanguages((current) =>
@@ -524,7 +564,7 @@ export default function AdminLadiesList() {
       const dataUrl = await compressImageFileToDataUrl(file);
       setEditImage(dataUrl);
     } catch (error) {
-      showNotice(error?.message || "Failed to load image.");
+      showNotice(error?.message || "Failed to load image.", "error");
     } finally {
       setIsEditUploading(false);
     }
@@ -584,31 +624,43 @@ export default function AdminLadiesList() {
             className="px-4 py-2.5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition-all shadow-[0_2px_15px_rgba(37,99,235,0.4)] active:scale-95"
           >
             <UserPlus className="w-4 h-4 shrink-0" />
-            <span>Register New Lady</span>
+            <span>Register New Host</span>
           </Link>
         </div>
 
-        {notice && (
+        {notice?.message && (
           <div
-            role="status"
-            aria-live="polite"
-            className="p-3.5 rounded-2xl bg-cyan-950/80 border border-cyan-500/40 text-xs sm:text-sm text-cyan-200 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-200 shadow-lg shadow-cyan-950/50"
+            role={notice.type === "error" ? "alert" : "status"}
+            aria-live={notice.type === "error" ? "assertive" : "polite"}
+            className={`p-3.5 rounded-2xl text-xs sm:text-sm flex items-center justify-between gap-3 shadow-lg ${
+              notice.type === "error"
+                ? "bg-rose-950/85 border border-rose-500/40 text-rose-200 shadow-rose-950/50"
+                : "bg-cyan-950/80 border border-cyan-500/40 text-cyan-200 shadow-cyan-950/50"
+            }`}
           >
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
-              <span>{notice}</span>
+              {notice.type === "error" ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+              )}
+              <span>{notice.message}</span>
             </div>
             <button
               type="button"
               onClick={() => {
-                setNotice("");
+                setNotice(null);
                 if (noticeTimerRef.current) {
                   clearTimeout(noticeTimerRef.current);
                   noticeTimerRef.current = null;
                 }
               }}
               aria-label="Dismiss notification"
-              className="text-cyan-400 hover:text-white text-xs font-bold"
+              className={`text-xs font-bold cursor-pointer ${
+                notice.type === "error"
+                  ? "text-rose-300 hover:text-white"
+                  : "text-cyan-400 hover:text-white"
+              }`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -659,11 +711,8 @@ export default function AdminLadiesList() {
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
               aria-label="Search hosts"
-              className="w-full bg-[#0b0b17] border border-[#23233b] rounded-xl pl-9 pr-12 py-2.5 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
+              className="w-full bg-[#0b0b17] border border-[#23233b] rounded-xl pl-9 pr-4 py-2.5 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
             />
-            <span className="absolute right-3 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[10px] text-gray-400 font-mono pointer-events-none">
-              ⌘ K
-            </span>
           </div>
 
           <div className="flex items-center justify-between lg:justify-end gap-3 flex-wrap">
@@ -679,7 +728,7 @@ export default function AdminLadiesList() {
                 },
                 {
                   value: "available",
-                  label: "Available (Green)",
+                  label: "Available",
                   count: availableCount,
                   active:
                     "bg-emerald-950/60 border-emerald-500/40 text-emerald-300",
@@ -687,7 +736,7 @@ export default function AdminLadiesList() {
                 },
                 {
                   value: "busy",
-                  label: "Line Busy (Amber)",
+                  label: "Line Busy",
                   count: busyCount,
                   active:
                     "bg-amber-950/60 border-amber-500/40 text-amber-300",
@@ -695,7 +744,7 @@ export default function AdminLadiesList() {
                 },
                 {
                   value: "offline",
-                  label: "Offline (Gray)",
+                  label: "Offline",
                   count: offlineCount,
                   active: "bg-gray-800/60 border-white/20 text-gray-200",
                   countStyle: "bg-white/10 text-gray-400",
@@ -756,26 +805,38 @@ export default function AdminLadiesList() {
           </div>
         </div>
 
-        {filteredHosts.length === 0 ? (
+        {isLoadingHosts && safeHosts.length === 0 ? (
+          <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
+            <div className="w-8 h-8 mx-auto border-2 border-purple-500/30 border-t-purple-400 rounded-full animate-spin" />
+            <div className="text-sm font-semibold text-gray-300">
+              Loading host directory...
+            </div>
+          </div>
+        ) : filteredHosts.length === 0 ? (
           <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
             <Users className="w-10 h-10 mx-auto text-gray-600" />
             <div className="text-base font-bold text-white">
-              No service ladies found
+              No hosts found
             </div>
             <p className="text-xs text-gray-500 max-w-sm mx-auto">
-              No creators matched your search query "{searchTerm}" or selected
-              status filter.
+              {searchTerm.trim()
+                ? `No hosts matched your search query "${searchTerm.trim()}" or selected status filter.`
+                : statusFilter !== "all"
+                ? "No hosts matched the selected status filter."
+                : "No hosts have been registered yet."}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchTerm("");
-                setStatusFilter("all");
-              }}
-              className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-purple-300 text-xs font-semibold"
-            >
-              Clear Filters
-            </button>
+            {(searchTerm.trim() || statusFilter !== "all") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm("");
+                  setStatusFilter("all");
+                }}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-purple-300 text-xs font-semibold cursor-pointer"
+              >
+                Clear Filters
+              </button>
+            )}
           </div>
         ) : viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -856,13 +917,7 @@ export default function AdminLadiesList() {
                       <div className="mt-1.5 flex items-center gap-2.5 text-xs text-white font-mono flex-wrap">
                         <div className="flex items-center gap-1.5">
                           <PhoneCall className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                          <span>
-                            {host.phone
-                              ? host.phone.startsWith("+")
-                                ? host.phone
-                                : `+91 ${host.phone}`
-                              : "No phone"}
-                          </span>
+                          <span>{formatIndianPhone(host.phone)}</span>
                         </div>
                         <div className="flex items-center gap-1 text-[11px] text-amber-300 font-mono bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-md">
                           <KeyRound className="w-3 h-3 text-amber-400 shrink-0" />
@@ -912,8 +967,9 @@ export default function AdminLadiesList() {
                   <div className="pt-2 flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
+                      disabled={togglingOnlineId === host.id}
                       onClick={() => handleToggleOnline(host)}
-                      className={`py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                      className={`py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                         isHostOnline(host)
                           ? "border border-amber-500/30 bg-amber-950/20 hover:bg-amber-950/40 text-amber-400"
                           : "border border-emerald-500/30 bg-emerald-950/20 hover:bg-emerald-950/40 text-emerald-400"
@@ -929,7 +985,7 @@ export default function AdminLadiesList() {
                       onClick={() => {
                         triggerHaptic(10);
                         playAdminStepSound();
-                        setSelectedHistoryHost(host);
+                        setSelectedHistoryHostId(host.id);
                       }}
                       className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
                       title="View Shift & Call History"
@@ -1004,11 +1060,7 @@ export default function AdminLadiesList() {
                                 {host.name || "Unnamed Host"}
                               </div>
                               <div className="text-[11px] text-gray-400 font-mono">
-                                {host.phone
-                                  ? host.phone.startsWith("+")
-                                    ? host.phone
-                                    : `+91 ${host.phone}`
-                                  : "No phone"}
+                                {formatIndianPhone(host.phone)}
                               </div>
                             </div>
                           </div>
@@ -1055,8 +1107,9 @@ export default function AdminLadiesList() {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              disabled={togglingOnlineId === host.id}
                               onClick={() => handleToggleOnline(host)}
-                              className={`p-1.5 rounded-lg text-xs font-semibold transition-all ${
+                              className={`p-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                                 isHostOnline(host)
                                   ? "bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30"
                                   : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -1074,7 +1127,7 @@ export default function AdminLadiesList() {
                               onClick={() => {
                                 triggerHaptic(10);
                                 playAdminStepSound();
-                                setSelectedHistoryHost(host);
+                                setSelectedHistoryHostId(host.id);
                               }}
                               className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white border border-white/10 transition-colors"
                               title="Shift & Call History"
@@ -1119,10 +1172,10 @@ export default function AdminLadiesList() {
 
       {selectedHistoryHost && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
-              setSelectedHistoryHost(null);
+              setSelectedHistoryHostId(null);
             }
           }}
         >
@@ -1156,8 +1209,8 @@ export default function AdminLadiesList() {
                     </span>
                   </h2>
                   <p className="text-xs text-gray-400 mt-0.5 font-mono">
-                    {selectedHistoryHost.phone || "No phone"} •{" "}
-                    {Array.isArray(selectedHistoryHost.languages)
+                    {formatIndianPhone(selectedHistoryHost.phone)} •{" "}
+                    {Array.isArray(selectedHistoryHost.languages) && selectedHistoryHost.languages.length > 0
                       ? selectedHistoryHost.languages.join(", ")
                       : "Languages not specified"}
                   </p>
@@ -1166,9 +1219,9 @@ export default function AdminLadiesList() {
 
               <button
                 type="button"
-                onClick={() => setSelectedHistoryHost(null)}
+                onClick={() => setSelectedHistoryHostId(null)}
                 aria-label="Close history"
-                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white transition-colors"
+                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1198,7 +1251,8 @@ export default function AdminLadiesList() {
                   Calls Attended
                 </span>
                 <span className="text-base font-bold font-mono text-white mt-0.5 block">
-                  {historyModalMetrics.totalCallsAttended} Calls
+                  {historyModalMetrics.totalCallsAttended}{" "}
+                  {historyModalMetrics.totalCallsAttended === 1 ? "Call" : "Calls"}
                 </span>
               </div>
 
@@ -1293,8 +1347,8 @@ export default function AdminLadiesList() {
             <div className="pt-3 border-t border-white/10 text-right">
               <button
                 type="button"
-                onClick={() => setSelectedHistoryHost(null)}
-                className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs"
+                onClick={() => setSelectedHistoryHostId(null)}
+                className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
               >
                 Close History
               </button>
@@ -1305,7 +1359,7 @@ export default function AdminLadiesList() {
 
       {editingHost && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) closeEditModal();
           }}
@@ -1476,19 +1530,17 @@ export default function AdminLadiesList() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!globalThis.crypto?.getRandomValues) {
-                        showNotice("Unable to generate a secure PIN. Please enter one manually.");
+                      const randomPin = generateSecureHostPin();
+                      if (!randomPin) {
+                        showNotice("Unable to generate a secure PIN. Please enter one manually.", "error");
                         return;
                       }
-                      const buf = new Uint32Array(1);
-                      globalThis.crypto.getRandomValues(buf);
-                      const randomPin = String(1000 + (buf[0] % 9000));
                       setEditPin(randomPin);
                       setShowEditPin(true);
                     }}
-                    className="text-[10px] text-amber-300 font-bold bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded"
+                    className="text-[10px] text-amber-300 font-bold bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded cursor-pointer"
                   >
-                    Generate PIN
+                    Generate 6-Digit PIN
                   </button>
                 </div>
 
@@ -1578,7 +1630,7 @@ export default function AdminLadiesList() {
 
       {deletingHost && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           onMouseDown={(event) => {
             if (!isDeleting && event.target === event.currentTarget) {
               setDeletingHost(null);
@@ -1601,7 +1653,7 @@ export default function AdminLadiesList() {
                 id="delete-host-title"
                 className="text-base font-bold text-white"
               >
-                Remove Service Lady?
+                Remove Host?
               </h3>
               <p
                 id="delete-host-description"
@@ -1611,7 +1663,7 @@ export default function AdminLadiesList() {
                 <span className="font-bold text-white">
                   {deletingHost.name}
                 </span>{" "}
-                from the active provider directory?
+                from the active host directory?
               </p>
             </div>
 
@@ -1622,7 +1674,7 @@ export default function AdminLadiesList() {
                 onClick={() => {
                   if (!isDeleting) setDeletingHost(null);
                 }}
-                className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 Cancel
               </button>
@@ -1630,9 +1682,63 @@ export default function AdminLadiesList() {
                 type="button"
                 disabled={isDeleting}
                 onClick={handleConfirmDelete}
-                className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-950/40 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-950/40 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isDeleting ? "Removing..." : "Yes, Remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmOfflineHost && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setConfirmOfflineHost(null);
+            }
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="force-offline-title"
+            className="w-full max-w-sm rounded-3xl bg-[#0c0c1e] border border-amber-500/40 p-6 shadow-2xl text-center space-y-4"
+          >
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+
+            <div>
+              <h3 id="force-offline-title" className="text-base font-bold text-white">
+                Host Is Currently In a Call
+              </h3>
+              <p className="text-xs text-gray-400 mt-1 leading-relaxed">
+                <span className="font-bold text-white">{confirmOfflineHost.name}</span> is
+                currently <span className="text-amber-300 font-semibold">Line Busy</span>.
+                Forcing them offline may disrupt active availability state. Continue?
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmOfflineHost(null)}
+                className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmOfflineHost;
+                  setConfirmOfflineHost(null);
+                  executeToggleOnline(target);
+                }}
+                className="py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs cursor-pointer"
+              >
+                Force Offline
               </button>
             </div>
           </div>

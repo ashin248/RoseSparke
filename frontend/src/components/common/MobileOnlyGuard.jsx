@@ -4,23 +4,13 @@ import { Smartphone, Laptop, Check } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 
 /**
- * ============================================================================
- * MOBILE-ONLY ACCESS RESTRICTION CONFIGURATION
- * ============================================================================
- *
- * Driven by backend GET /api/config/pricing (`mobileOnlyMode`).
- * Defaults to `false` until backend configuration enables mobile-only enforcement.
- */
-export const MOBILE_ONLY_MODE = false;
-
-/**
  * Pure device detection helper function.
  * Evaluates mobile OS, iPadOS, and touch/viewport criteria.
  * Safely handles SSR/non-browser environments.
  *
  * @returns {boolean}
  */
-export function detectIsMobileDevice() {
+function detectIsMobileDevice() {
   if (typeof window === "undefined") return false;
 
   const userAgent =
@@ -72,7 +62,13 @@ export default function MobileOnlyGuard({ children }) {
   const mobileOnlyMode = Boolean(store?.mobileOnlyMode);
   const [isMobile, setIsMobile] = useState(() => detectIsMobileDevice());
 
-  const isAdminRoute = location.pathname.startsWith("/admin");
+  const normalizedPath = String(location.pathname || "").toLowerCase();
+  const isExemptRoute =
+    normalizedPath.startsWith("/admin") ||
+    normalizedPath === "/terms" ||
+    normalizedPath === "/privacy" ||
+    normalizedPath === "/grievance" ||
+    normalizedPath === "/report-abuse";
 
   useEffect(() => {
     if (!mobileOnlyMode) return;
@@ -95,8 +91,8 @@ export default function MobileOnlyGuard({ children }) {
     return children;
   }
 
-  // Admin routes and authorized mobile devices render normally in production mode
-  if (isAdminRoute || isMobile) {
+  // Admin routes, statutory legal/grievance pages, and authorized mobile devices render normally
+  if (isExemptRoute || isMobile) {
     return children;
   }
 
@@ -126,7 +122,7 @@ export default function MobileOnlyGuard({ children }) {
       </header>
 
       {/* Main Restriction Centerpiece */}
-      <main className="w-full max-w-2xl px-6 flex flex-col items-center text-center my-auto z-10 space-y-4 sm:space-y-5 animate-in fade-in zoom-in-95 duration-200">
+      <main className="w-full max-w-2xl px-6 flex flex-col items-center text-center my-auto z-10 space-y-4 sm:space-y-5">
         {/* Phone & No-Laptop Visual Illustration */}
         <div className="relative flex items-center justify-center my-1 select-none">
           {/* Ambient backlight behind phone */}

@@ -145,7 +145,7 @@ export default function HostInviteForm({
             {isGenerating ? (
               <>
                 <RefreshCw className="w-5 h-5 animate-spin" />
-                <span>Generating Encrypted Token...</span>
+                <span>Generating Secure Invite...</span>
               </>
             ) : (
               <>

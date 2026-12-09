@@ -9,7 +9,7 @@ import {
 import { buildWhatsAppInviteUrl } from "../../../../utils/inviteCrypto";
 import { validateInviteGeneration, sanitizeDigits } from "../utils/hostValidation";
 import {
-  getSafeAppOrigin,
+  buildInviteUrl,
   copyToClipboardSafe,
 } from "../utils/hostFormatters";
 
@@ -36,6 +36,7 @@ function normalizeServerInvite(inv) {
 
 export function useHostInvites(setToast) {
   const [serverInvites, setServerInvites] = useState([]);
+  const [isLoadingInvites, setIsLoadingInvites] = useState(true);
 
   // Generator form state
   const [invitePhone, setInvitePhone] = useState("");
@@ -52,10 +53,15 @@ export function useHostInvites(setToast) {
   const [copiedRowId, setCopiedRowId] = useState(null);
   const [selectedInviteModal, setSelectedInviteModal] = useState(null);
   const [activeMenuId, setActiveMenuId] = useState(null);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [isProcessingAction, setIsProcessingAction] = useState(false);
 
   const menuRef = useRef(null);
+  const mainCopyTimerRef = useRef(null);
+  const rowCopyTimerRef = useRef(null);
 
   const loadServerInvites = useCallback(async () => {
+    setIsLoadingInvites(true);
     try {
       const res = await adminApi.getHostInvites();
       if (res?.success && Array.isArray(res.invites)) {
@@ -63,12 +69,21 @@ export function useHostInvites(setToast) {
       }
     } catch {
       // Keep local list fallback if offline
+    } finally {
+      setIsLoadingInvites(false);
     }
   }, []);
 
   useEffect(() => {
     loadServerInvites();
   }, [loadServerInvites]);
+
+  useEffect(() => {
+    return () => {
+      if (mainCopyTimerRef.current) clearTimeout(mainCopyTimerRef.current);
+      if (rowCopyTimerRef.current) clearTimeout(rowCopyTimerRef.current);
+    };
+  }, []);
 
   // Outside click listener for row dropdown menus
   useEffect(() => {
@@ -127,10 +142,7 @@ export function useHostInvites(setToast) {
         }
 
         const encryptedToken = apiRes.token;
-        const origin = getSafeAppOrigin();
-        const inviteUrl = origin
-          ? `${origin}/host/join?invite=${encryptedToken}`
-          : apiRes.inviteUrl || `/host/join?invite=${encryptedToken}`;
+        const inviteUrl = buildInviteUrl(encryptedToken);
 
         const serverDoc = apiRes.invite;
         const inviteId = String(serverDoc._id || serverDoc.id);
@@ -164,6 +176,7 @@ export function useHostInvites(setToast) {
           validity: serverDoc.validity || validity,
           expiresAt: resolvedExpiresAt,
           createdAt: now,
+          status: "pending",
         };
 
         setGeneratedInvite(resultObj);
@@ -171,12 +184,12 @@ export function useHostInvites(setToast) {
         triggerAdminHaptic("success");
         if (setToast) {
           setToast({
-            message: "Secure 256-Bit Encrypted Invite Link Generated!",
+            message: "Secure single-use invite link generated!",
             type: "success",
           });
         }
       } catch (err) {
-        setInviteError(err?.message || "Failed to generate encrypted token. Please try again.");
+        setInviteError(err?.message || "Failed to generate invite token. Please try again.");
         playAdminErrorSound();
         triggerAdminHaptic("error");
       } finally {
@@ -189,6 +202,15 @@ export function useHostInvites(setToast) {
   // Copy Main Link to Clipboard
   const handleCopyMainLink = useCallback(async () => {
     if (!generatedInvite?.url) return;
+    if (generatedInvite.status && generatedInvite.status !== "pending") {
+      if (setToast) {
+        setToast({
+          message: `This invite link is ${generatedInvite.status} and can no longer be shared.`,
+          type: "error",
+        });
+      }
+      return;
+    }
     const copied = await copyToClipboardSafe(generatedInvite.url);
     if (copied) {
       setHasCopiedMain(true);
@@ -196,19 +218,32 @@ export function useHostInvites(setToast) {
       playAdminSuccessSound();
       if (setToast) {
         setToast({
-          message: "Encrypted invite link copied to clipboard!",
+          message: "Invite link copied to clipboard!",
           type: "success",
         });
       }
-      setTimeout(() => setHasCopiedMain(false), 3000);
+      if (mainCopyTimerRef.current) clearTimeout(mainCopyTimerRef.current);
+      mainCopyTimerRef.current = setTimeout(() => {
+        setHasCopiedMain(false);
+        mainCopyTimerRef.current = null;
+      }, 3000);
     } else if (setToast) {
-      setToast({ message: "Unable to copy to clipboard.", type: "call" });
+      setToast({ message: "Unable to copy to clipboard.", type: "error" });
     }
   }, [generatedInvite, setToast]);
 
   // Dispatch Main Link via WhatsApp
   const handleDispatchMainWhatsApp = useCallback(() => {
     if (!generatedInvite) return;
+    if (generatedInvite.status && generatedInvite.status !== "pending") {
+      if (setToast) {
+        setToast({
+          message: `This invite link is ${generatedInvite.status} and cannot be sent.`,
+          type: "error",
+        });
+      }
+      return;
+    }
     triggerAdminHaptic("tap");
     playAdminStepSound();
 
@@ -221,16 +256,23 @@ export function useHostInvites(setToast) {
     });
 
     window.open(waUrl, "_blank", "noopener,noreferrer");
-  }, [generatedInvite]);
+  }, [generatedInvite, setToast]);
 
   // Copy Table Row Link
   const handleCopyRowLink = useCallback(
     async (invite) => {
       if (!invite?.token) return;
-      const origin = getSafeAppOrigin();
-      const fullUrl = origin
-        ? `${origin}/host/join?invite=${invite.token}`
-        : `/host/join?invite=${invite.token}`;
+      const effectiveStatus = invite.computedStatus || invite.status;
+      if (effectiveStatus && effectiveStatus !== "pending") {
+        if (setToast) {
+          setToast({
+            message: `Cannot copy: this invite is ${effectiveStatus}.`,
+            type: "error",
+          });
+        }
+        return;
+      }
+      const fullUrl = buildInviteUrl(invite.token);
 
       const copied = await copyToClipboardSafe(fullUrl);
       if (copied) {
@@ -243,39 +285,67 @@ export function useHostInvites(setToast) {
             type: "success",
           });
         }
-        setTimeout(() => setCopiedRowId(null), 2500);
+        if (rowCopyTimerRef.current) clearTimeout(rowCopyTimerRef.current);
+        rowCopyTimerRef.current = setTimeout(() => {
+          setCopiedRowId(null);
+          rowCopyTimerRef.current = null;
+        }, 2500);
       } else if (setToast) {
-        setToast({ message: "Failed to copy link.", type: "call" });
+        setToast({ message: "Failed to copy link.", type: "error" });
       }
     },
     [setToast]
   );
 
   // Dispatch Table Row via WhatsApp
-  const handleDispatchRowWhatsApp = useCallback((invite) => {
-    if (!invite) return;
-    triggerAdminHaptic("tap");
-    playAdminStepSound();
+  const handleDispatchRowWhatsApp = useCallback(
+    (invite) => {
+      if (!invite?.token) return;
+      const effectiveStatus = invite.computedStatus || invite.status;
+      if (effectiveStatus && effectiveStatus !== "pending") {
+        if (setToast) {
+          setToast({
+            message: `Cannot send: this invite is ${effectiveStatus}.`,
+            type: "error",
+          });
+        }
+        return;
+      }
+      triggerAdminHaptic("tap");
+      playAdminStepSound();
 
-    const origin = getSafeAppOrigin();
-    const fullUrl = origin
-      ? `${origin}/host/join?invite=${invite.token}`
-      : `/host/join?invite=${invite.token}`;
+      const fullUrl = buildInviteUrl(invite.token);
 
-    const waUrl = buildWhatsAppInviteUrl({
-      phone: invite.phone,
-      cleanPhone: invite.cleanPhone,
-      nameNote: invite.nameNote,
-      inviteUrl: fullUrl,
-      validity: invite.validity,
-    });
+      const waUrl = buildWhatsAppInviteUrl({
+        phone: invite.phone,
+        cleanPhone: invite.cleanPhone,
+        nameNote: invite.nameNote,
+        inviteUrl: fullUrl,
+        validity: invite.validity,
+      });
 
-    window.open(waUrl, "_blank", "noopener,noreferrer");
+      window.open(waUrl, "_blank", "noopener,noreferrer");
+    },
+    [setToast]
+  );
+
+  const requestRevokeInvite = useCallback((invite) => {
+    setActiveMenuId(null);
+    if (!invite?.id) return;
+    setPendingAction({ type: "revoke", invite });
+  }, []);
+
+  const requestDeleteInvite = useCallback((invite) => {
+    setActiveMenuId(null);
+    if (!invite?.id) return;
+    setPendingAction({ type: "delete", invite });
   }, []);
 
   // Revoke an invite
   const handleRevokeInvite = useCallback(
     async (inviteId) => {
+      if (isProcessingAction) return;
+      setIsProcessingAction(true);
       try {
         const apiRes = await adminApi.revokeHostInvite(inviteId);
         if (apiRes?.success === false) {
@@ -288,10 +358,18 @@ export function useHostInvites(setToast) {
               )
             : prev
         );
+        setGeneratedInvite((prev) =>
+          prev?.id === inviteId ? { ...prev, status: "revoked" } : prev
+        );
+        setSelectedInviteModal((prev) =>
+          prev?.id === inviteId
+            ? { ...prev, status: "revoked", computedStatus: "revoked" }
+            : prev
+        );
         triggerAdminHaptic("error");
         playAdminErrorSound();
         if (setToast) {
-          setToast({ message: "Invite token revoked and invalidated.", type: "call" });
+          setToast({ message: "Invite token revoked and invalidated.", type: "info" });
         }
       } catch (err) {
         triggerAdminHaptic("error");
@@ -299,19 +377,23 @@ export function useHostInvites(setToast) {
         if (setToast) {
           setToast({
             message: err?.message || "Failed to revoke invite token.",
-            type: "warning",
+            type: "error",
           });
         }
       } finally {
+        setIsProcessingAction(false);
         setActiveMenuId(null);
+        setPendingAction(null);
       }
     },
-    [setToast]
+    [isProcessingAction, setToast]
   );
 
   // Delete an invite
   const handleDeleteInvite = useCallback(
     async (inviteId) => {
+      if (isProcessingAction) return;
+      setIsProcessingAction(true);
       try {
         const apiRes = await adminApi.deleteHostInvite(inviteId);
         if (apiRes?.success === false) {
@@ -320,6 +402,8 @@ export function useHostInvites(setToast) {
         setServerInvites((prev) =>
           Array.isArray(prev) ? prev.filter((inv) => inv.id !== inviteId) : prev
         );
+        setGeneratedInvite((prev) => (prev?.id === inviteId ? null : prev));
+        setSelectedInviteModal((prev) => (prev?.id === inviteId ? null : prev));
         triggerAdminHaptic("tap");
         playAdminStepSound();
         if (setToast) {
@@ -331,15 +415,26 @@ export function useHostInvites(setToast) {
         if (setToast) {
           setToast({
             message: err?.message || "Failed to delete invite record.",
-            type: "warning",
+            type: "error",
           });
         }
       } finally {
+        setIsProcessingAction(false);
         setActiveMenuId(null);
+        setPendingAction(null);
       }
     },
-    [setToast]
+    [isProcessingAction, setToast]
   );
+
+  const handleConfirmPendingAction = useCallback(async () => {
+    if (!pendingAction?.invite?.id) return;
+    if (pendingAction.type === "revoke") {
+      await handleRevokeInvite(pendingAction.invite.id);
+    } else if (pendingAction.type === "delete") {
+      await handleDeleteInvite(pendingAction.invite.id);
+    }
+  }, [pendingAction, handleRevokeInvite, handleDeleteInvite]);
 
   // Dynamic status computation
   const processedInvites = useMemo(() => {
@@ -379,6 +474,7 @@ export function useHostInvites(setToast) {
   }, [processedInvites, trackingFilter, searchQuery]);
 
   return {
+    isLoadingInvites,
     invitePhone,
     setInvitePhone,
     nameNote,
@@ -398,6 +494,9 @@ export function useHostInvites(setToast) {
     setSelectedInviteModal,
     activeMenuId,
     setActiveMenuId,
+    pendingAction,
+    setPendingAction,
+    isProcessingAction,
     menuRef,
     processedInvites,
     filteredInvites,
@@ -406,7 +505,8 @@ export function useHostInvites(setToast) {
     handleDispatchMainWhatsApp,
     handleCopyRowLink,
     handleDispatchRowWhatsApp,
-    handleRevokeInvite,
-    handleDeleteInvite,
+    requestRevokeInvite,
+    requestDeleteInvite,
+    handleConfirmPendingAction,
   };
 }

@@ -86,9 +86,10 @@ export default function AdminClientsList() {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [viewMode, setViewMode] = useState("grid");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(null);
+  const [isLoadingClients, setIsLoadingClients] = useState(true);
 
-  const [adjustingClient, setAdjustingClient] = useState(null);
+  const [adjustingClientId, setAdjustingClientId] = useState(null);
   const [coinInput, setCoinInput] = useState("500");
   const [coinMode, setCoinMode] = useState("add");
   const [coinFundingSource, setCoinFundingSource] = useState("paid");
@@ -96,7 +97,8 @@ export default function AdminClientsList() {
   const [isSavingCoins, setIsSavingCoins] = useState(false);
   const [togglingBanId, setTogglingBanId] = useState(null);
 
-  const [historyClient, setHistoryClient] = useState(null);
+  const [historyClientId, setHistoryClientId] = useState(null);
+  const [confirmAction, setConfirmAction] = useState(null);
 
   // Dedicated User ID Section (Only standard Admin place where Email is revealed, strictly audit-logged)
   const [userIdModalOpen, setUserIdModalOpen] = useState(false);
@@ -107,11 +109,26 @@ export default function AdminClientsList() {
   const [copiedField, setCopiedField] = useState("");
 
   const noticeTimerRef = useRef(null);
+  const copiedTimerRef = useRef(null);
 
   useEffect(() => {
-    if (typeof syncAdminData === "function") {
-      syncAdminData();
-    }
+    let active = true;
+    const load = async () => {
+      if (typeof syncAdminData !== "function") {
+        if (active) setIsLoadingClients(false);
+        return;
+      }
+      setIsLoadingClients(true);
+      try {
+        await syncAdminData();
+      } finally {
+        if (active) setIsLoadingClients(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
   }, [syncAdminData]);
 
   useEffect(() => {
@@ -119,20 +136,23 @@ export default function AdminClientsList() {
       if (noticeTimerRef.current) {
         clearTimeout(noticeTimerRef.current);
       }
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
     };
   }, []);
 
-  const showNotice = (message) => {
-    setNotice(message);
+  const showNotice = (message, type = "success") => {
+    setNotice({ message, type });
 
     if (noticeTimerRef.current) {
       clearTimeout(noticeTimerRef.current);
     }
 
     noticeTimerRef.current = setTimeout(() => {
-      setNotice("");
+      setNotice(null);
       noticeTimerRef.current = null;
-    }, 3500);
+    }, 4000);
   };
 
   const closeNotice = () => {
@@ -141,7 +161,7 @@ export default function AdminClientsList() {
       noticeTimerRef.current = null;
     }
 
-    setNotice("");
+    setNotice(null);
   };
 
   const handleOpenCoinModal = (client) => {
@@ -150,11 +170,61 @@ export default function AdminClientsList() {
     triggerHaptic(10);
     playAdminStepSound();
 
-    setAdjustingClient(client);
+    setAdjustingClientId(client.id);
     setCoinInput("500");
     setCoinMode("add");
     setCoinFundingSource("paid");
     setCoinNetAmountINR("");
+  };
+
+  const executeSaveCoins = async (targetClient, newTotal, addedDelta, coinOptions) => {
+    if (
+      !targetClient?.id ||
+      isSavingCoins ||
+      typeof updateClientCoins !== "function"
+    ) {
+      return;
+    }
+
+    setIsSavingCoins(true);
+    try {
+      const res = await updateClientCoins(
+        targetClient.id,
+        newTotal,
+        addedDelta,
+        coinOptions
+      );
+
+      if (res?.success === false) {
+        throw new Error(
+          res?.message ||
+            res?.error ||
+            "Unable to update the client's coin balance."
+        );
+      }
+
+      playAdminSuccessSound();
+      triggerAdminHaptic("success");
+
+      showNotice(
+        `Updated ${getClientName(targetClient)}'s balance: now ${formatNumber(newTotal)} coins`,
+        "success"
+      );
+
+      setAdjustingClientId(null);
+    } catch (error) {
+      console.error("Failed to update client coins:", error);
+
+      playAdminErrorSound();
+      triggerAdminHaptic("error");
+
+      showNotice(
+        error?.message || "Unable to update the client's coin balance.",
+        "error"
+      );
+    } finally {
+      setIsSavingCoins(false);
+    }
   };
 
   const handleSaveCoins = async (event) => {
@@ -180,7 +250,8 @@ export default function AdminClientsList() {
       showNotice(
         coinMode === "add"
           ? "Please enter a valid positive whole number of coins."
-          : "Please enter a valid whole number of coins (0 or greater)."
+          : "Please enter a valid whole number of coins (0 or greater).",
+        "error"
       );
       return;
     }
@@ -191,7 +262,7 @@ export default function AdminClientsList() {
         : amount;
 
     if (!Number.isSafeInteger(newTotal) || newTotal < 0) {
-      showNotice("The requested coin balance is invalid.");
+      showNotice("The requested coin balance is invalid.", "error");
       return;
     }
 
@@ -200,56 +271,46 @@ export default function AdminClientsList() {
         ? amount
         : Math.max(0, amount - currentBalance);
 
+    const trimmedNetInr = String(coinNetAmountINR ?? "").trim();
+    if (addedDelta > 0 && coinFundingSource !== "promotional" && trimmedNetInr !== "") {
+      const parsedNet = Number(trimmedNetInr);
+      if (!Number.isFinite(parsedNet) || parsedNet < 0) {
+        showNotice("Please enter a valid non-negative Net Backing (₹) amount.", "error");
+        return;
+      }
+    }
+
     const coinOptions =
       addedDelta > 0
         ? {
             fundingSource: coinFundingSource,
-            ...(coinFundingSource !== "promotional" && String(coinNetAmountINR).trim() !== ""
-              ? { netAmountINR: Number(coinNetAmountINR) }
+            ...(coinFundingSource !== "promotional" && trimmedNetInr !== ""
+              ? { netAmountINR: Number(trimmedNetInr) }
               : {}),
           }
         : {};
 
-    setIsSavingCoins(true);
-    try {
-      const res = await updateClientCoins(
-        adjustingClient.id,
+    if (coinMode === "set" && newTotal === 0 && currentBalance > 0) {
+      setConfirmAction({
+        type: "zeroCoins",
+        client: adjustingClient,
         newTotal,
         addedDelta,
-        coinOptions
-      );
-
-      if (res?.success === false) {
-        throw new Error(
-          res?.message ||
-            res?.error ||
-            "Unable to update the client's coin balance."
-        );
-      }
-
-      playAdminSuccessSound();
-      triggerAdminHaptic("success");
-
-      showNotice(
-        `Updated ${getClientName(adjustingClient)}'s balance: now ${formatNumber(newTotal)} coins`
-      );
-
-      setAdjustingClient(null);
-    } catch (error) {
-      console.error("Failed to update client coins:", error);
-
-      playAdminErrorSound();
-      triggerAdminHaptic("error");
-
-      showNotice(
-        error?.message || "Unable to update the client's coin balance."
-      );
-    } finally {
-      setIsSavingCoins(false);
+        coinOptions,
+      });
+      return;
     }
+
+    await executeSaveCoins(adjustingClient, newTotal, addedDelta, coinOptions);
   };
 
-  const handleToggleBan = async (client) => {
+  const requestToggleBan = (client) => {
+    if (!client?.id || togglingBanId === client.id) return;
+    triggerHaptic(10);
+    setConfirmAction({ type: "ban", client });
+  };
+
+  const executeToggleBan = async (client) => {
     if (
       !client?.id ||
       togglingBanId === client.id ||
@@ -278,14 +339,16 @@ export default function AdminClientsList() {
         triggerAdminHaptic("error");
 
         showNotice(
-          `Banned client ${getClientName(client)} from making calls.`
+          `Banned client ${getClientName(client)} from making calls.`,
+          "success"
         );
       } else {
         playAdminSuccessSound();
         triggerAdminHaptic("success");
 
         showNotice(
-          `Unbanned client ${getClientName(client)}. Account restored to Active.`
+          `Unbanned client ${getClientName(client)}. Account restored to Active.`,
+          "success"
         );
       }
     } catch (error) {
@@ -294,19 +357,39 @@ export default function AdminClientsList() {
       playAdminErrorSound();
       triggerAdminHaptic("error");
 
-      showNotice(error?.message || "Unable to update the client's ban status.");
+      showNotice(
+        error?.message || "Unable to update the client's ban status.",
+        "error"
+      );
     } finally {
       setTogglingBanId(null);
     }
   };
 
+  const handleConfirmAction = async () => {
+    if (!confirmAction) return;
+    const action = confirmAction;
+    setConfirmAction(null);
+
+    if (action.type === "ban") {
+      await executeToggleBan(action.client);
+    } else if (action.type === "zeroCoins") {
+      await executeSaveCoins(
+        action.client,
+        action.newTotal,
+        action.addedDelta,
+        action.coinOptions
+      );
+    }
+  };
+
   const handleOpenHistory = (client) => {
-    if (!client) return;
+    if (!client?.id) return;
 
     triggerHaptic(10);
     playAdminStepSound();
 
-    setHistoryClient(client);
+    setHistoryClientId(client.id);
   };
 
   const fetchUserIdentityById = async (targetLookupId) => {
@@ -379,7 +462,11 @@ export default function AdminClientsList() {
       await navigator.clipboard.writeText(String(value));
       setCopiedField(field);
       triggerHaptic(10);
-      setTimeout(() => setCopiedField(""), 2000);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        setCopiedField("");
+        copiedTimerRef.current = null;
+      }, 2000);
     } catch {}
   };
 
@@ -404,34 +491,38 @@ export default function AdminClientsList() {
         client?.totalPurchasedCoins != null
           ? Number(client.totalPurchasedCoins)
           : NaN;
-      const validSupplied =
-        Number.isFinite(suppliedPurchasedCoins) && suppliedPurchasedCoins > 0
+      const totalPurchasedCoins =
+        Number.isFinite(suppliedPurchasedCoins) && suppliedPurchasedCoins >= 0
           ? suppliedPurchasedCoins
-          : 0;
-      const totalPurchasedCoins = Math.max(
-        validSupplied,
-        coinBalance + totalSpentCoins,
-        0
-      );
+          : Math.max(coinBalance + totalSpentCoins, 0);
+
+      const rawPhone = String(client?.phone || "").trim();
+
+      let joinedDateFormatted = "Recently";
+      if (client?.createdAt) {
+        const parsedDate = new Date(client.createdAt);
+        if (!Number.isNaN(parsedDate.getTime())) {
+          joinedDateFormatted = parsedDate.toLocaleDateString("en-IN", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+          });
+        }
+      }
 
       return {
         ...client,
         userCode,
         displayId,
         nickname,
-        phone: client?.phone || "No phone",
+        rawPhone,
+        phone: rawPhone || "No phone",
         avatar: DEFAULT_APP_AVATAR,
         coinBalance,
         totalPurchasedCoins,
         totalCalls: Number(client?.totalCalls) || 0,
         totalSpentCoins,
-        joinedDateFormatted: client?.createdAt
-          ? new Date(client.createdAt).toLocaleDateString("en-IN", {
-              day: "2-digit",
-              month: "short",
-              year: "numeric",
-            })
-          : "Recently",
+        joinedDateFormatted,
         borderTheme:
           index % 2 === 0
             ? "border-teal-500/35 shadow-[0_0_25px_rgba(20,184,166,0.15)]"
@@ -440,6 +531,16 @@ export default function AdminClientsList() {
     });
   }, [clients]);
 
+  const adjustingClient = useMemo(
+    () => processedClients.find((c) => c.id === adjustingClientId) || null,
+    [processedClients, adjustingClientId]
+  );
+
+  const historyClient = useMemo(
+    () => processedClients.find((c) => c.id === historyClientId) || null,
+    [processedClients, historyClientId]
+  );
+
   const filteredClients = useMemo(() => {
     const term = searchTerm.toLowerCase().trim();
 
@@ -447,7 +548,7 @@ export default function AdminClientsList() {
       const matchesSearch =
         !term ||
         client.nickname.toLowerCase().includes(term) ||
-        client.phone.toLowerCase().includes(term) ||
+        client.rawPhone.toLowerCase().includes(term) ||
         client.displayId.toLowerCase().includes(term) ||
         String(client.id || "").toLowerCase().includes(term);
 
@@ -511,11 +612,11 @@ export default function AdminClientsList() {
 
   const closeCoinModal = () => {
     if (isSavingCoins) return;
-    setAdjustingClient(null);
+    setAdjustingClientId(null);
   };
 
   const closeHistoryModal = () => {
-    setHistoryClient(null);
+    setHistoryClientId(null);
   };
 
   return (
@@ -558,22 +659,34 @@ export default function AdminClientsList() {
           </div>
         </div>
 
-        {notice && (
+        {notice?.message && (
           <div
-            role="status"
-            aria-live="polite"
-            className="p-3.5 rounded-2xl bg-cyan-950/80 border border-cyan-500/40 text-xs sm:text-sm text-cyan-200 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-200 shadow-lg shadow-cyan-950/50"
+            role={notice.type === "error" ? "alert" : "status"}
+            aria-live={notice.type === "error" ? "assertive" : "polite"}
+            className={`p-3.5 rounded-2xl text-xs sm:text-sm flex items-center justify-between gap-3 shadow-lg ${
+              notice.type === "error"
+                ? "bg-rose-950/85 border border-rose-500/40 text-rose-200 shadow-rose-950/50"
+                : "bg-cyan-950/80 border border-cyan-500/40 text-cyan-200 shadow-cyan-950/50"
+            }`}
           >
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
-              <span>{notice}</span>
+              {notice.type === "error" ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+              )}
+              <span>{notice.message}</span>
             </div>
 
             <button
               type="button"
               onClick={closeNotice}
               aria-label="Dismiss notification"
-              className="text-cyan-400 hover:text-white text-xs font-bold"
+              className={`text-xs font-bold cursor-pointer ${
+                notice.type === "error"
+                  ? "text-rose-300 hover:text-white"
+                  : "text-cyan-400 hover:text-white"
+              }`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -672,7 +785,7 @@ export default function AdminClientsList() {
                 >
                   <span>{filter.label}</span>
                   <span
-                    className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${filter.countClass}`}
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${filter.countClass}`}
                   >
                     {filter.count}
                   </span>
@@ -712,7 +825,14 @@ export default function AdminClientsList() {
           </div>
         </div>
 
-        {filteredClients.length === 0 ? (
+        {isLoadingClients && processedClients.length === 0 ? (
+          <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
+            <div className="w-8 h-8 mx-auto border-2 border-teal-500/30 border-t-teal-400 rounded-full animate-spin" />
+            <div className="text-sm font-semibold text-gray-300">
+              Loading client accounts...
+            </div>
+          </div>
+        ) : filteredClients.length === 0 ? (
           <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
             <Users className="w-10 h-10 mx-auto text-gray-600" />
 
@@ -721,17 +841,22 @@ export default function AdminClientsList() {
             </div>
 
             <p className="text-xs text-gray-500 max-w-sm mx-auto">
-              No clients matched your search query "{searchTerm}" or selected
-              status filter.
+              {searchTerm.trim()
+                ? `No clients matched your search query "${searchTerm.trim()}" or selected status filter.`
+                : statusFilter !== "all"
+                ? "No clients matched the selected status filter."
+                : "No client accounts have been registered yet."}
             </p>
 
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-teal-300 text-xs font-semibold"
-            >
-              Clear Filters
-            </button>
+            {(searchTerm.trim() || statusFilter !== "all") && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-teal-300 text-xs font-semibold cursor-pointer"
+              >
+                Clear Filters
+              </button>
+            )}
           </div>
         ) : viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -746,7 +871,6 @@ export default function AdminClientsList() {
                   <div className="flex items-center gap-3.5">
                     <div className="relative shrink-0">
                       <ClientAvatar
-                        src={client.avatar}
                         name={client.nickname}
                         sizeClass="w-14 h-14"
                         borderClass="border-2 border-teal-500/40 shadow-sm"
@@ -829,7 +953,7 @@ export default function AdminClientsList() {
 
                       <div>
                         <div className="text-gray-400 font-medium">
-                          Total Purchase Coin
+                          Total Purchased Coins
                         </div>
                         <div className="font-mono font-bold text-teal-400 text-lg mt-0.5">
                           {formatNumber(client.totalPurchasedCoins)}
@@ -885,8 +1009,8 @@ export default function AdminClientsList() {
                     <button
                       type="button"
                       disabled={Boolean(client.id) && togglingBanId === client.id}
-                      onClick={() => handleToggleBan(client)}
-                      className="py-1.5 px-3.5 rounded-xl bg-[#121222] border border-white/10 hover:border-rose-500/40 text-gray-200 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      onClick={() => requestToggleBan(client)}
+                      className="py-1.5 px-3.5 rounded-xl bg-[#121222] border border-white/10 hover:border-rose-500/40 text-gray-200 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Ban className="w-3.5 h-3.5 text-rose-400" />
                       <span>{isBanned ? "Unban" : "Ban"}</span>
@@ -905,7 +1029,7 @@ export default function AdminClientsList() {
                     <th className="py-3.5 px-4">Client User</th>
                     <th className="py-3.5 px-4">User ID / Phone</th>
                     <th className="py-3.5 px-4">Coin Balance</th>
-                    <th className="py-3.5 px-4">Total Purchase COIN</th>
+                    <th className="py-3.5 px-4">Total Purchased Coins</th>
                     <th className="py-3.5 px-4">Total Calls &amp; Spent</th>
                     <th className="py-3.5 px-4">Member Since</th>
                     <th className="py-3.5 px-4">Status</th>
@@ -925,7 +1049,6 @@ export default function AdminClientsList() {
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
                             <ClientAvatar
-                              src={client.avatar}
                               name={client.nickname}
                               sizeClass="w-10 h-10"
                               borderClass="border border-white/10"
@@ -1024,8 +1147,8 @@ export default function AdminClientsList() {
                             <button
                               type="button"
                               disabled={Boolean(client.id) && togglingBanId === client.id}
-                              onClick={() => handleToggleBan(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-rose-950/30 text-rose-400 border border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              onClick={() => requestToggleBan(client)}
+                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-rose-950/30 text-rose-400 border border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                               title={isBanned ? "Unban" : "Ban"}
                               aria-label={`${isBanned ? "Unban" : "Ban"} ${client.nickname}`}
                             >
@@ -1045,7 +1168,7 @@ export default function AdminClientsList() {
 
       {adjustingClient && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
               closeCoinModal();
@@ -1082,7 +1205,6 @@ export default function AdminClientsList() {
 
             <div className="p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center gap-3 mb-4">
               <ClientAvatar
-                src={adjustingClient.avatar}
                 name={getClientName(adjustingClient)}
                 sizeClass="w-11 h-11"
                 borderClass="border border-white/10"
@@ -1262,7 +1384,7 @@ export default function AdminClientsList() {
 
       {historyClient && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
               closeHistoryModal();
@@ -1278,7 +1400,6 @@ export default function AdminClientsList() {
             <div className="flex items-center justify-between gap-3 pb-4 border-b border-white/10">
               <div className="flex items-center gap-3 min-w-0">
                 <ClientAvatar
-                  src={historyClient.avatar}
                   name={getClientName(historyClient)}
                   sizeClass="w-12 h-12"
                   borderClass="border-2 border-teal-500/40"
@@ -1491,7 +1612,7 @@ export default function AdminClientsList() {
 
       {userIdModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
               closeUserIdModal();
@@ -1667,6 +1788,83 @@ export default function AdminClientsList() {
                 className="px-5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmAction && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setConfirmAction(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="client-confirm-title"
+            className="w-full max-w-md rounded-3xl bg-[#0c0c1e] border border-rose-500/40 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-2.5 text-rose-300">
+              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
+              <h3 id="client-confirm-title" className="text-base font-bold text-white">
+                {confirmAction.type === "zeroCoins"
+                  ? "Confirm Zeroing Coin Balance"
+                  : confirmAction.client?.isBanned
+                  ? "Confirm Unban User"
+                  : "Confirm Ban User"}
+              </h3>
+            </div>
+
+            <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+              {confirmAction.type === "zeroCoins" ? (
+                <>
+                  Set <span className="font-bold text-white">{getClientName(confirmAction.client)}</span>&apos;s
+                  coin balance from{" "}
+                  <span className="font-mono font-bold text-amber-300">
+                    {formatNumber(confirmAction.client?.coinBalance)} coins
+                  </span>{" "}
+                  to <span className="font-mono font-bold text-rose-300">0 coins</span>?
+                </>
+              ) : confirmAction.client?.isBanned ? (
+                <>
+                  Restore calling and account access for{" "}
+                  <span className="font-bold text-white">{getClientName(confirmAction.client)}</span>?
+                </>
+              ) : (
+                <>
+                  Ban <span className="font-bold text-white">{getClientName(confirmAction.client)}</span> from
+                  making calls and accessing the platform?
+                </>
+              )}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmAction}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer ${
+                  confirmAction.type === "ban" && confirmAction.client?.isBanned
+                    ? "bg-emerald-600 hover:bg-emerald-500"
+                    : "bg-rose-600 hover:bg-rose-500"
+                }`}
+              >
+                {confirmAction.type === "zeroCoins"
+                  ? "Set Balance to 0"
+                  : confirmAction.client?.isBanned
+                  ? "Unban User"
+                  : "Confirm Ban"}
               </button>
             </div>
           </div>

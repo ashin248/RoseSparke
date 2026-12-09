@@ -61,7 +61,16 @@ export function HostRoute({ children }) {
     return <AuthLoadingScreen />;
   }
 
-  if (!currentHost?.id || currentHost.isApproved === false) {
+  if (
+    !currentHost?.id ||
+    currentHost.isApproved === false ||
+    currentHost.isSuspended === true ||
+    currentHost.isBanned === true ||
+    currentHost.isDeleted === true ||
+    currentHost.isActive === false ||
+    currentHost.status === "suspended" ||
+    currentHost.status === "deleted"
+  ) {
     return (
       <Navigate
         to="/host/login"

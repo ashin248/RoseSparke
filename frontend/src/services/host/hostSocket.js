@@ -76,17 +76,6 @@ export const hostSocket = {
     socketService.endCall({ to, callId });
   },
 
-  sendIceCandidate({ targetUserId, to, candidate } = {}) {
-    const recipient = to || targetUserId;
-    if (!recipient || !candidate) return;
-    socketService.sendIceCandidate({ to: recipient, candidate });
-  },
-
-  sendRenegotiateAnswer({ to, answer, callId = null } = {}) {
-    if (!to || !answer) return;
-    socketService.sendRenegotiateAnswer({ to, answer, callId });
-  },
-
   subscribeIncomingCall(callback) {
     socketService.on("call:incoming", callback);
     return () => socketService.off("call:incoming", callback);
@@ -122,11 +111,6 @@ export const hostSocket = {
     return () => socketService.off("call:force-disconnect", callback);
   },
 
-  subscribeBalanceUpdated(callback) {
-    socketService.on("call:balance-updated", callback);
-    return () => socketService.off("call:balance-updated", callback);
-  },
-
   subscribeCallEarningsUpdated(callback) {
     socketService.on("call:earnings-updated", callback);
     return () => socketService.off("call:earnings-updated", callback);
@@ -135,10 +119,6 @@ export const hostSocket = {
   subscribePayoutUpdated(callback) {
     socketService.on("payout:updated", callback);
     return () => socketService.off("payout:updated", callback);
-  },
-
-  disconnect() {
-    socketService.disconnect();
   },
 };
 

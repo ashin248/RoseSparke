@@ -1,20 +1,26 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { CheckCircle2, ChevronRight, Download, X } from "lucide-react";
 import { triggerHaptic } from "../utils/haptics";
 
 /**
  * Mobile Add to Home Screen (PWA standalone app) modal.
- * Uses the browser's native install prompt when available and otherwise
- * displays platform-specific installation instructions.
  */
 export default function AppDownloadModal({
   isOpen,
   onClose,
   installPrompt,
+  onInstallPromptConsumed,
   showToast,
 }) {
   const [helperHint, setHelperHint] = useState("");
   const [isInstalling, setIsInstalling] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setHelperHint("");
+      setIsInstalling(false);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -43,21 +49,20 @@ export default function AppDownloadModal({
       try {
         setIsInstalling(true);
         await activePrompt.prompt();
-
         const choice = await activePrompt.userChoice;
 
         if (choice?.outcome === "accepted") {
-          if (typeof window !== "undefined") {
-            window.__deferredInstallPrompt = null;
-          }
-
-          showToast?.("RoseSparke has been added to your device!", "info");
           onClose?.();
         }
       } catch (error) {
         console.warn("PWA installation failed:", error);
         showToast?.("Unable to start installation. Please try again.", "error");
       } finally {
+        // BeforeInstallPromptEvent can only be invoked once per spec
+        if (typeof window !== "undefined") {
+          window.__deferredInstallPrompt = null;
+        }
+        onInstallPromptConsumed?.();
         setIsInstalling(false);
       }
 
@@ -78,14 +83,14 @@ export default function AppDownloadModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-md animate-in fade-in duration-200 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-md select-none"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose?.();
       }}
       role="presentation"
     >
       <div
-        className="relative w-full max-w-[385px] space-y-6 overflow-hidden rounded-[32px] border border-white/10 bg-[#0f1016] p-7 text-white shadow-[0_25px_60px_rgba(0,0,0,0.9),0_0_50px_rgba(147,51,234,0.12)] animate-in zoom-in-95 duration-200 sm:p-8"
+        className="relative w-full max-w-[385px] space-y-6 overflow-hidden rounded-[32px] border border-white/10 bg-[#0f1016] p-7 text-white shadow-[0_25px_60px_rgba(0,0,0,0.9),0_0_50px_rgba(147,51,234,0.12)] sm:p-8"
         role="dialog"
         aria-modal="true"
         aria-labelledby="app-download-title"
@@ -94,7 +99,7 @@ export default function AppDownloadModal({
           <div className="flex items-center gap-3.5">
             <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[22px] border border-rose-500/20 bg-gradient-to-br from-[#201538] to-[#120f22] p-2.5 shadow-lg shadow-black/50">
               <img
-                src="/app_logo.png"
+                src="/rosesparke.logoMain.png"
                 alt="RoseSparke app logo"
                 className="h-full w-full object-contain drop-shadow-[0_4px_14px_rgba(244,63,94,0.45)]"
               />

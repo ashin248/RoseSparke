@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   Shield,
@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   Check,
   ShieldCheck,
-  Fingerprint,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import adminApi from "../../services/adminApi";
@@ -44,17 +43,25 @@ export default function AdminLogin() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const fromLocation = location.state?.from;
   const redirectPath =
-    location.state?.from?.pathname &&
-    location.state.from.pathname.startsWith("/admin") &&
-    location.state.from.pathname !== "/admin/login"
-      ? location.state.from.pathname
+    fromLocation?.pathname &&
+    fromLocation.pathname.startsWith("/admin") &&
+    fromLocation.pathname !== "/admin/login"
+      ? `${fromLocation.pathname}${fromLocation.search || ""}${fromLocation.hash || ""}`
       : "/admin/dashboard";
 
   const [mode, setMode] = useState("login");
+  const pendingChangeSessionRef = useRef(false);
 
   useEffect(() => {
     clearLegacyAdminCredentials();
+    return () => {
+      if (pendingChangeSessionRef.current) {
+        pendingChangeSessionRef.current = false;
+        adminApi.logout().catch(() => {});
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -120,29 +127,20 @@ export default function AdminLogin() {
     triggerAdminHaptic("tap");
 
     try {
-      // Backend authentication is mandatory.
+      // Backend authentication is mandatory via store loginAdmin.
       // Do not allow local validation as a fallback.
-      const res = await adminApi.login(cleanUser, cleanPass);
+      const res =
+        typeof loginAdmin === "function"
+          ? await loginAdmin(cleanUser, cleanPass)
+          : { success: false, message: "Admin authentication service unavailable." };
 
       if (!res || res.success === false) {
         throw createServerResponseError(res, "Invalid administrator credentials.");
       }
 
-      if (typeof loginAdmin === "function") {
-        loginAdmin({
-          verifiedByBackend: true,
-          adminId: res?.admin?.id || cleanUser,
-          adminName: res?.admin?.name || "Administrator",
-        });
-      }
-
       setLoginSuccess(true);
       playAdminSuccessSound();
       triggerAdminHaptic("success");
-
-      window.setTimeout(() => {
-        navigate(redirectPath, { replace: true });
-      }, 500);
     } catch (error) {
       console.error("[AdminLogin] Authentication failed:", error);
 
@@ -169,10 +167,17 @@ export default function AdminLogin() {
 
     setChangeError("");
 
-    const cleanUser = username.trim() || "admin";
-    const cleanPass = currentPasswordInput.trim();
+    const cleanUser = username.trim();
+    const rawPass = currentPasswordInput;
 
-    if (!cleanPass) {
+    if (!cleanUser) {
+      setChangeError("Please enter your Admin Username.");
+      triggerAdminHaptic("error");
+      playAdminErrorSound();
+      return;
+    }
+
+    if (!rawPass.trim()) {
       setChangeError("Please enter your Current Password.");
       triggerAdminHaptic("error");
       playAdminErrorSound();
@@ -183,12 +188,13 @@ export default function AdminLogin() {
     triggerAdminHaptic("tap");
 
     try {
-      const res = await adminApi.login(cleanUser, cleanPass);
+      const res = await adminApi.login(cleanUser, rawPass);
 
       if (!res || res.success === false) {
         throw createServerResponseError(res, "Incorrect current password. Please try again.");
       }
 
+      pendingChangeSessionRef.current = true;
       setChangeStep(2);
       playAdminSuccessSound();
       triggerAdminHaptic("success");
@@ -214,26 +220,33 @@ export default function AdminLogin() {
     setChangeError("");
     setChangeSuccess("");
 
-    const cleanUser = username.trim() || "admin";
-    const cleanCurrent = currentPasswordInput.trim();
-    const cleanNewPass = newPasswordInput.trim();
-    const cleanConfirmPass = confirmPasswordInput.trim();
+    const cleanUser = username.trim();
+    const rawCurrent = currentPasswordInput;
+    const rawNewPass = newPasswordInput;
+    const rawConfirmPass = confirmPasswordInput;
 
-    if (!cleanNewPass) {
+    if (!cleanUser) {
+      setChangeError("Please enter your Admin Username.");
+      triggerAdminHaptic("error");
+      playAdminErrorSound();
+      return;
+    }
+
+    if (!rawNewPass.trim()) {
       setChangeError("Please enter a New Password.");
       triggerAdminHaptic("error");
       playAdminErrorSound();
       return;
     }
 
-    if (cleanNewPass.length < 12) {
+    if (rawNewPass.length < 12) {
       setChangeError("Use a password with at least 12 characters.");
       triggerAdminHaptic("error");
       playAdminErrorSound();
       return;
     }
 
-    if (cleanNewPass !== cleanConfirmPass) {
+    if (rawNewPass !== rawConfirmPass) {
       setChangeError("New Password and Confirm Password do not match.");
       triggerAdminHaptic("error");
       playAdminErrorSound();
@@ -244,11 +257,12 @@ export default function AdminLogin() {
     triggerAdminHaptic("tap");
 
     try {
-      const res = await adminApi.changePassword(cleanCurrent, cleanNewPass, cleanUser);
+      const res = await adminApi.changePassword(rawCurrent, rawNewPass, cleanUser);
       if (!res || res.success === false) {
         throw createServerResponseError(res, "Failed to update password on server.");
       }
 
+      pendingChangeSessionRef.current = false;
       clearLegacyAdminCredentials();
       await adminApi.logout().catch(() => {});
 
@@ -292,7 +306,7 @@ export default function AdminLogin() {
     triggerAdminHaptic("tap");
     playAdminStepSound();
     resetChangePasswordState();
-    setUsername((previous) => previous.trim() || "admin");
+    setUsername((previous) => previous.trim());
     setMode("change-password");
   };
 
@@ -300,7 +314,8 @@ export default function AdminLogin() {
     triggerAdminHaptic("tap");
     playAdminStepSound();
 
-    if (changeStep === 2 && !changeSuccess) {
+    if (pendingChangeSessionRef.current || (changeStep === 2 && !changeSuccess)) {
+      pendingChangeSessionRef.current = false;
       adminApi.logout().catch(() => {});
     }
 
@@ -365,7 +380,7 @@ export default function AdminLogin() {
               {loginError && (
                 <div
                   role="alert"
-                  className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5 animate-in fade-in duration-200"
+                  className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5"
                 >
                   <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div>
@@ -382,7 +397,7 @@ export default function AdminLogin() {
               {loginSuccess && (
                 <div
                   role="status"
-                  className="p-3.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-xs sm:text-sm text-emerald-200 flex items-center gap-2.5 animate-in fade-in duration-200"
+                  className="p-3.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-xs sm:text-sm text-emerald-200 flex items-center gap-2.5"
                 >
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 animate-bounce" />
                   <span>Authentication verified! Redirecting...</span>
@@ -469,11 +484,6 @@ export default function AdminLogin() {
                     <Lock className="w-4 h-4" />
                     <span>Change Admin Password</span>
                   </button>
-
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#2dd4bf]">
-                    <Fingerprint className="w-4 h-4" />
-                    <span>Persistent Auth</span>
-                  </div>
                 </div>
 
                 <button
@@ -548,7 +558,7 @@ export default function AdminLogin() {
               {changeError && (
                 <div
                   role="alert"
-                  className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5 animate-in fade-in duration-200"
+                  className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5"
                 >
                   <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div>
@@ -565,7 +575,7 @@ export default function AdminLogin() {
               {changeSuccess && (
                 <div
                   role="status"
-                  className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-xs sm:text-sm text-emerald-200 space-y-2 animate-in fade-in duration-200"
+                  className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-xs sm:text-sm text-emerald-200 space-y-2"
                 >
                   <div className="flex items-center gap-2 font-bold text-emerald-300">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -611,7 +621,7 @@ export default function AdminLogin() {
                         autoCapitalize="none"
                         autoCorrect="off"
                         spellCheck="false"
-                        placeholder="admin"
+                        placeholder="Enter admin username"
                         value={username}
                         disabled={isProcessingChange}
                         onChange={(event) => {
@@ -656,6 +666,7 @@ export default function AdminLogin() {
                             ? "Hide current password"
                             : "Show current password"
                         }
+                        aria-pressed={showCurrentPassword}
                         onClick={() =>
                           setShowCurrentPassword((current) => !current)
                         }
@@ -733,6 +744,7 @@ export default function AdminLogin() {
                         aria-label={
                           showNewPassword ? "Hide new password" : "Show new password"
                         }
+                        aria-pressed={showNewPassword}
                         onClick={() =>
                           setShowNewPassword((current) => !current)
                         }
@@ -777,6 +789,7 @@ export default function AdminLogin() {
                             ? "Hide confirmation password"
                             : "Show confirmation password"
                         }
+                        aria-pressed={showConfirmPassword}
                         onClick={() =>
                           setShowConfirmPassword((current) => !current)
                         }

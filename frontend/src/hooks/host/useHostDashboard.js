@@ -12,7 +12,6 @@ import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
 } from "../../utils/imageUpload";
-import authApi, { reportAndBlockUser } from "../../services/authApi";
 import hostApi from "../../services/hostApi";
 import hostSocket from "../../services/host/hostSocket";
 import {
@@ -59,7 +58,7 @@ function normalizeServerRecentCall(tx) {
       : "Today",
     timestamp: created,
     type: tx.callType === "video" ? "video" : "audio",
-    duration: `${formatTimerDisplay(durationSec)} mins`,
+    duration: formatTimerDisplay(durationSec),
     durationSec,
     earnings: Number(tx.hostEarningsRupees) || 0,
     status: tx.status || "completed",
@@ -150,6 +149,7 @@ export function useHostDashboard() {
     isHostOnline: hostStatus.isHostOnline,
     activeSection,
     activeCallStatus: activeCallEvent?.status,
+    activeCallId: activeCallEvent?.callId || null,
     onAvailabilityFeedback: setAvailabilityFeedback,
     onFatalDisconnect: () => {
       const currentCall = activeCallEventRef.current;
@@ -160,6 +160,18 @@ export function useHostDashboard() {
         endIncomingCallRef.current?.(activeHostRef.current?.id);
       } else {
         cleanupCallWebRTCRef.current?.();
+      }
+    },
+    onUnmountActiveCall: () => {
+      const currentCall = activeCallEventRef.current;
+      if (currentCall?.status === "connected" || currentCall?.status === "ringing") {
+        if (currentCall.callerId || currentCall.callId) {
+          hostSocket.endCall({
+            to: currentCall.callerId || null,
+            callId: currentCall.callId || null,
+          });
+        }
+        endIncomingCallRef.current?.(activeHostRef.current?.id);
       }
     },
   });
@@ -201,12 +213,18 @@ export function useHostDashboard() {
     setCurrentHost,
   });
 
-  // Auto switch to calls section if an incoming call rings or connects
+  // Auto switch to calls section AND navigate to dashboard if an incoming call rings on a sub-page
   useEffect(() => {
     if (activeCallEvent?.status === "ringing" || activeCallEvent?.status === "connected") {
       setActiveSection("calls");
+      if (
+        activeCallEvent.status === "ringing" &&
+        location.pathname !== "/host/dashboard"
+      ) {
+        navigate("/host/dashboard");
+      }
     }
-  }, [activeCallEvent?.status]);
+  }, [activeCallEvent?.status, location.pathname, navigate]);
 
   const [serverRecentCalls, setServerRecentCalls] = useState([]);
 
@@ -235,8 +253,12 @@ export function useHostDashboard() {
                   ...prev,
                   ...dashRes.host,
                   ...dashRes.stats,
-                  online: Boolean(prev.online ?? prev.isOnline ?? false),
-                  isOnline: Boolean(prev.isOnline ?? prev.online ?? false),
+                  online: Boolean(
+                    prev.online ?? prev.isOnline ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
+                  ),
+                  isOnline: Boolean(
+                    prev.isOnline ?? prev.online ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
+                  ),
                   walletBalance: dashRes.host.walletBalance ?? prev.walletBalance,
                 }
               : prev
@@ -254,11 +276,7 @@ export function useHostDashboard() {
     const storeTxForHost = !activeHost?.id
       ? []
       : (callTransactions || [])
-          .filter(
-            (tx) =>
-              String(tx.hostId) === String(activeHost.id) ||
-              (activeHost.name && tx.hostName === activeHost.name)
-          )
+          .filter((tx) => String(tx.hostId) === String(activeHost.id))
           .map((tx) => ({
             id: tx.id || tx.callId,
             callId: tx.callId || tx.id,
@@ -272,7 +290,7 @@ export function useHostDashboard() {
               : "Today",
             timestamp: tx.timestamp || null,
             type: tx.callType === "voice" ? "audio" : tx.callType || "video",
-            duration: tx.duration ? `${tx.duration} mins` : `${Math.floor((tx.durationSeconds || 0) / 60)} mins`,
+            duration: tx.duration || formatTimerDisplay(tx.durationSeconds || 0),
             durationSec: tx.durationSeconds || 0,
             earnings: tx.hostEarningsRupees || 0,
             status: "completed",
@@ -336,12 +354,15 @@ export function useHostDashboard() {
     return Number(Math.max(ledgerMins, Number(activeHost?.todayMinutes) || 0).toFixed(2));
   }, [todayLedger, activeHost?.todayMinutes]);
 
-  const todayCallsCount = useMemo(
-    () => Math.max(todayLedger.length, Number(activeHost?.todayCallCount) || 0),
-    [todayLedger.length, activeHost?.todayCallCount]
+  const todayCompletedLedger = useMemo(
+    () => todayLedger.filter((tx) => tx.status === "completed"),
+    [todayLedger]
   );
-  const videoCallsCount = useMemo(() => mergedLedger.filter((c) => c.type === "video").length, [mergedLedger]);
-  const audioCallsCount = useMemo(() => mergedLedger.filter((c) => c.type === "audio").length, [mergedLedger]);
+
+  const todayCallsCount = useMemo(
+    () => Math.max(todayCompletedLedger.length, Number(activeHost?.todayCallCount) || 0),
+    [todayCompletedLedger.length, activeHost?.todayCallCount]
+  );
 
   // Filtered Call Ledger List
   const filteredCallLedger = useMemo(() => {
@@ -360,19 +381,13 @@ export function useHostDashboard() {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [audioMoreMenuOpen, setAudioMoreMenuOpen] = useState(false);
 
-  const statusDropdownRef = useRef(null);
   const moreMenuRef = useRef(null);
   const audioMoreMenuRef = useRef(null);
   const hostTopMenuRef = useRef(null);
-  const setStatusDropdownOpenRef = useRef(hostStatus.setStatusDropdownOpen);
-  setStatusDropdownOpenRef.current = hostStatus.setStatusDropdownOpen;
 
   // Click outside to dismiss menus
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (statusDropdownRef.current && !statusDropdownRef.current.contains(e.target)) {
-        setStatusDropdownOpenRef.current?.(false);
-      }
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target)) {
         setMoreMenuOpen(false);
       }
@@ -420,7 +435,7 @@ export function useHostDashboard() {
       if (acquireCallLockRef.current) {
         acquireCallLockRef.current({
           callId: data.callId || `call_${Date.now()}`,
-          callerId: data.callerId || data.fromCallerId || "user",
+          callerId: data.callerId || data.fromCallerId || "",
           callerName: data.callerName || "Caller",
           callerImage: DEFAULT_APP_AVATAR,
           callerVip: data.callerVip || false,
@@ -451,13 +466,32 @@ export function useHostDashboard() {
       }
     });
 
+    const unsubForceDisconnect = hostSocket.subscribeForceDisconnect((data) => {
+      const currentCall = activeCallEventRef.current;
+      if (data?.message) {
+        setAvailabilityFeedback({
+          message: data.message,
+          type: "offline",
+        });
+      }
+      if (currentCall?.status === "connected") {
+        handleEndActiveCallRef.current?.({ fromRemote: true });
+      } else if (currentCall?.status === "ringing") {
+        cleanupCallWebRTCRef.current?.();
+        endIncomingCallRef.current?.(activeHostRef.current?.id);
+      } else {
+        cleanupCallWebRTCRef.current?.();
+      }
+    });
+
     const unsubSettled = hostSocket.subscribeCallSettled(async (data) => {
       applySettledCallUpdateRef.current?.(data);
-      if (typeof data?.hostWalletBalance === "number" && activeHostRef.current?.id) {
-        syncHostBalance?.(activeHostRef.current.id, data.hostWalletBalance);
+      const currentId = activeHostRef.current?.id;
+      if (typeof data?.hostWalletBalance === "number" && currentId) {
+        syncHostBalance?.(currentId, data.hostWalletBalance);
       }
       try {
-        const dashRes = await hostApi.getHostDashboard();
+        const dashRes = await hostApi.getHostDashboard(currentId || "");
         if (dashRes?.success) {
           if (Array.isArray(dashRes.recentCalls)) {
             hydrateDashboardCalls(dashRes.recentCalls);
@@ -469,8 +503,12 @@ export function useHostDashboard() {
                     ...prev,
                     ...dashRes.host,
                     ...dashRes.stats,
-                    online: Boolean(prev.online ?? prev.isOnline ?? false),
-                    isOnline: Boolean(prev.isOnline ?? prev.online ?? false),
+                    online: Boolean(
+                      prev.online ?? prev.isOnline ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
+                    ),
+                    isOnline: Boolean(
+                      prev.isOnline ?? prev.online ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
+                    ),
                     walletBalance: dashRes.host.walletBalance ?? prev.walletBalance,
                   }
                 : dashRes.host
@@ -485,47 +523,82 @@ export function useHostDashboard() {
       unsubIce();
       unsubEarnings();
       unsubEnd();
+      unsubForceDisconnect();
       unsubSettled();
     };
-  }, [activeHost?.id, syncHostBalance, setCurrentHost, hydrateDashboardCalls]);
+  }, [activeHost?.id, syncHostBalance, setCurrentHost, hydrateDashboardCalls, setAvailabilityFeedback]);
 
   // Safety & Moderation States
   const [showReportModal, setShowReportModal] = useState(false);
   const [reportSuccessToast, setReportSuccessToast] = useState(false);
-  const [selectedReportReason, setSelectedReportReason] = useState("Inappropriate Nudity / Indecency");
-  const [selectedBlockReason, setSelectedBlockReason] = useState("Sexual Talking Report (Explicit Conversation)");
+  const [selectedReportReason, setSelectedReportReason] = useState("");
+  const [selectedBlockReason, setSelectedBlockReason] = useState("Inappropriate Sexual Conduct");
   const [reportNotes, setReportNotes] = useState("");
 
   const [showBlockConfirmModal, setShowBlockConfirmModal] = useState(false);
   const [blockSuccessToast, setBlockSuccessToast] = useState(false);
 
-  // Safety Report Handler (100% Backend-Authoritative /api/auth/report)
+  const reportToastTimerRef = useRef(null);
+  const blockToastTimerRef = useRef(null);
+  const pinToastTimerRef = useRef(null);
+  const photoToastTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (reportToastTimerRef.current) clearTimeout(reportToastTimerRef.current);
+      if (blockToastTimerRef.current) clearTimeout(blockToastTimerRef.current);
+      if (pinToastTimerRef.current) clearTimeout(pinToastTimerRef.current);
+      if (photoToastTimerRef.current) clearTimeout(photoToastTimerRef.current);
+    };
+  }, []);
+
+  // Reset visual-only report reason if call is Audio
+  useEffect(() => {
+    if (isAudioExperience && selectedReportReason === "nudity") {
+      setSelectedReportReason("");
+    }
+  }, [isAudioExperience, selectedReportReason]);
+
+  // Safety Report Handler (100% Backend-Authoritative /api/auth/report using Host Bearer token)
   const handleSubmitSafetyReportAndDisconnect = useCallback(async () => {
-    const callerId = activeCallEvent?.callerId || "user";
+    const callerId = activeCallEvent?.callerId || "";
+    if (!callerId) {
+      setShowReportModal(false);
+      setAvailabilityFeedback({
+        message: "No active caller to report. Use the Grievance Portal for offline complaints.",
+        type: "reported",
+      });
+      return;
+    }
+
     const callerName = activeCallEvent?.callerName || "Caller";
     const durationHHMMSS = formatDurationHHMMSS(hostCalls.callSeconds);
-    const reasonFinal = selectedReportReason || "Inappropriate Nudity / Indecency";
+    const reasonFinal = selectedReportReason || "Harassment or Policy Violation";
 
     // Notify signaling server immediately so per-second billing stops and caller disconnects
-    if (activeCallEvent?.callId || callerId) {
-      hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
-    }
+    hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
     cleanupCallWebRTC();
     if (endIncomingCall) endIncomingCall(activeHost?.id);
 
+    let reportSucceeded = false;
     let reportMessage = "🚨 User reported to Admin moderation team. Your safety is our priority.";
     try {
-      const reportRes = await authApi.reportIncident({
+      const reportRes = await hostApi.reportIncident({
         reportedUserId: callerId,
         reason: reasonFinal,
         callId: activeCallEvent?.callId || null,
         notes: reportNotes.trim(),
       });
-      if (reportRes?.message) {
-        reportMessage = `🚨 ${reportRes.message}`;
+      if (reportRes?.success) {
+        reportSucceeded = true;
+        if (reportRes.message) {
+          reportMessage = `🚨 ${reportRes.message}`;
+        }
+      } else {
+        reportMessage = `⚠️ Call ended, but report could not be saved: ${reportRes?.message || "Please try again."}`;
       }
     } catch (err) {
-      reportMessage = `⚠️ Report logged locally; server notice: ${err?.message || "Try again later."}`;
+      reportMessage = `⚠️ Call ended, but report could not be saved: ${err?.message || "Network error."}`;
     }
 
     const incidentLedgerEntry = {
@@ -549,17 +622,20 @@ export function useHostDashboard() {
     }
 
     setShowReportModal(false);
-    setSelectedReportReason("Inappropriate Nudity / Indecency");
+    setSelectedReportReason("");
     setReportNotes("");
 
     setAvailabilityFeedback({
       message: reportMessage,
       type: "reported",
     });
-    setReportSuccessToast(true);
-    setTimeout(() => {
-      setReportSuccessToast(false);
-    }, 5000);
+    if (reportSucceeded) {
+      setReportSuccessToast(true);
+      if (reportToastTimerRef.current) clearTimeout(reportToastTimerRef.current);
+      reportToastTimerRef.current = setTimeout(() => {
+        setReportSuccessToast(false);
+      }, 5000);
+    }
   }, [
     activeCallEvent,
     activeHost?.id,
@@ -573,14 +649,23 @@ export function useHostDashboard() {
     setAvailabilityFeedback,
   ]);
 
-  // Block Caller Handler (100% Backend-Authoritative /api/auth/block-user)
+  // Block Caller Handler (100% Backend-Authoritative /api/auth/block-user using Host Bearer token)
   const handleConfirmBlockCaller = useCallback(async () => {
+    const callerId = activeCallEvent?.callerId || "";
+    if (!callerId) {
+      setShowBlockConfirmModal(false);
+      setAvailabilityFeedback({
+        message: "No active caller to block.",
+        type: "reported",
+      });
+      return;
+    }
+
     triggerHaptic([30, 80, 50]);
     if (typeof navigator !== "undefined" && navigator.vibrate) {
       navigator.vibrate([200, 100, 200]);
     }
 
-    const callerId = activeCallEvent?.callerId || "user";
     const callerName = activeCallEvent?.callerName || "Caller";
     const callerAvatar = DEFAULT_APP_AVATAR;
     const callType = activeCallEvent?.type || "video";
@@ -589,23 +674,25 @@ export function useHostDashboard() {
     const callerSession = activeCallEvent?.callId || "";
 
     // Notify signaling server immediately so per-second billing stops and caller disconnects
-    if (activeCallEvent?.callId || callerId) {
-      hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
-    }
+    hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
     cleanupCallWebRTC();
     if (endIncomingCall) endIncomingCall(activeHost?.id);
 
     const blockReasonText = selectedBlockReason || "Inappropriate behavior during call";
 
-    const serverBlockRes = await reportAndBlockUser({
-      userId: callerId,
-      hostId: activeHost?.id,
-      reason: blockReasonText,
-      ip: callerIp,
-      session: callerSession,
-    }).catch(() => ({ success: false }));
+    const serverBlockRes = await hostApi
+      .blockUser({
+        userId: callerId,
+        hostId: activeHost?.id,
+        reason: blockReasonText,
+        ip: callerIp,
+        session: callerSession,
+      })
+      .catch((err) => ({ success: false, message: err?.message }));
 
-    if (blockCaller) {
+    const blockSucceeded = Boolean(serverBlockRes?.success);
+
+    if (blockSucceeded && blockCaller) {
       blockCaller({
         hostId: activeHost?.id,
         userId: callerId,
@@ -631,14 +718,19 @@ export function useHostDashboard() {
     handleCallLedgerUpdate(blockedEntry);
 
     setShowBlockConfirmModal(false);
-    setBlockSuccessToast(true);
+    if (blockSucceeded) {
+      setBlockSuccessToast(true);
+      if (blockToastTimerRef.current) clearTimeout(blockToastTimerRef.current);
+      blockToastTimerRef.current = setTimeout(() => {
+        setBlockSuccessToast(false);
+      }, 4500);
+    }
     setAvailabilityFeedback({
-      message: serverBlockRes?.message || `Caller blocked: ${blockReasonText}`,
+      message: blockSucceeded
+        ? serverBlockRes?.message || `Caller blocked: ${blockReasonText}`
+        : `⚠️ Call ended, but blocking failed on server: ${serverBlockRes?.message || "Please contact support."}`,
       type: "reported",
     });
-    setTimeout(() => {
-      setBlockSuccessToast(false);
-    }, 4500);
   }, [
     activeCallEvent,
     activeHost?.id,
@@ -666,8 +758,8 @@ export function useHostDashboard() {
     const cleanPin = newPinInput.trim();
     const cleanConfirm = confirmPinInput.trim();
 
-    if (!cleanPin || cleanPin.length < 4) {
-      setPinChangeError("Security PIN must be at least 4 digits.");
+    if (!cleanPin || cleanPin.length < 4 || cleanPin.length > 12) {
+      setPinChangeError("Security PIN must be between 4 and 12 characters.");
       triggerHaptic(20);
       return;
     }
@@ -693,7 +785,8 @@ export function useHostDashboard() {
       setConfirmPinInput("");
       setShowChangePinModal(false);
       setPinSuccessToast(true);
-      setTimeout(() => setPinSuccessToast(false), 3500);
+      if (pinToastTimerRef.current) clearTimeout(pinToastTimerRef.current);
+      pinToastTimerRef.current = setTimeout(() => setPinSuccessToast(false), 3500);
     } catch (err) {
       setPinChangeError(err?.message || "Failed to update Security PIN.");
     }
@@ -736,13 +829,36 @@ export function useHostDashboard() {
 
       setShowPhotoModal(false);
       setPhotoSuccessToast(true);
-      setTimeout(() => setPhotoSuccessToast(false), 3500);
+      if (photoToastTimerRef.current) clearTimeout(photoToastTimerRef.current);
+      photoToastTimerRef.current = setTimeout(() => setPhotoSuccessToast(false), 3500);
     } catch (err) {
       setPhotoError(err?.message || "Failed to update profile photo.");
     } finally {
       setIsUploadingHostPhoto(false);
     }
   }, [photoDraft, activeHost?.id, updateHostProfile, isUploadingHostPhoto]);
+
+  // Safe Logout: terminate any active call, stop camera/mic tracks, set offline, and log out
+  const handleSafeLogout = useCallback(() => {
+    const currentCall = activeCallEventRef.current;
+    if (currentCall?.status === "connected" || currentCall?.status === "ringing") {
+      if (currentCall.callerId || currentCall.callId) {
+        hostSocket.endCall({
+          to: currentCall.callerId || null,
+          callId: currentCall.callId || null,
+        });
+      }
+      endIncomingCallRef.current?.(activeHostRef.current?.id);
+    }
+    cleanupCallWebRTCRef.current?.();
+    if (activeHostRef.current?.id) {
+      hostApi
+        .updateStatus(activeHostRef.current.id, { online: false, isOnline: false })
+        .catch(() => {});
+    }
+    logoutHost?.();
+    navigate("/host/login", { replace: true });
+  }, [logoutHost, navigate]);
 
   return {
     navigate,
@@ -768,8 +884,6 @@ export function useHostDashboard() {
     lifetimeEarnings,
     todayTalktimeMinutes,
     todayCallsCount,
-    videoCallsCount,
-    audioCallsCount,
     // Menus
     hostTopMenuOpen,
     setHostTopMenuOpen,
@@ -777,7 +891,6 @@ export function useHostDashboard() {
     setMoreMenuOpen,
     audioMoreMenuOpen,
     setAudioMoreMenuOpen,
-    statusDropdownRef,
     moreMenuRef,
     audioMoreMenuRef,
     hostTopMenuRef,
@@ -824,6 +937,7 @@ export function useHostDashboard() {
     handleSavePhoto,
     // Auth
     logoutHost,
+    handleSafeLogout,
   };
 }
 

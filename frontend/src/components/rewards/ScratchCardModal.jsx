@@ -12,6 +12,7 @@ export default function ScratchCardModal({
 }) {
   const canvasRef = useRef(null);
   const hasCelebratedRef = useRef(false);
+  const lastCheckMsRef = useRef(0);
   const [isRevealed, setIsRevealed] = useState(false);
   const [isScratching, setIsScratching] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
@@ -21,13 +22,13 @@ export default function ScratchCardModal({
   const activeReward = claimedReward || reward;
   const rewardId = activeReward?.id || activeReward?._id;
   const displayedCoins = Number(activeReward?.coinsWon) || 0;
-  const isBetterLuck = Boolean(activeReward?.isBetterLuck || displayedCoins <= 0);
+  const isBetterLuck = isRevealed && Boolean(activeReward?.isBetterLuck || displayedCoins <= 0);
 
   // Initialize canvas with silver-gray scratch foil matching the reference style
   const initCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
 
     const width = canvas.width;
@@ -69,7 +70,7 @@ export default function ScratchCardModal({
 
     ctx.font = "11px sans-serif";
     ctx.fillStyle = "rgba(59, 18, 100, 0.8)";
-    ctx.fillText("RoseSparke Call Cashback Reward", width / 2, height / 2 + 38);
+    ctx.fillText("RoseSparke Coin Reward", width / 2, height / 2 + 38);
   }, []);
 
   useEffect(() => {
@@ -78,6 +79,7 @@ export default function ScratchCardModal({
     setClaimedReward(null);
     setClaimError("");
     setIsClaiming(false);
+    lastCheckMsRef.current = 0;
 
     if (reward.isScratched) {
       hasCelebratedRef.current = true;
@@ -107,7 +109,7 @@ export default function ScratchCardModal({
     try {
       let serverResult = null;
       if (onRewardClaimed) {
-        serverResult = await onRewardClaimed(rewardId, reward?.coinsWon || 0, isBetterLuck);
+        serverResult = await onRewardClaimed(rewardId);
       }
 
       if (serverResult && serverResult.success === false) {
@@ -136,12 +138,16 @@ export default function ScratchCardModal({
     } finally {
       setIsClaiming(false);
     }
-  }, [isClaiming, isBetterLuck, onRewardClaimed, reward, rewardId]);
+  }, [isClaiming, onRewardClaimed, reward, rewardId]);
 
   const checkScratchPercentage = useCallback(() => {
+    const now = Date.now();
+    if (now - lastCheckMsRef.current < 120) return;
+    lastCheckMsRef.current = now;
+
     const canvas = canvasRef.current;
     if (!canvas || isRevealed || hasCelebratedRef.current || isClaiming) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
 
     try {
@@ -168,10 +174,11 @@ export default function ScratchCardModal({
   const scratchAt = (clientX, clientY) => {
     const canvas = canvasRef.current;
     if (!canvas || isRevealed || hasCelebratedRef.current || isClaiming) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
 
     const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     const x = ((clientX - rect.left) / rect.width) * canvas.width;
     const y = ((clientY - rect.top) / rect.height) * canvas.height;
 
@@ -207,7 +214,6 @@ export default function ScratchCardModal({
   const handleTouchMove = (e) => {
     if (!isScratching) return;
     if (e.touches[0]) {
-      e.preventDefault();
       scratchAt(e.touches[0].clientX, e.touches[0].clientY);
     }
   };
@@ -223,9 +229,14 @@ export default function ScratchCardModal({
       onClick={(e) => {
         if (e.target === e.currentTarget && !isClaiming) onClose();
       }}
-      className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200 select-none"
+      className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md select-none"
     >
-      <div className="relative w-full max-w-[325px] rounded-[30px] bg-[#0c0522] border-2 border-purple-500/40 shadow-[0_25px_70px_rgba(0,0,0,0.95),0_0_50px_rgba(168,85,247,0.25)] p-5 text-center text-white animate-in zoom-in-95 duration-200 overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Scratch and Win Reward"
+        className="relative w-full max-w-[325px] rounded-[30px] bg-[#0c0522] border-2 border-purple-500/40 shadow-[0_25px_70px_rgba(0,0,0,0.95),0_0_50px_rgba(168,85,247,0.25)] p-5 text-center text-white overflow-hidden"
+      >
 
         {/* Close Button */}
         <button
@@ -247,17 +258,31 @@ export default function ScratchCardModal({
             Scratch & Win
           </h3>
           <p className="text-[11px] text-purple-200/80 mt-0.5">
-            {activeReward.subtitle || `Cashback for calling ${activeReward.hostName || "Host"}`}
+            {activeReward.subtitle || `Bonus coin reward for calling ${activeReward.hostName || "Host"}`}
           </p>
         </div>
 
         {/* Scratch Card Canvas Container */}
         <div className="relative mx-auto w-[240px] h-[240px] rounded-2xl overflow-hidden shadow-2xl border-2 border-amber-400/90 select-none">
-          {/* UNDERNEATH: Revealed Prize */}
+          {/* UNDERNEATH: Mystery layer until server confirms reveal (prevents spoiler/DOM leak) */}
           <div className="absolute inset-0 bg-gradient-to-br from-[#240e4e] via-[#1a093b] to-[#12052b] flex flex-col items-center justify-center p-3 text-center">
             <div className="absolute inset-0 bg-radial from-purple-400/20 via-transparent to-transparent pointer-events-none" />
 
-            {isBetterLuck ? (
+            {!isRevealed ? (
+              <>
+                <div className="mb-2 transform scale-105">
+                  <PurpleGiftBox3D className="w-16 h-16" />
+                </div>
+                <span className="text-[10px] font-extrabold uppercase tracking-widest text-purple-200">
+                  {isClaiming ? "Verifying Reward..." : "Mystery Coin Reward"}
+                </span>
+                <p className="text-xs text-purple-200/80 mt-1 px-2">
+                  {isClaiming
+                    ? "Confirming prize with server..."
+                    : "Keep scratching to reveal your prize"}
+                </p>
+              </>
+            ) : isBetterLuck ? (
               <>
                 <div className="mb-2 transform scale-105">
                   <BetterLuckIcon className="w-16 h-16" />
@@ -265,7 +290,7 @@ export default function ScratchCardModal({
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-cyan-300">
                   Almost Had It!
                 </span>
-                <div className="text-2xl font-black text-white tracking-tight mt-0.5 mb-1 text-transparent bg-clip-text bg-gradient-to-r from-sky-200 via-cyan-300 to-indigo-200 drop-shadow-md">
+                <div className="text-2xl font-black tracking-tight mt-0.5 mb-1 text-transparent bg-clip-text bg-gradient-to-r from-sky-200 via-cyan-300 to-indigo-200 drop-shadow-md">
                   Better Luck Next Time!
                 </div>
                 <div className="inline-flex items-center gap-1 text-[10px] text-cyan-300 font-bold bg-cyan-500/15 border border-cyan-500/30 px-2.5 py-0.5 rounded-full mt-1">
@@ -280,8 +305,8 @@ export default function ScratchCardModal({
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-amber-300">
                   You Have Won!
                 </span>
-                <div className="text-3xl font-black text-white tracking-tight mt-0.5 mb-1 text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-yellow-300 to-amber-400 drop-shadow-md">
-                  +{displayedCoins} Coins
+                <div className="text-3xl font-black tracking-tight mt-0.5 mb-1 text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-yellow-300 to-amber-400 drop-shadow-md">
+                  +{displayedCoins.toLocaleString("en-IN")} {displayedCoins === 1 ? "Coin" : "Coins"}
                 </div>
                 <div className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-bold bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 rounded-full mt-1">
                   <CheckCircle2 className="w-3 h-3 text-emerald-400" />
@@ -303,7 +328,7 @@ export default function ScratchCardModal({
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
-            className={`absolute inset-0 w-full h-full cursor-pointer transition-opacity duration-500 z-10 ${
+            className={`absolute inset-0 w-full h-full cursor-pointer touch-none transition-opacity duration-500 z-10 ${
               isRevealed ? "opacity-0 pointer-events-none" : "opacity-100"
             }`}
           />
@@ -346,14 +371,14 @@ export default function ScratchCardModal({
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5 animate-in fade-in duration-300">
+            <div className="space-y-2.5">
               {isBetterLuck ? (
                 <p className="text-xs font-bold text-cyan-300">
                   🍀 Keep connecting! Every call gives another chance to win.
                 </p>
               ) : (
                 <p className="text-xs font-bold text-emerald-400">
-                  🎉 Congratulations! +{displayedCoins} Coins credited to your wallet!
+                  🎉 Congratulations! +{displayedCoins.toLocaleString("en-IN")} {displayedCoins === 1 ? "Coin" : "Coins"} credited to your wallet!
                 </p>
               )}
               <button

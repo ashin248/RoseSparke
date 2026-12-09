@@ -29,6 +29,10 @@ export function HostLayout({
       "bg-emerald-950/90 border-emerald-500/50 text-emerald-200",
     offline:
       "bg-zinc-900/95 border-zinc-700/60 text-zinc-300",
+    missed:
+      "bg-amber-950/95 border-amber-500/60 text-amber-200",
+    declined:
+      "bg-zinc-900/95 border-zinc-600/70 text-zinc-200",
     reported:
       "bg-rose-950/95 border-rose-500/70 text-rose-200",
   };
@@ -36,6 +40,10 @@ export function HostLayout({
   const availabilityToastStyle =
     feedbackStyles[feedbackType] ||
     "bg-purple-950/90 border-purple-500/50 text-purple-200";
+
+  const hasAnyToast = Boolean(
+    reportSuccessToast || blockSuccessToast || availabilityFeedback?.message
+  );
 
   return (
     <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-[#070712] font-sans text-white selection:bg-pink-500 selection:text-white">
@@ -56,47 +64,47 @@ export function HostLayout({
       {/* Header slot */}
       {header}
 
-      {/* Safety report confirmation */}
-      {reportSuccessToast && (
-        <div
-          role="status"
-          className="animate-in slide-in-from-top fixed inset-x-4 top-14 z-50 mx-auto flex max-w-xs items-center gap-2 rounded-2xl border border-emerald-500/50 bg-emerald-950/90 p-2.5 text-xs text-emerald-200 shadow-2xl duration-200"
-        >
-          <ShieldCheck
-            className="h-4 w-4 shrink-0 text-emerald-400"
-            aria-hidden="true"
-          />
+      {/* Stacked Notifications Container (prevents overlapping banners) */}
+      {hasAnyToast && (
+        <div className="pointer-events-none fixed inset-x-4 top-14 z-50 mx-auto flex max-w-sm flex-col items-center gap-2">
+          {reportSuccessToast && (
+            <div
+              role="status"
+              className="flex w-full items-center gap-2 rounded-2xl border border-emerald-500/50 bg-emerald-950/95 p-2.5 text-xs text-emerald-200 shadow-2xl"
+            >
+              <ShieldCheck
+                className="h-4 w-4 shrink-0 text-emerald-400"
+                aria-hidden="true"
+              />
+              <span>User reported to Admin for safety review.</span>
+            </div>
+          )}
 
-          <span>User reported to Admin for safety review.</span>
-        </div>
-      )}
+          {blockSuccessToast && (
+            <div
+              role="status"
+              className="flex w-full items-center gap-2.5 rounded-2xl border border-rose-500/70 bg-rose-950/95 p-3 text-xs text-rose-200 shadow-[0_12px_35px_rgba(244,63,94,0.5)]"
+            >
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-rose-500/50 bg-rose-500/20 text-rose-400">
+                <UserX
+                  className="h-3.5 w-3.5"
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="flex-1 font-bold">
+                Caller has been blocked and reported.
+              </div>
+            </div>
+          )}
 
-      {/* Caller block confirmation */}
-      {blockSuccessToast && (
-        <div
-          role="status"
-          className="animate-in slide-in-from-top fixed inset-x-4 top-14 z-50 mx-auto flex max-w-sm items-center gap-2.5 rounded-2xl border border-rose-500/70 bg-rose-950/95 p-3 text-xs text-rose-200 shadow-[0_12px_35px_rgba(244,63,94,0.5)] duration-200"
-        >
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-rose-500/50 bg-rose-500/20 text-rose-400">
-            <UserX
-              className="h-3.5 w-3.5"
-              aria-hidden="true"
-            />
-          </div>
-
-          <div className="flex-1 font-bold">
-            Caller has been blocked and reported.
-          </div>
-        </div>
-      )}
-
-      {/* General availability / action feedback */}
-      {availabilityFeedback?.message && (
-        <div
-          role="status"
-          className={`animate-in slide-in-from-top fixed inset-x-4 top-14 z-50 mx-auto flex max-w-xs items-center gap-2 rounded-2xl border p-2.5 text-xs shadow-xl duration-200 ${availabilityToastStyle}`}
-        >
-          <span>{availabilityFeedback.message}</span>
+          {availabilityFeedback?.message && (
+            <div
+              role="status"
+              className={`flex w-full items-center gap-2 rounded-2xl border p-2.5 text-xs shadow-xl ${availabilityToastStyle}`}
+            >
+              <span>{availabilityFeedback.message}</span>
+            </div>
+          )}
         </div>
       )}
 

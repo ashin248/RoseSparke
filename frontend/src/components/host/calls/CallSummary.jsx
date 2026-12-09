@@ -27,12 +27,12 @@ export function CallSummary({ callSummaryModal, onClose }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="call-summary-title"
     >
-      <div className="max-w-xs w-full bg-[#070712] border border-pink-500/40 rounded-3xl p-5 text-center space-y-3.5 animate-in zoom-in-95 duration-200">
+      <div className="max-w-xs w-full bg-[#070712] border border-pink-500/40 rounded-3xl p-5 text-center space-y-3.5">
         {/* Earnings Icon */}
         <div className="w-14 h-14 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto shadow-xl shadow-emerald-950/40 animate-bounce">
           <Coins className="w-7 h-7" />

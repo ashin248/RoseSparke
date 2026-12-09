@@ -1,14 +1,15 @@
 import { Clock, Calendar, ShieldCheck } from "lucide-react";
 
-// Languages list in exact required order
+// Languages list aligned across all portals
 export const LANGUAGES_LIST = [
   "Malayalam",
+  "English",
   "Hindi",
   "Tamil",
-  "English",
   "Kannada",
-  "Bengali",
+  "Telugu",
   "Marathi",
+  "Bengali",
   "Gujarati",
   "Punjabi",
   "Urdu",
@@ -65,14 +66,20 @@ export function formatDateTime(timestamp) {
   return { date: dateStr, time: timeStr };
 }
 
-// Cryptographically secure 4-digit PIN generator using Web Crypto API
-export function generateSecure4DigitPin() {
+// Cryptographically secure unbiased 6-digit PIN generator using Web Crypto API
+export function generateSecurePin() {
   if (typeof crypto === "undefined" || !crypto.getRandomValues) {
     throw new Error("Secure random number generator unavailable in this browser.");
   }
+  const range = 900000;
+  const maxUnbiased = Math.floor(0x100000000 / range) * range;
   const buffer = new Uint32Array(1);
-  crypto.getRandomValues(buffer);
-  return String(1000 + (buffer[0] % 9000));
+  let value;
+  do {
+    crypto.getRandomValues(buffer);
+    value = buffer[0];
+  } while (value >= maxUnbiased);
+  return String(100000 + (value % range));
 }
 
 // Safe app origin resolver without hardcoded localhost in production
@@ -81,6 +88,14 @@ export function getSafeAppOrigin() {
     return window.location.origin;
   }
   return "";
+}
+
+export function buildInviteUrl(token) {
+  const encoded = encodeURIComponent(String(token || ""));
+  const origin = getSafeAppOrigin();
+  return origin
+    ? `${origin}/host/join?invite=${encoded}`
+    : `/host/join?invite=${encoded}`;
 }
 
 // Robust clipboard copy with fallback for webviews and non-HTTPS contexts

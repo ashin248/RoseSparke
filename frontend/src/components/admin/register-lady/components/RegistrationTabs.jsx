@@ -18,7 +18,7 @@ export default function RegistrationTabs({ activeTab, onSwitchTab }) {
         <span>Manual Registration by Admin</span>
       </button>
 
-      {/* Tab 2: Register Lady Self (Invite Link) */}
+      {/* Tab 2: Self-Registration (Invite Link) */}
       <button
         type="button"
         onClick={() => onSwitchTab("invite")}
@@ -29,7 +29,7 @@ export default function RegistrationTabs({ activeTab, onSwitchTab }) {
         }`}
       >
         <Link2 className="w-4 h-4 shrink-0" />
-        <span>Register Lady Self (Invite Link)</span>
+        <span>Self-Registration (Invite Link)</span>
       </button>
     </div>
   );

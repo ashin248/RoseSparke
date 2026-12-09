@@ -2,7 +2,7 @@
 import React, { useState } from "react";
 import {
   Clock,
-  DollarSign,
+  IndianRupee,
   ChevronDown,
   ChevronUp,
   Phone,
@@ -51,12 +51,12 @@ export default function CallTimingSection() {
       </button>
 
       {isExpanded && (
-        <div className="p-3.5 space-y-3.5 animate-in fade-in duration-200">
+        <div className="p-3.5 space-y-3.5">
           <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-black/50 border border-white/10 text-xs font-bold">
             <button
               type="button"
               onClick={() => setActiveTab("callTime")}
-              className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+              className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                 activeTab === "callTime"
                   ? "bg-gradient-to-r from-pink-600 to-purple-600 text-white shadow-md shadow-pink-900/30"
                   : "text-zinc-400 hover:text-white"
@@ -69,20 +69,20 @@ export default function CallTimingSection() {
             <button
               type="button"
               onClick={() => setActiveTab("revenueSplit")}
-              className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+              className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                 activeTab === "revenueSplit"
                   ? "bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-md shadow-cyan-900/30"
                   : "text-zinc-400 hover:text-white"
               }`}
             >
-              <DollarSign className="w-3.5 h-3.5 shrink-0" />
+              <IndianRupee className="w-3.5 h-3.5 shrink-0" />
               <span>Revenue Split</span>
             </button>
           </div>
 
           {activeTab === "callTime" && (
-            <div className="space-y-2.5 animate-in fade-in duration-150">
-              {Array.isArray(callTimingTable) && callTimingTable.length > 0 && (
+            <div className="space-y-2.5">
+              {Array.isArray(callTimingTable) && callTimingTable.length > 0 ? (
                 <div className="overflow-x-auto rounded-2xl border border-white/10 bg-black/30">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
@@ -131,13 +131,17 @@ export default function CallTimingSection() {
                     </tbody>
                   </table>
                 </div>
+              ) : (
+                <div className="rounded-2xl border border-white/10 bg-black/30 py-6 text-center text-xs text-zinc-400">
+                  Pricing table is currently unavailable.
+                </div>
               )}
             </div>
           )}
 
           {activeTab === "revenueSplit" && (
-            <div className="space-y-2.5 animate-in fade-in duration-150">
-              {Array.isArray(hourlyRevenueSplitTable) && hourlyRevenueSplitTable.length > 0 && (
+            <div className="space-y-2.5">
+              {Array.isArray(hourlyRevenueSplitTable) && hourlyRevenueSplitTable.length > 0 ? (
                 <div className="overflow-x-auto rounded-2xl border border-white/10 bg-black/30">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
@@ -177,6 +181,10 @@ export default function CallTimingSection() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-white/10 bg-black/30 py-6 text-center text-xs text-zinc-400">
+                  Revenue split breakdown is currently unavailable.
                 </div>
               )}
             </div>

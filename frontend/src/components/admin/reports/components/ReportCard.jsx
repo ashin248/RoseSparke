@@ -4,19 +4,25 @@ import {
   Coins,
   Unlock,
   CheckCircle2,
+  AlertTriangle,
   FileText,
   Phone,
   Video,
   Clock,
   Eye,
 } from "lucide-react";
-import { getReasonTagBadgeClass } from "../utils/reportFormatters";
+import {
+  getReasonTagBadgeClass,
+  getEffectiveReportStatus,
+  formatReportDuration,
+} from "../utils/reportFormatters";
 import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
 
 export default function ReportCard({
   report,
   client,
   isLoadingDossier,
+  isModerating,
   onBanUser,
   onUnbanUser,
   onFreezeWallet,
@@ -25,9 +31,11 @@ export default function ReportCard({
   onExportDossier,
   onInspectIncident,
 }) {
-  const isBanned = report.status === "banned" || Boolean(client?.isBanned);
-  const isFrozen = report.status === "frozen" || Boolean(client?.isWalletFrozen);
-  const isPending = report.status === "pending" && !isBanned;
+  const { isBanned, isFrozen, isPending, isWarned } = getEffectiveReportStatus(
+    report,
+    client
+  );
+  const formattedCoins = Number(client?.coinBalance ?? 0).toLocaleString();
 
   return (
     <div
@@ -57,6 +65,11 @@ export default function ReportCard({
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/60 border border-cyan-500/40 text-[10px] font-mono font-bold text-cyan-300">
               <Coins className="w-3 h-3 text-cyan-400" />
               <span>FROZEN</span>
+            </div>
+          ) : isWarned ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-950/60 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300">
+              <AlertTriangle className="w-3 h-3 text-amber-400" />
+              <span>WARNED</span>
             </div>
           ) : (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-300">
@@ -91,7 +104,7 @@ export default function ReportCard({
           </div>
 
           <div className="text-right shrink-0 font-mono text-[11px] text-amber-300 font-bold">
-            🪙 {client?.coinBalance ?? 0}
+            🪙 {formattedCoins}
           </div>
         </div>
 
@@ -104,7 +117,7 @@ export default function ReportCard({
               ) : (
                 <Video className="w-3 h-3 text-purple-400" />
               )}
-              <span className="capitalize">{report.callType || "Video"}</span> • {report.callDuration} mins
+              <span className="capitalize">{report.callType || "Video"}</span> • {formatReportDuration(report.callDuration)}
             </span>
             <span className="flex items-center gap-1 font-mono">
               <Clock className="w-3 h-3 text-gray-500" />
@@ -134,8 +147,9 @@ export default function ReportCard({
         {!isBanned ? (
           <button
             type="button"
+            disabled={isModerating}
             onClick={(e) => onBanUser(report, e)}
-            className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-md shadow-rose-950/40 cursor-pointer active:scale-95"
+            className="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-md shadow-rose-950/40 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             title="Permanently Ban User"
           >
             <Ban className="w-3.5 h-3.5" />
@@ -144,8 +158,9 @@ export default function ReportCard({
         ) : (
           <button
             type="button"
+            disabled={isModerating}
             onClick={(e) => onUnbanUser(report, e)}
-            className="flex-1 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+            className="flex-1 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             title="Unban User"
           >
             <Unlock className="w-3.5 h-3.5 text-emerald-400" />
@@ -167,8 +182,9 @@ export default function ReportCard({
         {!isFrozen ? (
           <button
             type="button"
+            disabled={isModerating}
             onClick={(e) => onFreezeWallet(report, e)}
-            className="py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-xs cursor-pointer active:scale-95"
+            className="py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             title="Freeze User's Coins"
           >
             <Coins className="w-3.5 h-3.5" />
@@ -176,19 +192,21 @@ export default function ReportCard({
         ) : (
           <button
             type="button"
+            disabled={isModerating}
             onClick={(e) => onUnfreezeWallet(report, e)}
-            className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer active:scale-95"
+            className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             title="Unfreeze User's Coins"
           >
             <Unlock className="w-3.5 h-3.5" />
           </button>
         )}
 
-        {report.status !== "resolved" && (
+        {report.status !== "resolved" && report.status !== "dismissed" && (
           <button
             type="button"
+            disabled={isModerating}
             onClick={(e) => onResolveReport(report, e)}
-            className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer active:scale-95"
+            className="py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             title="Mark Resolved"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />

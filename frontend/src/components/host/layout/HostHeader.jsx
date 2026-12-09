@@ -30,15 +30,18 @@ export function HostHeader({
     activeHost?.online ?? activeHost?.isOnline ?? false
   );
 
-  const languages = Array.isArray(activeHost?.languages)
+  const cleanLanguages = Array.isArray(activeHost?.languages)
     ? activeHost.languages
-        .filter(
-          (language) =>
-            typeof language === "string" && language.trim()
-        )
-        .slice(0, 2)
-        .join(", ")
-    : "";
+        .filter((language) => typeof language === "string" && language.trim())
+        .map((language) => language.trim())
+    : [];
+  const extraLanguagesCount = Math.max(0, cleanLanguages.length - 2);
+  const languages =
+    cleanLanguages.length > 0
+      ? `${cleanLanguages.slice(0, 2).join(", ")}${
+          extraLanguagesCount > 0 ? ` +${extraLanguagesCount}` : ""
+        }`
+      : "";
 
   const handleOpenPhoto = () => {
     if (typeof onOpenPhotoModal !== "function") {

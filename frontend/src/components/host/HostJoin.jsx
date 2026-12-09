@@ -23,9 +23,15 @@ import {
 } from "lucide-react";
 
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
+import { normalizeHostData } from "../../context/store/storeDefaults";
 import hostApi from "../../services/hostApi";
 import { triggerHaptic } from "../../utils/haptics";
 import { playConnectedSound } from "../../utils/soundEffects";
+import {
+  UPI_VPA_REGEX,
+  BANK_ACCOUNT_REGEX,
+  IFSC_REGEX,
+} from "../../utils/payoutValidation";
 import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
@@ -42,6 +48,9 @@ const LANGUAGES_LIST = [
   "Telugu",
   "Marathi",
   "Bengali",
+  "Gujarati",
+  "Punjabi",
+  "Urdu",
 ];
 
 const getErrorMessage = (error, fallback) =>
@@ -49,26 +58,57 @@ const getErrorMessage = (error, fallback) =>
     ? error.message
     : fallback;
 
+const generateUnbiasedSixDigitPin = () => {
+  if (!globalThis.crypto?.getRandomValues) {
+    throw new Error("Secure random generator unavailable.");
+  }
+  const range = 900000; // 100000..999999
+  const maxValid = Math.floor(0xffffffff / range) * range;
+  const buf = new Uint32Array(1);
+  let val = 0;
+  do {
+    globalThis.crypto.getRandomValues(buf);
+    val = buf[0];
+  } while (val >= maxValid);
+  return String(100000 + (val % range));
+};
+
 export default function HostJoin() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const token =
+  const initialUrlToken =
     searchParams.get("invite") || searchParams.get("token") || "";
+  const [token] = useState(initialUrlToken);
 
   const store = useRoseSparkeStore();
 
   const {
-    markHostInviteUsed,
+    setCurrentHost,
     loginHost,
   } = store;
 
   const isCompletingOnboardingRef = useRef(false);
   const hasValidatedTokenRef = useRef(null);
+  const redirectTimerRef = useRef(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   // Invite validation
   const [isValidating, setIsValidating] = useState(true);
   const [validationError, setValidationError] = useState("");
+  const [isTransientValidationError, setIsTransientValidationError] = useState(false);
+  const [validationAttempt, setValidationAttempt] = useState(0);
+  const [isPhoneLocked, setIsPhoneLocked] = useState(false);
 
   // Registration form
   const [phone, setPhone] = useState("");
@@ -99,14 +139,17 @@ export default function HostJoin() {
   // Validate invitation
   useEffect(() => {
     if (isCompletingOnboardingRef.current) return;
-    if (hasValidatedTokenRef.current === token) return;
+    if (hasValidatedTokenRef.current === token && validationAttempt === 0) return;
 
     let isMounted = true;
 
-    const updateValidationError = (message) => {
+    const updateValidationError = (message, { transient = false } = {}) => {
       if (!isMounted) return;
 
-      hasValidatedTokenRef.current = token;
+      if (!transient) {
+        hasValidatedTokenRef.current = token;
+      }
+      setIsTransientValidationError(transient);
       setValidationError(message);
       setIsValidating(false);
     };
@@ -146,8 +189,13 @@ export default function HostJoin() {
         }
       }
 
-      const invitePhone =
-        typeof invite.phone === "string" ? invite.phone : "";
+      const rawInvitePhone =
+        typeof invite.phone === "string" ? invite.phone.trim() : "";
+      const phoneDigits = rawInvitePhone.replace(/\D/g, "");
+      const normalizedInvitePhone =
+        phoneDigits.length > 10 && phoneDigits.startsWith("91")
+          ? phoneDigits.slice(2, 12)
+          : phoneDigits.slice(-10);
 
       const inviteName =
         typeof invite.nameNote === "string"
@@ -159,21 +207,28 @@ export default function HostJoin() {
       if (!isMounted) return;
 
       hasValidatedTokenRef.current = token;
+      setIsTransientValidationError(false);
       setValidationError("");
-      setPhone(invitePhone);
+      setPhone(normalizedInvitePhone || rawInvitePhone);
+      setIsPhoneLocked(Boolean(normalizedInvitePhone || rawInvitePhone));
 
       const normalizedName = inviteName.trim();
-
-      if (
-        normalizedName &&
-        !/audit|onboarding/i.test(normalizedName)
-      ) {
+      if (normalizedName) {
         setName(normalizedName);
       }
 
       // Never prefill a plaintext PIN from an invitation.
       setPin("");
       setConfirmPin("");
+
+      // Remove sensitive invite token from URL bar/browser history once validated
+      try {
+        if (typeof window !== "undefined" && window.location.search) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      } catch {
+        // ignore
+      }
 
       setIsValidating(false);
     };
@@ -188,8 +243,8 @@ export default function HostJoin() {
 
       setIsValidating(true);
       setValidationError("");
+      setIsTransientValidationError(false);
 
-      // First verify invitation on the server.
       if (typeof hostApi?.verifyInvite === "function") {
         try {
           const serverRes = await hostApi.verifyInvite(token);
@@ -209,30 +264,26 @@ export default function HostJoin() {
                   ? serverRes.error.trim()
                   : "";
 
-            const isEndpointUnavailable =
-              serverRes.status === 404 ||
-              (typeof serverRes.status === "number" && serverRes.status >= 500) ||
-              /request failed with status\s+(404|5\d\d)|invalid server response format|cannot get|route not found/i.test(
-                serverMessage
-              );
+            const isTransientServerErr =
+              typeof serverRes.status === "number" && serverRes.status >= 500;
 
-            if (!isEndpointUnavailable) {
-              updateValidationError(
-                serverMessage ||
-                  "Invalid or unavailable invitation link. Please request a new invite from Administrator."
-              );
-              return;
-            }
+            updateValidationError(
+              serverMessage ||
+                "Invalid or unavailable invitation link. Please request a new invite from Administrator.",
+              { transient: isTransientServerErr }
+            );
+            return;
           }
         } catch {
-          // Server endpoint unreachable; fall back to local verification below.
+          // Network unreachable — allow user to retry
         }
 
         if (!isMounted) return;
       }
 
       updateValidationError(
-        "Unable to verify invitation link with server. Please check your connection or request a fresh invite from Administrator."
+        "Unable to verify invitation link with server. Please check your connection and try again.",
+        { transient: true }
       );
     }
 
@@ -241,7 +292,7 @@ export default function HostJoin() {
     return () => {
       isMounted = false;
     };
-  }, [token]);
+  }, [token, validationAttempt]);
 
   // Language selection
   const handleToggleLanguage = (language) => {
@@ -254,19 +305,10 @@ export default function HostJoin() {
     );
   };
 
-  // Secure random PIN generation
+  // Secure random PIN generation (unbiased 6-digit)
   const handleGenerateRandomPin = () => {
     try {
-      if (!globalThis.crypto?.getRandomValues) {
-        throw new Error("Secure random generator unavailable.");
-      }
-
-      const randomValues = new Uint32Array(1);
-      globalThis.crypto.getRandomValues(randomValues);
-
-      const randomPin = String(
-        1000 + (randomValues[0] % 9000)
-      );
+      const randomPin = generateUnbiasedSixDigitPin();
 
       setPin(randomPin);
       setConfirmPin(randomPin);
@@ -275,7 +317,7 @@ export default function HostJoin() {
       triggerHaptic(15);
 
       setToast({
-        message: "Secure 4-digit PIN generated. Please save it safely.",
+        message: "Secure 6-digit PIN generated. Please save it safely.",
         type: "success",
       });
     } catch {
@@ -320,9 +362,14 @@ export default function HostJoin() {
     setFormError("");
 
     const cleanName = name.trim();
-    const cleanPhone = phone.trim().replace(/\s+/g, "");
+    const rawDigits = phone.replace(/\D/g, "");
+    const cleanPhone =
+      rawDigits.length > 10 && rawDigits.startsWith("91")
+        ? rawDigits.slice(2, 12)
+        : rawDigits;
     const cleanPin = pin.trim();
     const cleanConfirm = confirmPin.trim();
+    const cleanUpi = gpayNumber.trim();
     const cleanBankAccount = bankAccount.trim();
     const cleanIfsc = ifsc.trim().toUpperCase();
     const numericAge = Number(age);
@@ -339,14 +386,14 @@ export default function HostJoin() {
       numericAge > 99
     ) {
       setFormError(
-        "You must be between 18 and 99 years of age to register as a Creator."
+        "You must be between 18 and 99 years of age to register as a Host."
       );
       triggerHaptic(20);
       return;
     }
 
-    if (!cleanPhone || cleanPhone.length < 8) {
-      setFormError("Please provide a valid Mobile Number.");
+    if (!/^\d{10}$/.test(cleanPhone)) {
+      setFormError("Please provide a valid 10-digit Mobile Number.");
       triggerHaptic(20);
       return;
     }
@@ -373,6 +420,14 @@ export default function HostJoin() {
       return;
     }
 
+    if (cleanUpi && !UPI_VPA_REGEX.test(cleanUpi)) {
+      setFormError(
+        "Please enter a valid UPI ID (e.g., yourname@okaxis) or leave it blank."
+      );
+      triggerHaptic(20);
+      return;
+    }
+
     if (Boolean(cleanBankAccount) !== Boolean(cleanIfsc)) {
       setFormError(
         "Please provide both Bank Account Number and IFSC code, or leave both blank."
@@ -381,19 +436,27 @@ export default function HostJoin() {
       return;
     }
 
+    if (cleanBankAccount && !BANK_ACCOUNT_REGEX.test(cleanBankAccount)) {
+      setFormError("Bank Account Number must be 9 to 18 digits.");
+      triggerHaptic(20);
+      return;
+    }
+
+    if (cleanIfsc && !IFSC_REGEX.test(cleanIfsc)) {
+      setFormError("Please enter a valid 11-character Bank IFSC code (e.g., SBIN0001234).");
+      triggerHaptic(20);
+      return;
+    }
+
     if (!agreedTerms) {
       setFormError(
-        "Please agree to the Community Guidelines to proceed."
+        "Please agree to the Host Safety & Community Guidelines to proceed."
       );
       triggerHaptic(20);
       return;
     }
 
-    if (
-      typeof hostApi?.joinWithInvite !== "function" ||
-      typeof loginHost !== "function" ||
-      typeof markHostInviteUsed !== "function"
-    ) {
+    if (typeof hostApi?.joinWithInvite !== "function") {
       setFormError(
         "Registration service is unavailable. Please try again later."
       );
@@ -416,15 +479,15 @@ export default function HostJoin() {
         languages: [...selectedLanguages],
         servicePreference: "Both",
         serviceType: "both",
-        upiId: gpayNumber.trim() || cleanPhone,
-        gpayNumber: gpayNumber.trim() || cleanPhone,
+        upiId: cleanUpi,
+        gpayNumber: cleanUpi,
         bankAccount: cleanBankAccount,
         ifsc: cleanIfsc,
         appliedAt: "Self-Registered via Secure Invite Link",
-        bio: `Verified creator fluent in ${selectedLanguages.join(", ")}.`,
+        bio: `Available for live conversations in ${selectedLanguages.join(", ")}.`,
       };
 
-      // Self-register the host using the secure invite endpoint.
+      // Self-register the host using the secure invite endpoint (atomically consumes invite on backend).
       const registrationResult = await hostApi.joinWithInvite({
         token,
         ...hostData,
@@ -436,31 +499,34 @@ export default function HostJoin() {
         );
       }
 
-      // Mark invitation as used after registration succeeds.
       isCompletingOnboardingRef.current = true;
-      await markHostInviteUsed(token);
 
-      // Automatically sign in.
-      const loginResult = await loginHost(cleanPhone, cleanPin);
-
-      if (!loginResult?.success) {
-        throw new Error(
-          loginResult?.message ||
-            "Registration completed, but automatic sign-in failed. Please sign in manually."
-        );
+      // Hydrate session directly from joinWithInvite response (token already stored by hostApi)
+      if (registrationResult.host && typeof setCurrentHost === "function") {
+        setCurrentHost(normalizeHostData(registrationResult.host));
+      } else if (typeof loginHost === "function") {
+        const loginResult = await loginHost(cleanPhone, cleanPin);
+        if (!loginResult?.success) {
+          throw new Error(
+            loginResult?.message ||
+              "Registration completed, but automatic sign-in failed. Please sign in manually."
+          );
+        }
       }
 
       triggerHaptic([30, 60, 30]);
       playConnectedSound();
 
       setToast({
-        message: `Welcome, ${cleanName}! Your Creator Workstation is ready.`,
+        message: `Welcome, ${cleanName}! Your Host Workstation is ready.`,
         type: "success",
       });
 
-      await new Promise((r) => setTimeout(r, 600));
-
-      navigate("/host/dashboard", { replace: true });
+      redirectTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) {
+          navigate("/host/dashboard", { replace: true });
+        }
+      }, 600);
     } catch (error) {
       isCompletingOnboardingRef.current = false;
       console.error("RoseSparke onboarding error:", error);
@@ -500,7 +566,7 @@ export default function HostJoin() {
         <div className="flex items-center gap-2">
           <div className="px-3 py-1 rounded-full bg-pink-500/15 border border-pink-500/40 text-pink-300 text-[11px] font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-sm">
             <Sparkles className="w-3.5 h-3.5 text-pink-400 animate-pulse" />
-            <span>VIP Creator Onboarding</span>
+            <span>Host Onboarding</span>
           </div>
         </div>
 
@@ -515,7 +581,7 @@ export default function HostJoin() {
       {/* Main */}
       <main className="flex-1 w-full max-w-xl mx-auto px-4 py-6 sm:py-8 relative z-10 flex flex-col justify-center">
         {isValidating && (
-          <div className="p-8 rounded-3xl bg-[#090a18]/90 border border-purple-500/30 text-center space-y-4 shadow-2xl animate-in fade-in">
+          <div className="p-8 rounded-3xl bg-[#090a18]/90 border border-purple-500/30 text-center space-y-4 shadow-2xl">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-purple-600/20 border border-purple-500/40 flex items-center justify-center text-purple-400">
               <RefreshCw className="w-7 h-7 animate-spin" />
             </div>
@@ -531,7 +597,7 @@ export default function HostJoin() {
         )}
 
         {!isValidating && validationError && (
-          <div className="p-6 sm:p-8 rounded-3xl bg-[#0c0814]/95 border border-rose-500/40 text-center space-y-4 shadow-2xl animate-in fade-in">
+          <div className="p-6 sm:p-8 rounded-3xl bg-[#0c0814]/95 border border-rose-500/40 text-center space-y-4 shadow-2xl">
             <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400">
               <AlertCircle className="w-8 h-8" />
             </div>
@@ -545,11 +611,21 @@ export default function HostJoin() {
             </p>
 
             <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3">
+              {isTransientValidationError && (
+                <button
+                  type="button"
+                  onClick={() => setValidationAttempt((c) => c + 1)}
+                  className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-lg transition-all cursor-pointer"
+                >
+                  Retry Verification
+                </button>
+              )}
+
               <Link
                 to="/host/login"
                 className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:opacity-95 text-white font-bold text-xs shadow-lg transition-all"
               >
-                Go to Creator Sign In →
+                Go to Host Sign In →
               </Link>
 
               <Link
@@ -587,7 +663,7 @@ export default function HostJoin() {
             {formError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-xs text-rose-300 flex items-center gap-2 animate-in fade-in"
+                className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-xs text-rose-300 flex items-center gap-2"
               >
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>{formError}</span>
@@ -599,7 +675,7 @@ export default function HostJoin() {
               <div className="space-y-3.5">
                 <h3 className="text-xs font-extrabold text-[#00f2fe] uppercase tracking-wider flex items-center gap-1.5">
                   <User className="w-4 h-4 text-[#00f2fe]" />
-                  <span>1. Creator Profile Information</span>
+                  <span>1. Host Profile Information</span>
                 </h3>
 
                 {/* Photo */}
@@ -693,37 +769,64 @@ export default function HostJoin() {
                   </div>
                 </div>
 
-                {/* Locked phone */}
+                {/* Phone number (locked if assigned by invite) */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-xs font-bold text-gray-300">
                       Registered Mobile Number <span className="text-pink-500">*</span>
                     </label>
 
-                    <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                      <Lock className="w-2.5 h-2.5" />
-                      <span>Admin Assigned • Locked</span>
-                    </span>
+                    {isPhoneLocked && (
+                      <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>Admin Assigned • Locked</span>
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center bg-[#070712] border border-emerald-500/30 rounded-xl px-4 py-3 gap-2.5 cursor-not-allowed select-none">
+                  <div
+                    className={`flex items-center rounded-xl px-4 py-3 gap-2.5 ${
+                      isPhoneLocked
+                        ? "bg-[#070712] border border-emerald-500/30 cursor-not-allowed select-none"
+                        : "bg-[#0c0d1c] border border-white/10 focus-within:border-cyan-400"
+                    }`}
+                  >
                     <Smartphone className="w-4 h-4 text-emerald-400 shrink-0" />
 
                     <input
                       type="tel"
-                      readOnly
-                      disabled
+                      inputMode="numeric"
+                      readOnly={isPhoneLocked}
+                      disabled={isPhoneLocked}
+                      required
+                      placeholder="Enter 10-digit mobile number"
                       value={phone}
+                      onChange={(event) => {
+                        if (isPhoneLocked) return;
+                        let digits = event.target.value.replace(/\D/g, "");
+                        if (digits.length > 10 && digits.startsWith("91")) {
+                          digits = digits.slice(2);
+                        }
+                        setPhone(digits.slice(0, 10));
+                      }}
                       aria-label="Registered mobile number"
-                      className="w-full bg-transparent text-sm text-emerald-200 font-mono tracking-wider focus:outline-none cursor-not-allowed select-all"
+                      className={`w-full bg-transparent text-sm font-mono tracking-wider focus:outline-none ${
+                        isPhoneLocked
+                          ? "text-emerald-200 cursor-not-allowed select-all"
+                          : "text-white placeholder-gray-500"
+                      }`}
                     />
 
-                    <Lock className="w-4 h-4 text-emerald-400/80 shrink-0" />
+                    {isPhoneLocked && (
+                      <Lock className="w-4 h-4 text-emerald-400/80 shrink-0" />
+                    )}
                   </div>
 
-                  <p className="text-[10px] text-gray-400 mt-1">
-                    This phone number was assigned by Admin for this invitation link.
-                  </p>
+                  {isPhoneLocked && (
+                    <p className="text-[10px] text-gray-400 mt-1">
+                      This phone number was assigned by Admin for this invitation link.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -779,7 +882,7 @@ export default function HostJoin() {
                     onClick={handleGenerateRandomPin}
                     className="text-[10px] font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    Random 4-Digit PIN
+                    Random 6-Digit PIN
                   </button>
                 </div>
 
@@ -876,13 +979,13 @@ export default function HostJoin() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold text-gray-300 mb-1">
-                      UPI / GPay Mobile
+                      UPI ID (Optional)
                     </label>
 
                     <input
                       type="text"
                       autoComplete="off"
-                      placeholder="Enter UPI ID"
+                      placeholder="e.g., name@okaxis"
                       value={gpayNumber}
                       onChange={(event) => setGpayNumber(event.target.value)}
                       className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono"
@@ -959,9 +1062,15 @@ export default function HostJoin() {
 
                   <span className="text-xs text-gray-400 leading-relaxed font-normal">
                     I confirm that I am 18 or older and agree to follow the{" "}
-                    <span className="text-rose-400 font-medium underline underline-offset-2">
-                      RoseSparke Creator Safety & Community Guidelines
-                    </span>
+                    <Link
+                      to="/terms"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-rose-400 hover:text-rose-300 font-medium underline underline-offset-2"
+                    >
+                      RoseSparke Host Safety &amp; Community Guidelines
+                    </Link>
                     .
                   </span>
                 </label>

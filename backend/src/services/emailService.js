@@ -5,8 +5,12 @@ import nodemailer from "nodemailer";
 
 /**
  * RoseSparke Email Delivery Service
- * Sends branded verification OTP emails via Gmail SMTP or custom mail server.
- * Gracefully falls back to console output if credentials are not configured yet.
+ *
+ * Delivery priority:
+ * 1. Brevo Transactional Email HTTPS API (BREVO_API_KEY) — Port 443, works on Render Free Tier
+ * 2. Resend Transactional Email HTTPS API (RESEND_API_KEY) — Port 443, works on Render Free Tier
+ * 3. Hardened Nodemailer SMTP (SMTP_USER/SMTP_PASS) — IPv4-first with Port 465 -> 587 failover
+ * 4. Dev console simulation fallback if no provider is configured
  */
 
 const __filename = fileURLToPath(import.meta.url);
@@ -14,8 +18,13 @@ const __dirname = path.dirname(__filename);
 
 const EMAIL_LOGO_PATH = path.resolve(__dirname, "../assets/rosesparke-email-logo.png");
 const EMAIL_LOGO_CID = "rosesparke-logo@rosesparke.in";
+const HTTP_TIMEOUT_MS = 15000;
+const SMTP_CONNECTION_TIMEOUT_MS = 8000;
+const SMTP_GREETING_TIMEOUT_MS = 8000;
+const SMTP_SOCKET_TIMEOUT_MS = 15000;
 
-let transporter = null;
+let cachedSmtpTransporter = null;
+let cachedSmtpKey = "";
 let cachedLogoBuffer = undefined;
 
 const getEmailLogoBuffer = () => {
@@ -42,31 +51,398 @@ const escapeHtml = (value) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-const getTransporter = () => {
-  const user = process.env.SMTP_USER || process.env.EMAIL_USER;
-  const pass = process.env.SMTP_PASS || process.env.EMAIL_PASS;
+const isPublicHttpsOrigin = (value) => {
+  if (!value || typeof value !== "string") return "";
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "https:") return "";
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1") return "";
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+};
 
-  if (!user || !pass) {
-    return null;
+export const resolvePublicLogoUrl = () => {
+  const explicit = (process.env.EMAIL_LOGO_URL || "").trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if (parsed.protocol === "https:") return parsed.toString();
+    } catch {
+      // Ignore invalid EMAIL_LOGO_URL
+    }
   }
 
-  if (transporter) return transporter;
+  const candidateOrigins = [
+    process.env.CLIENT_URL,
+    ...(process.env.ALLOWED_ORIGINS || "").split(","),
+  ];
 
-  transporter = nodemailer.createTransport({
-    service: "gmail",
+  for (const candidate of candidateOrigins) {
+    const origin = isPublicHttpsOrigin(candidate);
+    if (origin) {
+      return `${origin}/rosesparke-email-logo.png`;
+    }
+  }
+
+  return "";
+};
+
+export const parseFromAddress = (rawFrom, fallbackEmail = "") => {
+  const raw = String(rawFrom || "").trim();
+  const fallback = String(fallbackEmail || "").trim();
+
+  if (raw) {
+    const angleMatch = raw.match(/^(.*?)<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
+    if (angleMatch) {
+      const parsedName = angleMatch[1].trim().replace(/^["']|["']$/g, "").trim() || "RoseSparke";
+      const parsedEmail = angleMatch[2].trim();
+      return {
+        name: parsedName,
+        email: parsedEmail,
+        formatted: `"${parsedName}" <${parsedEmail}>`,
+      };
+    }
+
+    if (/^[^\s<>@]+@[^\s<>@]+$/.test(raw)) {
+      return {
+        name: "RoseSparke",
+        email: raw,
+        formatted: `"RoseSparke" <${raw}>`,
+      };
+    }
+  }
+
+  if (fallback) {
+    return {
+      name: "RoseSparke",
+      email: fallback,
+      formatted: `"RoseSparke" <${fallback}>`,
+    };
+  }
+
+  return { name: "RoseSparke", email: "", formatted: "" };
+};
+
+const fetchWithTimeout = async (url, options, timeoutMs = HTTP_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const getSmtpCredentials = () => {
+  const user = (process.env.SMTP_USER || process.env.EMAIL_USER || "").trim();
+  let pass = (process.env.SMTP_PASS || process.env.EMAIL_PASS || "").trim();
+  const host = (process.env.SMTP_HOST || "").trim();
+
+  if (!user || !pass) return null;
+
+  const isGmail = !host || host.toLowerCase().includes("gmail.com");
+  if (isGmail) {
+    const stripped = pass.replace(/\s+/g, "");
+    if (stripped.length === 16) {
+      pass = stripped;
+    }
+  }
+
+  return { user, pass, host, isGmail };
+};
+
+const getSmtpTransportConfigs = (creds) => {
+  const baseTimeouts = {
+    family: 4,
+    connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+    greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+    socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
     auth: {
-      user: user.trim(),
-      pass: pass.trim(),
+      user: creds.user,
+      pass: creds.pass,
     },
-  });
-  console.log(`[Email Service] Gmail SMTP Transporter initialized for: ${user}`);
+  };
 
-  return transporter;
+  if (creds.host) {
+    const port = Number(process.env.SMTP_PORT) || 587;
+    const secure =
+      process.env.SMTP_SECURE !== undefined
+        ? String(process.env.SMTP_SECURE).toLowerCase() === "true"
+        : port === 465;
+
+    return [
+      {
+        label: `${creds.host}:${port}`,
+        options: {
+          host: creds.host,
+          port,
+          secure,
+          ...(secure ? {} : { requireTLS: true }),
+          ...baseTimeouts,
+        },
+      },
+    ];
+  }
+
+  // Gmail default: try SMTPS 465 first, fail over to STARTTLS 587 on network/port issues
+  return [
+    {
+      label: "smtp.gmail.com:465",
+      options: {
+        host: "smtp.gmail.com",
+        port: 465,
+        secure: true,
+        ...baseTimeouts,
+      },
+    },
+    {
+      label: "smtp.gmail.com:587",
+      options: {
+        host: "smtp.gmail.com",
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        ...baseTimeouts,
+      },
+    },
+  ];
+};
+
+const isRetryableSmtpNetworkError = (error) => {
+  const code = String(error?.code || "").toUpperCase();
+  const message = String(error?.message || "").toLowerCase();
+  return (
+    ["ETIMEDOUT", "ESOCKET", "ECONNECTION", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN"].includes(
+      code
+    ) ||
+    message.includes("timeout") ||
+    message.includes("greeting never received") ||
+    message.includes("socket close")
+  );
+};
+
+const resetCachedSmtpTransporter = () => {
+  if (cachedSmtpTransporter) {
+    try {
+      cachedSmtpTransporter.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+  cachedSmtpTransporter = null;
+  cachedSmtpKey = "";
+};
+
+const sendViaBrevoApi = async ({ to, otp, purpose, subject, textContent }) => {
+  const apiKey = (process.env.BREVO_API_KEY || "").trim();
+  const sender = parseFromAddress(
+    process.env.BREVO_FROM || process.env.SMTP_FROM,
+    process.env.SMTP_USER || process.env.EMAIL_USER
+  );
+
+  if (!sender.email) {
+    throw new Error("Brevo sender email is not configured. Set BREVO_FROM or SMTP_USER.");
+  }
+
+  const publicLogoUrl = resolvePublicLogoUrl();
+  const htmlContent = buildOtpEmailHtml({
+    otp,
+    purpose,
+    subject,
+    logoSrc: publicLogoUrl,
+  });
+
+  const response = await fetchWithTimeout("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      "api-key": apiKey,
+    },
+    body: JSON.stringify({
+      sender: { name: sender.name, email: sender.email },
+      to: [{ email: to }],
+      subject,
+      textContent,
+      htmlContent,
+    }),
+  });
+
+  const bodyText = await response.text();
+  let parsed = {};
+  try {
+    parsed = bodyText ? JSON.parse(bodyText) : {};
+  } catch {
+    parsed = { message: bodyText };
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      `Brevo API HTTP ${response.status}: ${parsed.message || parsed.code || bodyText || "Request failed"}`
+    );
+  }
+
+  const messageId = parsed.messageId || "brevo-accepted";
+  console.log(`[Email Sent][Brevo HTTPS] Delivered to ${to} (MessageId: ${messageId})`);
+  return { success: true, provider: "brevo", messageId };
+};
+
+const sendViaResendApi = async ({ to, otp, purpose, subject, textContent }) => {
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  const sender = parseFromAddress(
+    process.env.RESEND_FROM || process.env.SMTP_FROM,
+    process.env.SMTP_USER || process.env.EMAIL_USER || "onboarding@resend.dev"
+  );
+
+  const logoBuffer = getEmailLogoBuffer();
+  const publicLogoUrl = resolvePublicLogoUrl();
+  const useInlineCid = Boolean(logoBuffer);
+  const logoSrc = useInlineCid ? `cid:${EMAIL_LOGO_CID}` : publicLogoUrl;
+
+  const htmlContent = buildOtpEmailHtml({
+    otp,
+    purpose,
+    subject,
+    logoSrc,
+  });
+
+  const payload = {
+    from: sender.formatted,
+    to: [to],
+    subject,
+    text: textContent,
+    html: htmlContent,
+    ...(useInlineCid
+      ? {
+          attachments: [
+            {
+              filename: "rosesparke-logo.png",
+              content: logoBuffer.toString("base64"),
+              content_id: EMAIL_LOGO_CID,
+            },
+          ],
+        }
+      : {}),
+  };
+
+  const response = await fetchWithTimeout("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const bodyText = await response.text();
+  let parsed = {};
+  try {
+    parsed = bodyText ? JSON.parse(bodyText) : {};
+  } catch {
+    parsed = { message: bodyText };
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      `Resend API HTTP ${response.status}: ${parsed.message || parsed.name || bodyText || "Request failed"}`
+    );
+  }
+
+  const messageId = parsed.id || "resend-accepted";
+  console.log(`[Email Sent][Resend HTTPS] Delivered to ${to} (MessageId: ${messageId})`);
+  return { success: true, provider: "resend", messageId };
+};
+
+const sendViaSmtp = async ({ to, otp, purpose, subject, textContent, creds }) => {
+  const logoBuffer = getEmailLogoBuffer();
+  const htmlContent = buildOtpEmailHtml({
+    otp,
+    purpose,
+    subject,
+    logoSrc: logoBuffer ? `cid:${EMAIL_LOGO_CID}` : resolvePublicLogoUrl(),
+  });
+
+  const attachments = logoBuffer
+    ? [
+        {
+          filename: "rosesparke-logo.png",
+          content: logoBuffer,
+          cid: EMAIL_LOGO_CID,
+          contentDisposition: "inline",
+          contentType: "image/png",
+        },
+      ]
+    : [];
+
+  const sender = parseFromAddress(process.env.SMTP_FROM, creds.user);
+  const mailPayload = {
+    from: sender.formatted,
+    to,
+    subject,
+    text: textContent,
+    html: htmlContent,
+    attachments,
+  };
+
+  const configs = getSmtpTransportConfigs(creds);
+  let lastError = null;
+
+  for (let i = 0; i < configs.length; i++) {
+    const cfg = configs[i];
+    const cacheKey = `${cfg.label}:${creds.user}`;
+    let mailTransporter;
+
+    if (cachedSmtpTransporter && cachedSmtpKey === cacheKey) {
+      mailTransporter = cachedSmtpTransporter;
+    } else {
+      resetCachedSmtpTransporter();
+      mailTransporter = nodemailer.createTransport(cfg.options);
+      cachedSmtpTransporter = mailTransporter;
+      cachedSmtpKey = cacheKey;
+      console.log(`[Email Service] SMTP Transporter initialized (${cfg.label}) for: ${creds.user}`);
+    }
+
+    try {
+      const info = await mailTransporter.sendMail(mailPayload);
+      console.log(`[Email Sent][SMTP ${cfg.label}] Delivered to ${to} (MessageId: ${info.messageId})`);
+      return { success: true, provider: "smtp", messageId: info.messageId };
+    } catch (error) {
+      lastError = error;
+      resetCachedSmtpTransporter();
+      const canRetryNextPort = i < configs.length - 1 && isRetryableSmtpNetworkError(error);
+      console.error(
+        `[Email Delivery Error][SMTP ${cfg.label}] Failed to send to ${to}:`,
+        {
+          code: error.code,
+          responseCode: error.responseCode,
+          command: error.command,
+          message: error.message,
+        }
+      );
+      if (!canRetryNextPort) {
+        break;
+      }
+      console.warn(`[Email Service] Retrying SMTP delivery via fallback transport (${configs[i + 1].label})...`);
+    }
+  }
+
+  if (lastError && isRetryableSmtpNetworkError(lastError)) {
+    console.error(
+      `[Email Service Hint] Outbound SMTP ports (465/587) timed out or were blocked. ` +
+        `If hosted on Render Free Tier, Render blocks outbound SMTP ports 25/465/587 — ` +
+        `set BREVO_API_KEY (recommended, 300 free emails/day over HTTPS port 443) or RESEND_API_KEY in environment variables.`
+    );
+  }
+
+  throw lastError || new Error("SMTP delivery failed");
 };
 
 /**
  * Build branded HTML markup for the 6-digit OTP verification email.
- * Uses email-safe table layouts, responsive digit boxes, and an inline CID brand logo.
+ * Uses email-safe table layouts, responsive digit boxes, and brand logo image.
  */
 export const buildOtpEmailHtml = ({
   otp,
@@ -196,10 +572,12 @@ export const buildOtpEmailHtml = ({
  * @param {string} purpose - "verification" | "login" | "forgot-password"
  */
 export const sendOtpEmail = async (to, otp, purpose = "verification") => {
-  const mailTransporter = getTransporter();
+  const hasBrevo = Boolean((process.env.BREVO_API_KEY || "").trim());
+  const hasResend = Boolean((process.env.RESEND_API_KEY || "").trim());
+  const smtpCreds = getSmtpCredentials();
 
-  // If no SMTP configured, log to console for development testing
-  if (!mailTransporter) {
+  // If no email provider is configured, log to console for development testing
+  if (!hasBrevo && !hasResend && !smtpCreds) {
     console.log(
       `\n=======================================================\n` +
       `[DEV EMAIL SIMULATION] To: ${to}\n` +
@@ -210,7 +588,7 @@ export const sendOtpEmail = async (to, otp, purpose = "verification") => {
     return {
       success: true,
       simulated: true,
-      message: "SMTP not configured. OTP logged to server console.",
+      message: "Email provider not configured. OTP logged to server console.",
     };
   }
 
@@ -219,43 +597,41 @@ export const sendOtpEmail = async (to, otp, purpose = "verification") => {
       ? "Reset Your RoseSparke Password - Security Code"
       : `Your RoseSparke Verification Code: ${otp}`;
 
-  const logoBuffer = getEmailLogoBuffer();
-  const htmlContent = buildOtpEmailHtml({
-    otp,
-    purpose,
-    subject,
-    logoSrc: logoBuffer ? `cid:${EMAIL_LOGO_CID}` : "",
-  });
+  const textContent = `Your RoseSparke verification code is: ${otp}\n\nThis 6-digit code will expire in 10 minutes.\nNever share this code with anyone.\n\n- RoseSparke Team`;
 
-  const attachments = logoBuffer
-    ? [
-        {
-          filename: "rosesparke-logo.png",
-          content: logoBuffer,
-          cid: EMAIL_LOGO_CID,
-          contentDisposition: "inline",
-          contentType: "image/png",
-        },
-      ]
-    : [];
+  const errors = [];
 
-  try {
-    const fromAddress = process.env.SMTP_FROM || `"RoseSparke" <${process.env.SMTP_USER || process.env.EMAIL_USER}>`;
-    const info = await mailTransporter.sendMail({
-      from: fromAddress,
-      to,
-      subject,
-      text: `Your RoseSparke verification code is: ${otp}\n\nThis 6-digit code will expire in 10 minutes.\nNever share this code with anyone.\n\n- RoseSparke Team`,
-      html: htmlContent,
-      attachments,
-    });
-    console.log(`[Email Sent] Delivered to ${to} (MessageId: ${info.messageId})`);
-    return { success: true, messageId: info.messageId };
-  } catch (error) {
-    console.error(`[Email Delivery Error] Failed to send to ${to}:`, error.message);
-    // Don't throw fatal error so authentication flow can still continue
-    return { success: false, error: error.message };
+  if (hasBrevo) {
+    try {
+      return await sendViaBrevoApi({ to, otp, purpose, subject, textContent });
+    } catch (error) {
+      console.error(`[Email Delivery Error][Brevo HTTPS] Failed to send to ${to}:`, error.message);
+      errors.push(`Brevo: ${error.message}`);
+    }
   }
+
+  if (hasResend) {
+    try {
+      return await sendViaResendApi({ to, otp, purpose, subject, textContent });
+    } catch (error) {
+      console.error(`[Email Delivery Error][Resend HTTPS] Failed to send to ${to}:`, error.message);
+      errors.push(`Resend: ${error.message}`);
+    }
+  }
+
+  if (smtpCreds) {
+    try {
+      return await sendViaSmtp({ to, otp, purpose, subject, textContent, creds: smtpCreds });
+    } catch (error) {
+      errors.push(`SMTP: ${error.message}`);
+    }
+  }
+
+  // Don't throw fatal error so authentication controller can respond cleanly with 502
+  return {
+    success: false,
+    error: errors.join(" | ") || "Email delivery failed",
+  };
 };
 
-export default { sendOtpEmail, buildOtpEmailHtml };
+export default { sendOtpEmail, buildOtpEmailHtml, parseFromAddress, resolvePublicLogoUrl };

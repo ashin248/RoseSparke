@@ -45,12 +45,16 @@ export function useHostCalls({
   const isDraggingPipRef = useRef(false);
   const dragOffsetRef = useRef({ x: 0, y: 0 });
   const handleTimeoutMissedCallRef = useRef(null);
+  const timeoutHandledCallIdRef = useRef(null);
+  const endIncomingCallRef = useRef(endIncomingCall);
+  endIncomingCallRef.current = endIncomingCall;
   const isEndingCallRef = useRef(false);
   const isAcceptingRef = useRef(false);
 
   useEffect(() => {
     isEndingCallRef.current = false;
     isAcceptingRef.current = false;
+    timeoutHandledCallIdRef.current = null;
     setLiveServerEarnings(null);
     serverStartTimeRef.current = null;
   }, [activeCallEvent?.callId]);
@@ -108,7 +112,7 @@ export function useHostCalls({
         earned: settledEarned !== null ? settledEarned : prev.earned,
         duration:
           settledDurationSec !== null
-            ? `${formatTimerDisplay(settledDurationSec)} mins`
+            ? formatTimerDisplay(settledDurationSec)
             : prev.duration,
       };
     });
@@ -179,8 +183,8 @@ export function useHostCalls({
     if (activeCallEvent?.status === "ringing") {
       const isOnline = Boolean(activeHost?.online ?? activeHost?.isOnline ?? false);
       if (!isOnline) {
-        if (endIncomingCall) endIncomingCall(activeHost?.id);
-        return;
+        endIncomingCallRef.current?.(activeHost?.id);
+        return undefined;
       }
 
       setRingingCountdown(30);
@@ -206,15 +210,7 @@ export function useHostCalls({
       }, 2200);
 
       ringingTimeoutIntervalRef.current = setInterval(() => {
-        setRingingCountdown((prev) => {
-          if (prev <= 1) {
-            if (handleTimeoutMissedCallRef.current) {
-              handleTimeoutMissedCallRef.current();
-            }
-            return 0;
-          }
-          return prev - 1;
-        });
+        setRingingCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
       }, 1000);
     } else {
       if (ringingIntervalRef.current) clearInterval(ringingIntervalRef.current);
@@ -239,7 +235,16 @@ export function useHostCalls({
         wakeLockSentinelRef.current = null;
       }
     };
-  }, [activeCallEvent?.status, activeHost?.online, activeHost?.isOnline, activeHost?.id, endIncomingCall]);
+  }, [activeCallEvent?.status, activeHost?.online, activeHost?.isOnline, activeHost?.id]);
+
+  // Trigger missed call timeout strictly outside state updater (React StrictMode safe)
+  useEffect(() => {
+    if (activeCallEvent?.status !== "ringing" || ringingCountdown !== 0) return;
+    const callKey = String(activeCallEvent?.callId || "ringing");
+    if (timeoutHandledCallIdRef.current === callKey) return;
+    timeoutHandledCallIdRef.current = callKey;
+    handleTimeoutMissedCallRef.current?.();
+  }, [activeCallEvent?.status, activeCallEvent?.callId, ringingCountdown]);
 
   // Live call timer counting seconds when connected (synced to serverStartTime when available)
   useEffect(() => {
@@ -285,7 +290,10 @@ export function useHostCalls({
         wakeLockSentinelRef.current = null;
       }
 
-      const callerId = activeCallEvent?.callerId || "user";
+      const callerId = activeCallEvent?.callerId || null;
+      if (!callerId) {
+        throw new Error("Caller identity missing for this incoming call.");
+      }
 
       if (answerWebRTCCall) {
         const answer = await answerWebRTCCall(
@@ -344,12 +352,14 @@ export function useHostCalls({
       wakeLockSentinelRef.current = null;
     }
 
-    const callerId = activeCallEvent?.callerId || "user";
-    hostSocket.rejectCall({
-      toCallerId: callerId,
-      callId: activeCallEvent?.callId || null,
-      reason: "Host is busy",
-    });
+    const callerId = activeCallEvent?.callerId || null;
+    if (callerId) {
+      hostSocket.rejectCall({
+        toCallerId: callerId,
+        callId: activeCallEvent?.callId || null,
+        reason: "Host is busy",
+      });
+    }
 
     if (cleanupCallWebRTC) {
       cleanupCallWebRTC();
@@ -416,7 +426,7 @@ export function useHostCalls({
       time: "Today, Just now",
       timestamp: nowIso,
       type: callType,
-      duration: `${durationFormatted} mins`,
+      duration: durationFormatted,
       durationSec: callSeconds,
       earnings: earned,
       status: "completed",
@@ -428,8 +438,10 @@ export function useHostCalls({
 
     // Signal call end to caller and finalize server session (when initiated locally)
     if (!isRemoteEnd) {
-      const callerId = activeCallEvent?.callerId || "user";
-      hostSocket.endCall({ to: callerId, callId });
+      const callerId = activeCallEvent?.callerId || null;
+      if (callerId || callId) {
+        hostSocket.endCall({ to: callerId, callId });
+      }
     }
 
     if (cleanupCallWebRTC) {
@@ -440,7 +452,9 @@ export function useHostCalls({
       endIncomingCall(activeHost?.id);
     }
 
-    playCoinPurchaseSound();
+    if (Number(earned) > 0) {
+      playCoinPurchaseSound();
+    }
     setCallSummaryModal({
       callId,
       callerName: newRecord.callerName,
@@ -458,38 +472,56 @@ export function useHostCalls({
     endIncomingCall,
   ]);
 
-  // PiP Dragging Handlers
+  // PiP Dragging Handlers (clamped within videoCardRef bounds)
   const handlePipMouseDown = useCallback((e) => {
     isDraggingPipRef.current = true;
+    const containerRect = videoCardRef.current?.getBoundingClientRect();
+    const relX = containerRect ? e.clientX - containerRect.left : e.clientX;
+    const relY = containerRect ? e.clientY - containerRect.top : e.clientY;
     dragOffsetRef.current = {
-      x: e.clientX - pipPosition.x,
-      y: e.clientY - pipPosition.y,
+      x: relX - pipPosition.x,
+      y: relY - pipPosition.y,
     };
   }, [pipPosition]);
 
   const handlePipTouchStart = useCallback((e) => {
     if (e.touches && e.touches[0]) {
       isDraggingPipRef.current = true;
+      const containerRect = videoCardRef.current?.getBoundingClientRect();
+      const relX = containerRect
+        ? e.touches[0].clientX - containerRect.left
+        : e.touches[0].clientX;
+      const relY = containerRect
+        ? e.touches[0].clientY - containerRect.top
+        : e.touches[0].clientY;
       dragOffsetRef.current = {
-        x: e.touches[0].clientX - pipPosition.x,
-        y: e.touches[0].clientY - pipPosition.y,
+        x: relX - pipPosition.x,
+        y: relY - pipPosition.y,
       };
     }
   }, [pipPosition]);
 
   useEffect(() => {
+    const clampToContainer = (clientX, clientY) => {
+      const containerRect = videoCardRef.current?.getBoundingClientRect();
+      const maxWidth = containerRect ? containerRect.width : window.innerWidth;
+      const maxHeight = containerRect ? containerRect.height : window.innerHeight;
+      const relX = containerRect ? clientX - containerRect.left : clientX;
+      const relY = containerRect ? clientY - containerRect.top : clientY;
+      const newX = Math.max(8, Math.min(Math.max(8, maxWidth - 116), relX - dragOffsetRef.current.x));
+      const newY = Math.max(56, Math.min(Math.max(56, maxHeight - 172), relY - dragOffsetRef.current.y));
+      setPipPosition({ x: newX, y: newY });
+    };
+
     const handleMouseMove = (e) => {
       if (!isDraggingPipRef.current) return;
-      const newX = Math.max(10, Math.min(window.innerWidth - 130, e.clientX - dragOffsetRef.current.x));
-      const newY = Math.max(65, Math.min(window.innerHeight - 190, e.clientY - dragOffsetRef.current.y));
-      setPipPosition({ x: newX, y: newY });
+      clampToContainer(e.clientX, e.clientY);
     };
 
     const handleTouchMove = (e) => {
       if (!isDraggingPipRef.current || !e.touches || !e.touches[0]) return;
-      const newX = Math.max(10, Math.min(window.innerWidth - 130, e.touches[0].clientX - dragOffsetRef.current.x));
-      const newY = Math.max(65, Math.min(window.innerHeight - 190, e.touches[0].clientY - dragOffsetRef.current.y));
-      setPipPosition({ x: newX, y: newY });
+      if (e.cancelable) e.preventDefault();
+      clampToContainer(e.touches[0].clientX, e.touches[0].clientY);
     };
 
     const handleMouseUp = () => {

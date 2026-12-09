@@ -1,5 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import adminApi, { adminTokenStorage } from "../../services/adminApi";
+import authApi from "../../services/authApi";
+import socketService from "../../services/socketService";
+import { clearIceConfigCache } from "../../services/webrtcService";
 import { isCrossOriginApi } from "../../utils/apiClient";
 import { DEFAULT_APP_AVATAR, resolveAvatarSrc } from "../../utils/imageUpload";
 import { clearLegacyAdminCredentials } from "../../utils/adminAuth";
@@ -28,6 +31,7 @@ export function useModerationActions({
   setBannedUsers,
   reportedUsers,
   setReportedUsers,
+  setPayoutLogs,
   adminSession,
   setAdminSession,
   authUser,
@@ -110,6 +114,21 @@ export function useModerationActions({
     clearLegacyAdminCredentials();
   }, []);
 
+  // Immediately clear React adminSession on any 401 from adminApi
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      adminAuthSeqRef.current += 1;
+      setAdminSession({ isAuthenticated: false, adminId: null });
+      setClients([]);
+      setReportedUsers([]);
+      if (setPayoutLogs) setPayoutLogs([]);
+      setBannedUsers([]);
+      setIsAdminAuthLoading(false);
+    };
+    window.addEventListener("rosesparke:admin-unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("rosesparke:admin-unauthorized", handleUnauthorized);
+  }, [setAdminSession, setClients, setReportedUsers, setPayoutLogs, setBannedUsers]);
+
   // Restore Admin session strictly from backend JWT/cookie when on /admin* or when an admin token exists
   useEffect(() => {
     let isMounted = true;
@@ -118,7 +137,7 @@ export function useModerationActions({
     async function restoreAdminSession() {
       const hasAdminToken = Boolean(adminTokenStorage.get());
       const pathname =
-        typeof window !== "undefined" ? window.location.pathname : "";
+        typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
       const isProtectedAdminRoute =
         pathname.startsWith("/admin") && pathname !== "/admin/login";
 
@@ -171,15 +190,20 @@ export function useModerationActions({
     (userId) => {
       if (!userId) return false;
       const idStr = String(userId);
+      if (authUser && String(authUser.id) === idStr && authUser.isBanned === true) {
+        return true;
+      }
       const inBannedList = (bannedUsers || []).some((u) => {
         if (typeof u === "object" && u !== null) {
           return (
-            String(u.id || u.userId || u.callerId) === idStr ||
-            String(u.ip) === idStr ||
-            String(u.session) === idStr
+            (u.id != null && String(u.id) === idStr) ||
+            (u.userId != null && String(u.userId) === idStr) ||
+            (u.callerId != null && String(u.callerId) === idStr) ||
+            (u.ip != null && String(u.ip) === idStr) ||
+            (u.session != null && String(u.session) === idStr)
           );
         }
-        return String(u) === idStr;
+        return u != null && String(u) === idStr;
       });
       const inClientList = (clients || []).some(
         (c) => String(c.id) === idStr && (c.isBanned || c.status === "banned")
@@ -189,7 +213,7 @@ export function useModerationActions({
       );
       return inBannedList || inClientList || inReportedList;
     },
-    [bannedUsers, clients, reportedUsers]
+    [authUser, bannedUsers, clients, reportedUsers]
   );
 
   // Check if a caller is blocked by a specific host
@@ -206,56 +230,7 @@ export function useModerationActions({
     [hosts, isUserBanned]
   );
 
-  // 1. Report Misconduct Incident & Auto-Block User
-  const reportUser = useCallback(
-    ({ hostId, hostName, userId, userName, reason, notes, callDuration, callType, severity }) => {
-      const idStr = String(userId || `user_${Date.now()}`);
-      const matchingClient = (clients || []).find(
-        (c) => String(c.id) === idStr || c.nickname === userName
-      );
-      const matchingHost = (hosts || []).find((h) => String(h.id) === String(hostId));
-
-      let reasonTag = "Other";
-      const lower = (reason || "").toLowerCase();
-      if (lower.includes("nudity") || lower.includes("indecency") || lower.includes("explicit")) {
-        reasonTag = "Nudity";
-      } else if (lower.includes("abuse") || lower.includes("harass") || lower.includes("verbal")) {
-        reasonTag = "Abusive Language";
-      } else if (lower.includes("underage") || lower.includes("minor")) {
-        reasonTag = "Underage Caller";
-      } else if (lower.includes("fraud") || lower.includes("policy")) {
-        reasonTag = "Fraud / Violation";
-      }
-
-      const incident = {
-        id: `rep_${Date.now()}`,
-        reportedByHostId: hostId || "anonymous",
-        hostName: hostName || matchingHost?.name || "Host",
-        hostAvatar: matchingHost?.image || matchingHost?.avatar || "",
-        userId: idStr,
-        userCode: matchingClient?.userCode || "",
-        userName: userName || matchingClient?.nickname || "Reported User",
-        userPhone: matchingClient?.phone || "",
-        userAvatar: DEFAULT_APP_AVATAR,
-        reason: reason || "Inappropriate behavior",
-        reasonTag,
-        notes: notes || "",
-        timestamp: "Today, Just now",
-        date: new Date().toISOString(),
-        callDuration: callDuration || "00:00",
-        callType: callType || "video",
-        severity: severity || "urgent",
-        status: "pending",
-        actionTimestamp: null,
-      };
-
-      setReportedUsers((prev) => [incident, ...prev]);
-      return incident;
-    },
-    [clients, hosts, setReportedUsers]
-  );
-
-  // 2. Admin Moderation: One-Click Permanent Ban
+  // 1. Admin Moderation: Permanent Ban
   const banUser = useCallback(
     async (userId, reason = "Severe Violations of Community Guidelines") => {
       if (!userId) return { success: false, message: "User ID is required." };
@@ -283,7 +258,7 @@ export function useModerationActions({
       setClients((prev) =>
         prev.map((c) =>
           String(c.id) === idStr
-            ? { ...c, isBanned: true, status: "banned", bannedReason: reason }
+            ? { ...c, isBanned: true, status: "banned", banReason: reason, bannedReason: reason }
             : c
         )
       );
@@ -306,10 +281,8 @@ export function useModerationActions({
         (String(authUser.id) === idStr ||
           (authUser.userCode && String(authUser.userCode).toUpperCase() === idStr.toUpperCase()))
       ) {
-        try {
-          localStorage.removeItem("rosesparke_auth_token");
-          localStorage.removeItem("rosesparke_auth_user");
-        } catch {}
+        await authApi.logout().catch(() => {});
+        socketService.resetSession();
         setAuthUser(null);
       }
 
@@ -321,7 +294,7 @@ export function useModerationActions({
     [authUser, setBannedUsers, setClients, setReportedUsers, setAuthUser]
   );
 
-  // 3. Admin Moderation: Freeze User Wallet (100% Backend-Authoritative)
+  // 2. Admin Moderation: Freeze User Wallet (100% Backend-Authoritative)
   const freezeUserWallet = useCallback(
     async (userId, reason = "Wallet frozen by Administrator") => {
       if (!userId) return { success: false, confiscatedCoins: 0, message: "User ID is required." };
@@ -362,7 +335,9 @@ export function useModerationActions({
       );
 
       if (authUser && String(authUser.id) === idStr) {
-        setAuthUser((prev) => (prev ? { ...prev, isWalletFrozen: true, frozenCoins: frozenCount } : prev));
+        setAuthUser((prev) =>
+          prev ? { ...prev, isWalletFrozen: true, frozenCoins: frozenCount } : prev
+        );
       }
 
       setReportedUsers((prev) =>
@@ -383,7 +358,7 @@ export function useModerationActions({
     [clients, authUser, setClients, setAuthUser, setReportedUsers]
   );
 
-  // 4. Admin Moderation: Unfreeze User Wallet (100% Backend-Authoritative)
+  // 3. Admin Moderation: Unfreeze User Wallet (100% Backend-Authoritative + clears frozen report status)
   const unfreezeUserWallet = useCallback(
     async (userId) => {
       if (!userId) return { success: false, message: "User ID is required." };
@@ -405,7 +380,9 @@ export function useModerationActions({
         };
       }
 
+      const actionTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const restoredCoins = res?.user?.coinBalance;
+
       setClients((prev) =>
         prev.map((c) => {
           if (String(c.id) === idStr) {
@@ -418,6 +395,19 @@ export function useModerationActions({
           }
           return c;
         })
+      );
+
+      setReportedUsers((prev) =>
+        prev.map((r) =>
+          String(r.userId) === idStr && r.status === "frozen"
+            ? {
+                ...r,
+                status: "resolved",
+                adminAction: "unfrozen",
+                actionTimestamp: `Today, ${actionTime}`,
+              }
+            : r
+        )
       );
 
       if (authUser && String(authUser.id) === idStr) {
@@ -438,10 +428,10 @@ export function useModerationActions({
 
       return { success: true };
     },
-    [authUser, setClients, setAuthUser, setUserBalance]
+    [authUser, setClients, setReportedUsers, setAuthUser, setUserBalance]
   );
 
-  // 5. Admin Moderation: Resolve / Dismiss Report
+  // 4. Admin Moderation: Resolve Report
   const resolveReport = useCallback(
     async (reportId, actionTaken = "Resolved by Administrator") => {
       if (!reportId) return { success: false, message: "Report ID is required." };
@@ -480,41 +470,7 @@ export function useModerationActions({
     [setReportedUsers]
   );
 
-  const dismissReport = useCallback(
-    (reportId) => {
-      return resolveReport(reportId);
-    },
-    [resolveReport]
-  );
-
-  // 6. Admin Moderation: Warn User (100% Backend-Authoritative)
-  const warnUser = useCallback(
-    async (reportId, actionTaken = "Official Warning Issued by Moderator") => {
-      if (!reportId) return { success: false, message: "Report ID is required." };
-      try {
-        const res = await adminApi.warnReport(reportId, actionTaken);
-        if (!res?.success) {
-          return {
-            success: false,
-            message: res?.message || "Failed to issue warning on server.",
-          };
-        }
-      } catch (err) {
-        return {
-          success: false,
-          message: err?.data?.message || err?.message || "Failed to issue warning on server.",
-        };
-      }
-
-      setReportedUsers((prev) =>
-        prev.map((r) => (String(r.id) === String(reportId) ? { ...r, status: "warned", actionTaken } : r))
-      );
-      return { success: true };
-    },
-    [setReportedUsers]
-  );
-
-  // 7. Admin Moderation: Unban User (Pardon)
+  // 5. Admin Moderation: Unban User (Pardon)
   const unbanUser = useCallback(
     async (userId) => {
       if (!userId) return { success: false, message: "User ID is required." };
@@ -562,7 +518,7 @@ export function useModerationActions({
     [setBannedUsers, setClients, setReportedUsers]
   );
 
-  // 8. Host Caller Block (Updates local host block list while backend /api/auth/block-user handles 3-strike platform bans)
+  // 6. Host Caller Block (Local cache update after backend /api/auth/block-user succeeds)
   const blockCaller = useCallback(
     ({ hostId, userId, reason = "Inappropriate behavior during call", autoBanned = false }) => {
       if (!userId) return { success: false, message: "Missing userId" };
@@ -598,14 +554,14 @@ export function useModerationActions({
         setClients((prev) =>
           prev.map((c) =>
             String(c.id) === idStr
-              ? { ...c, isBanned: true, status: "banned", bannedReason: reason }
+              ? { ...c, isBanned: true, status: "banned", banReason: reason, bannedReason: reason }
               : c
           )
         );
       }
 
       const targetHostId = hostId || activeCallEvent?.hostId;
-      if (releaseCallLock) {
+      if (releaseCallLock && targetHostId) {
         releaseCallLock(targetHostId);
       }
 
@@ -617,15 +573,16 @@ export function useModerationActions({
     [activeCallEvent, releaseCallLock, setBannedUsers, setHosts, setCurrentHost, setClients]
   );
 
-  // 9. Client Coins Management for Admin
+  // 7. Client Coins Management for Admin (only counts paid funding sources as purchased coins)
   const updateClientCoins = useCallback(
     async (clientId, newCoins, addedDelta, options = {}) => {
       if (!clientId) return { success: false, message: "Client ID is required." };
       const idStr = String(clientId);
       const amt = Math.max(0, Number(newCoins) || 0);
 
+      let res;
       try {
-        const res = await adminApi.updateClientCoins(idStr, amt, undefined, options);
+        res = await adminApi.updateClientCoins(idStr, amt, undefined, options);
         if (!res?.success) {
           return {
             success: false,
@@ -639,14 +596,16 @@ export function useModerationActions({
         };
       }
 
+      const isPaidFunding =
+        options?.fundingSource !== "promotional" && options?.fundingSource !== "reward_pool";
+
       setClients((prev) =>
         prev.map((c) => {
           if (String(c.id) === idStr) {
             const prevBalance = Number(c.coinBalance) || 0;
+            const serverPurchased = res?.client?.totalPurchasedCoins;
             const currentPurchased =
-              typeof c.totalPurchasedCoins === "number"
-                ? c.totalPurchasedCoins
-                : prevBalance + (Number(c.totalSpentCoins) || 0);
+              typeof c.totalPurchasedCoins === "number" ? c.totalPurchasedCoins : 0;
             const delta =
               addedDelta !== undefined
                 ? Math.max(0, Number(addedDelta) || 0)
@@ -654,7 +613,12 @@ export function useModerationActions({
             return {
               ...c,
               coinBalance: amt,
-              totalPurchasedCoins: currentPurchased + delta,
+              totalPurchasedCoins:
+                typeof serverPurchased === "number"
+                  ? serverPurchased
+                  : isPaidFunding
+                  ? currentPurchased + delta
+                  : currentPurchased,
             };
           }
           return c;
@@ -669,7 +633,7 @@ export function useModerationActions({
     [authUser, setClients, setUserBalance]
   );
 
-  // 10. Toggle Client Ban for Admin
+  // 8. Toggle Client Ban for Admin (surgical single-client rollback to avoid concurrent race clobbering)
   const toggleBanClient = useCallback(
     async (clientId, reason = "Suspended by Administrator") => {
       if (!clientId) {
@@ -677,9 +641,10 @@ export function useModerationActions({
       }
       const idStr = String(clientId);
       const currentClient = (clients || []).find((c) => String(c.id) === idStr);
-      const nextBanned = !currentClient?.isBanned;
-      const prevClients = clients;
-      const prevBanned = bannedUsers;
+      const prevBannedState = Boolean(currentClient?.isBanned);
+      const prevStatus = currentClient?.status || (prevBannedState ? "banned" : "active");
+      const prevReason = currentClient?.banReason ?? currentClient?.bannedReason ?? null;
+      const nextBanned = !prevBannedState;
 
       setClients((prev) =>
         prev.map((c) =>
@@ -689,6 +654,7 @@ export function useModerationActions({
                 isBanned: nextBanned,
                 status: nextBanned ? "banned" : "active",
                 banReason: nextBanned ? reason : null,
+                bannedReason: nextBanned ? reason : null,
               }
             : c
         )
@@ -703,54 +669,66 @@ export function useModerationActions({
         return list.filter((entry) => !matchesBannedEntry(entry, idStr));
       });
 
+      const rollbackSingle = () => {
+        setClients((prev) =>
+          prev.map((c) =>
+            String(c.id) === idStr
+              ? {
+                  ...c,
+                  isBanned: prevBannedState,
+                  status: prevStatus,
+                  banReason: prevReason,
+                  bannedReason: prevReason,
+                }
+              : c
+          )
+        );
+        setBannedUsers((prev) => {
+          const list = prev || [];
+          const exists = list.some((entry) => matchesBannedEntry(entry, idStr));
+          if (prevBannedState) {
+            return exists ? list : [...list, idStr];
+          }
+          return list.filter((entry) => !matchesBannedEntry(entry, idStr));
+        });
+      };
+
       try {
         const res = await adminApi.banClient(idStr, nextBanned, reason);
         if (!res?.success) {
-          setClients(prevClients);
-          setBannedUsers(prevBanned);
+          rollbackSingle();
           throw new Error(res?.message || "Failed to update client ban status on server.");
         }
         return { success: true, isBanned: nextBanned };
       } catch (err) {
-        setClients(prevClients);
-        setBannedUsers(prevBanned);
+        rollbackSingle();
         throw err;
       }
     },
-    [clients, bannedUsers, setClients, setBannedUsers]
+    [clients, setClients, setBannedUsers]
   );
 
-  // 11. Admin Authentication (100% backend-authoritative)
+  // 9. Admin Authentication (100% backend-authoritative)
   const loginAdmin = useCallback(
     async (usernameOrPassword, maybePassword) => {
-      if (
-        typeof usernameOrPassword === "object" &&
-        usernameOrPassword !== null &&
-        usernameOrPassword.verifiedByBackend === true
-      ) {
-        const session = {
-          isAuthenticated: true,
-          adminId: usernameOrPassword.adminId || "admin",
-          adminName: usernameOrPassword.adminName || "Administrator",
-          loginTime: new Date().toISOString(),
-        };
-        adminAuthSeqRef.current += 1;
-        setAdminSession(session);
-        setIsAdminAuthLoading(false);
-        return { success: true };
-      }
-
-      let username = "admin";
+      let username = "";
       let password = "";
 
       if (maybePassword !== undefined) {
-        username = String(usernameOrPassword || "").trim() || "admin";
+        username = String(usernameOrPassword || "").trim();
         password = String(maybePassword || "");
       } else if (typeof usernameOrPassword === "object" && usernameOrPassword !== null) {
-        username = String(usernameOrPassword.username || "").trim() || "admin";
+        username = String(usernameOrPassword.username || "").trim();
         password = String(usernameOrPassword.password || "");
       } else {
         password = String(usernameOrPassword || "");
+      }
+
+      if (!username) {
+        return {
+          success: false,
+          message: "Please enter your Admin Username.",
+        };
       }
 
       if (!password.trim()) {
@@ -766,7 +744,7 @@ export function useModerationActions({
           const session = {
             isAuthenticated: true,
             adminId: res?.admin?.id || username,
-            adminName: res?.admin?.name || "Administrator",
+            adminName: res?.admin?.name || username,
             loginTime: new Date().toISOString(),
           };
           adminAuthSeqRef.current += 1;
@@ -797,47 +775,6 @@ export function useModerationActions({
     [setAdminSession]
   );
 
-  const updateAdminPasswordStore = useCallback(async (currentPassword, newPassword, username) => {
-    if (
-      typeof currentPassword !== "string" ||
-      typeof newPassword !== "string" ||
-      !currentPassword.trim() ||
-      !newPassword.trim()
-    ) {
-      return {
-        success: false,
-        message: "Backend authentication is required to update admin password.",
-      };
-    }
-
-    try {
-      const res = username
-        ? await adminApi.changePassword(currentPassword.trim(), newPassword.trim(), username)
-        : await adminApi.changePassword(currentPassword.trim(), newPassword.trim());
-
-      if (!res || res.success === false) {
-        return {
-          success: false,
-          status: res?.status,
-          code: res?.code,
-          retryAfterSeconds: res?.retryAfterSeconds,
-          message: res?.message || "Failed to update admin password on server.",
-        };
-      }
-
-      clearLegacyAdminCredentials();
-      return res;
-    } catch (err) {
-      return {
-        success: false,
-        status: err?.status,
-        code: err?.code,
-        retryAfterSeconds: err?.retryAfterSeconds,
-        message: err?.data?.message || err?.message || "Failed to update admin password on server.",
-      };
-    }
-  }, []);
-
   const logoutAdmin = useCallback(async () => {
     try {
       await adminApi.logout?.();
@@ -845,31 +782,33 @@ export function useModerationActions({
       console.warn("[logoutAdmin] Backend logout error:", err);
     } finally {
       clearLegacyAdminCredentials();
+      socketService.resetSession();
+      clearIceConfigCache();
       adminAuthSeqRef.current += 1;
       setAdminSession({ isAuthenticated: false, adminId: null });
+      setClients([]);
+      setReportedUsers([]);
+      if (setPayoutLogs) setPayoutLogs([]);
+      setBannedUsers([]);
       setIsAdminAuthLoading(false);
     }
-  }, [setAdminSession]);
+  }, [setAdminSession, setClients, setReportedUsers, setPayoutLogs, setBannedUsers]);
 
   return {
     isAdminAuthLoading,
     syncAdminData,
     isUserBanned,
     isUserBlockedByHost,
-    reportUser,
     banUser,
     freezeUserWallet,
     unfreezeUserWallet,
     resolveReport,
-    dismissReport,
-    warnUser,
     unbanUser,
     blockCaller,
     updateClientCoins,
     toggleBanClient,
     loginAdmin,
     logoutAdmin,
-    updateAdminPassword: updateAdminPasswordStore,
   };
 }
 

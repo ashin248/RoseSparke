@@ -1,38 +1,37 @@
 
-import React from "react";
+import React, { useEffect } from "react";
 import {
   UserX,
   X,
   AlertTriangle,
   ShieldCheck,
-  Lock,
 } from "lucide-react";
 import { triggerHaptic } from "../../../utils/haptics";
 
 const BLOCK_REASONS = [
   {
     id: "nudity",
-    label: "Nudity Report (Indecent Exposure)",
+    label: "Nudity / Indecent Exposure",
     icon: "🔞",
     desc: "Inappropriate nudity or indecent exposure",
   },
   {
     id: "sexual_talking",
-    label: "Sexual Talking Report (Explicit Conversation)",
+    label: "Inappropriate Sexual Conduct",
     icon: "💬",
-    desc: "Explicit sexual talk or harassment",
+    desc: "Explicit sexual language or unwanted harassment",
   },
   {
     id: "abuse",
-    label: "Abuse / Harassment Report (Misconduct & Verbal Abuse)",
+    label: "Abuse / Verbal Harassment",
     icon: "🛡️",
-    desc: "Verbal insults or offensive language",
+    desc: "Verbal insults, threats, or offensive language",
   },
   {
     id: "underage",
     label: "Underage Caller (Appears to be a Minor)",
     icon: "🚫",
-    desc: "Caller appears to be a minor",
+    desc: "Caller appears to be under 18",
   },
   {
     id: "other",
@@ -51,11 +50,24 @@ export function BlockUserModal({
   setSelectedBlockReason,
   onConfirmBlock,
 }) {
+  useEffect(() => {
+    if (
+      showBlockConfirmModal &&
+      isAudioExperience &&
+      (selectedBlockReason === "nudity" ||
+        String(selectedBlockReason || "").toLowerCase().includes("nudity"))
+    ) {
+      setSelectedBlockReason?.("sexual_talking");
+    }
+  }, [showBlockConfirmModal, isAudioExperience, selectedBlockReason, setSelectedBlockReason]);
+
   if (!showBlockConfirmModal) return null;
 
   const reasons = BLOCK_REASONS.filter(
     (reason) => !isAudioExperience || reason.id !== "nudity"
   );
+
+  const hasActiveCaller = Boolean(activeCallEvent?.callerId);
 
   const handleClose = () => {
     setShowBlockConfirmModal?.(false);
@@ -69,7 +81,7 @@ export function BlockUserModal({
   };
 
   const handleConfirm = () => {
-    if (!selectedBlockReason || typeof onConfirmBlock !== "function") {
+    if (!hasActiveCaller || !selectedBlockReason || typeof onConfirmBlock !== "function") {
       return;
     }
 
@@ -81,12 +93,12 @@ export function BlockUserModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
       role="presentation"
       onClick={handleClose}
     >
       <div
-        className="max-w-sm w-full bg-[#0a0a14] border-2 border-rose-500/70 rounded-3xl p-5 space-y-3.5 shadow-2xl shadow-rose-950/80 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto"
+        className="max-w-sm w-full bg-[#0a0a14] border-2 border-rose-500/70 rounded-3xl p-5 space-y-3.5 shadow-2xl shadow-rose-950/80 max-h-[90vh] overflow-y-auto"
         role="dialog"
         aria-modal="true"
         aria-labelledby="block-user-modal-title"
@@ -105,7 +117,7 @@ export function BlockUserModal({
                 id="block-user-modal-title"
                 className="text-sm font-black text-white tracking-tight"
               >
-                Block & Disconnect Caller
+                Block &amp; Disconnect Caller
               </h3>
 
               <p className="text-[10px] text-gray-400 font-mono truncate">
@@ -138,8 +150,7 @@ export function BlockUserModal({
           </div>
 
           <p className="text-[10px] text-rose-200/80 leading-relaxed">
-            The active call will drop immediately. Caller will be
-            banned from calling you or viewing your profile.
+            The active call will end immediately and this caller will be blocked from reaching your account and flagged for Admin review.
           </p>
         </div>
 
@@ -195,28 +206,10 @@ export function BlockUserModal({
           </div>
         </div>
 
-        {/* Protection Badges */}
-        <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
-          <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 mx-auto mb-0.5" />
-            <span className="text-[9px] font-bold text-gray-300 block">
-              Token Ban
-            </span>
-          </div>
-
-          <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
-            <Lock className="w-3.5 h-3.5 text-purple-400 mx-auto mb-0.5" />
-            <span className="text-[9px] font-bold text-gray-300 block">
-              IP Lock
-            </span>
-          </div>
-
-          <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
-            <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 mx-auto mb-0.5" />
-            <span className="text-[9px] font-bold text-gray-300 block">
-              Protected
-            </span>
-          </div>
+        {/* Accurate Protection Summary */}
+        <div className="p-2 rounded-xl bg-white/5 border border-white/10 flex items-center gap-2 text-[10px] text-gray-300">
+          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>Account block applied immediately and logged for Trust &amp; Safety review.</span>
         </div>
 
         {/* Action Buttons */}
@@ -232,11 +225,11 @@ export function BlockUserModal({
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={!selectedBlockReason || typeof onConfirmBlock !== "function"}
+            disabled={!hasActiveCaller || !selectedBlockReason || typeof onConfirmBlock !== "function"}
             className="flex-1 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black text-xs shadow-lg shadow-rose-950/60 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100"
           >
             <UserX className="w-4 h-4" />
-            <span>Confirm & Block</span>
+            <span>Confirm &amp; Block</span>
           </button>
         </div>
       </div>

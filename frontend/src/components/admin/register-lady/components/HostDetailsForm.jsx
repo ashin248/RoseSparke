@@ -32,7 +32,7 @@ export default function HostDetailsForm({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label className="block text-xs font-semibold text-gray-300 mb-1.5">
-            Nickname<span className="text-red-500">*</span>
+            Nickname <span className="text-red-500">*</span>
           </label>
           <input
             type="text"
@@ -63,7 +63,7 @@ export default function HostDetailsForm({
 
       <div>
         <label className="block text-xs font-semibold text-gray-300 mb-1.5">
-          Mobile Number (India Only)<span className="text-red-500">*</span>
+          Mobile Number (India Only) <span className="text-red-500">*</span>
         </label>
         <div className="flex items-center bg-[#0b0b17] border border-[#23233b] focus-within:border-[#00f2fe]/60 rounded-xl px-4 py-3 gap-2.5 transition-colors">
           <div className="flex items-center gap-1.5 text-xs font-bold text-gray-200 font-mono shrink-0 pr-2.5 border-r border-white/10 select-none">

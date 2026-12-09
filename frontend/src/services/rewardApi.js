@@ -30,6 +30,10 @@ async function apiFetch(endpoint, options = {}) {
     data = { success: false, message: "Invalid server response format" };
   }
 
+  if (response.status === 401 && token) {
+    tokenStorage.clear();
+  }
+
   if (!response.ok || data?.success === false) {
     throw buildApiError(
       response,
@@ -46,7 +50,11 @@ export async function getRewards() {
 }
 
 export async function claimReward(rewardId) {
-  return apiFetch(`/${encodeURIComponent(rewardId)}/claim`, {
+  const cleanId = String(rewardId || "").trim();
+  if (!cleanId) {
+    throw new Error("Invalid reward ID.");
+  }
+  return apiFetch(`/${encodeURIComponent(cleanId)}/claim`, {
     method: "POST",
   });
 }

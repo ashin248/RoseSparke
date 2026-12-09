@@ -14,7 +14,6 @@ import {
 
 import { playCoinPurchaseSound } from "../utils/soundEffects";
 import { triggerHaptic } from "../utils/haptics";
-import { useRoseSparkeStore } from "../context/RoseSparkeStore";
 
 import {
   createPaymentOrder,
@@ -29,31 +28,20 @@ export default function PurchaseModal({
   onClose,
   onConfirmPurchase,
 }) {
-  const store = useRoseSparkeStore();
-
-  const currentUser =
-    store?.authUser ||
-    store?.currentUser ||
-    store?.clientSession ||
-    null;
-
-  const currentUserId =
-    currentUser?.id ||
-    currentUser?._id ||
-    null;
-
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingStage, setProcessingStage] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);
   const [verifiedBalance, setVerifiedBalance] = useState(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [showStatusCheck, setShowStatusCheck] = useState(false);
 
   const [serverOrder, setServerOrder] = useState(null);
-  const [isCreatingOrder, setIsCreatingOrder] = useState(false);
   const [isPollingStatus, setIsPollingStatus] = useState(false);
 
   const successRef = useRef(false);
   const successTimeoutRef = useRef(null);
+  const activeOrderRef = useRef(null);
+
+  const isProcessing = Boolean(processingStage);
 
   const packId = pack?.id;
   const packCoins = Number(pack?.coins);
@@ -66,68 +54,36 @@ export default function PurchaseModal({
     Number.isFinite(packPrice) &&
     packPrice > 0;
 
-  // Initialize a genuine server-generated Cashfree payment order.
   useEffect(() => {
-    let isMounted = true;
-
-    const initializeOrder = async () => {
-      if (!isValidPack) {
-        setErrorMessage("Invalid coin package.");
-        return;
-      }
-
-      setIsCreatingOrder(true);
-      setErrorMessage("");
-      setServerOrder(null);
-      setShowStatusCheck(false);
-
-      try {
-        const order = await createPaymentOrder({ packId });
-
-        if (!order?.orderId) {
-          throw new Error("The server did not return a valid payment order.");
-        }
-
-        if (isMounted) {
-          setServerOrder(order);
-        }
-      } catch (error) {
-        if (isMounted) {
-          setErrorMessage(
-            error?.message || "Unable to initialize payment session."
-          );
-        }
-      } finally {
-        if (isMounted) {
-          setIsCreatingOrder(false);
-        }
-      }
-    };
-
-    initializeOrder();
+    successRef.current = false;
+    activeOrderRef.current = null;
+    setIsSuccess(false);
+    setVerifiedBalance(null);
+    setServerOrder(null);
+    setShowStatusCheck(false);
+    setErrorMessage(isValidPack ? "" : "Invalid coin package.");
+    setProcessingStage("");
 
     loadCashfreeCheckoutScript().catch(() => {
       // Checkout availability is checked again when the user starts payment.
     });
 
     return () => {
-      isMounted = false;
       if (successTimeoutRef.current) {
         clearTimeout(successTimeoutRef.current);
+        successTimeoutRef.current = null;
       }
     };
   }, [packId, isValidPack]);
 
+  // Fail-closed server payment verification check
   const isServerConfirmedPaid = (result) => {
     if (!result?.success) return false;
     if (result.isPaid === false || result.verified === false) return false;
     const normalizedStatus = String(
       result?.order?.status || result?.orderStatus || result?.status || ""
     ).toUpperCase();
-    if (normalizedStatus) {
-      return normalizedStatus === "PAID" || result.isPaid === true;
-    }
-    return true;
+    return normalizedStatus === "PAID" || result.isPaid === true;
   };
 
   const handlePaymentSuccess = (result) => {
@@ -140,7 +96,7 @@ export default function PurchaseModal({
       setVerifiedBalance(result.newBalance);
     }
 
-    setIsProcessing(false);
+    setProcessingStage("");
     setIsPollingStatus(false);
     setShowStatusCheck(false);
     setIsSuccess(true);
@@ -148,24 +104,24 @@ export default function PurchaseModal({
     playCoinPurchaseSound();
     triggerHaptic([20, 80, 30]);
 
+    const confirmedResult = { ...result, success: true, isPaid: true };
     successTimeoutRef.current = setTimeout(() => {
-      onConfirmPurchase?.(pack, result);
+      onConfirmPurchase?.(pack, confirmedResult);
     }, 1500);
   };
 
-  // Genuine Cashfree Checkout v3 payment flow.
+  // Genuine Cashfree Checkout v3 payment flow (creates order on Pay click)
   const handleLaunchPaymentGateway = async () => {
-    if (isProcessing || isCreatingOrder || successRef.current) {
+    if (isProcessing || !isValidPack || successRef.current) {
       return;
     }
 
     triggerHaptic(15);
     setErrorMessage("");
-    setIsProcessing(true);
+    setProcessingStage("creating");
 
+    let activeOrder = activeOrderRef.current || serverOrder;
     try {
-      let activeOrder = serverOrder;
-
       if (!activeOrder?.orderId) {
         activeOrder = await createPaymentOrder({ packId });
 
@@ -173,30 +129,11 @@ export default function PurchaseModal({
           throw new Error("Unable to create a valid payment order.");
         }
 
+        activeOrderRef.current = activeOrder;
         setServerOrder(activeOrder);
       }
 
       if (!activeOrder.isLiveGateway) {
-        const isLocalDev =
-          import.meta.env.DEV &&
-          typeof window !== "undefined" &&
-          (window.location.hostname === "localhost" ||
-            window.location.hostname === "127.0.0.1");
-
-        if (isLocalDev && activeOrder.orderId?.startsWith("order_dev_")) {
-          const verification = await verifyPayment({
-            orderId: activeOrder.orderId,
-            paymentMethod: "Cashfree Dev Sandbox",
-            userId: currentUserId,
-          });
-
-          if (isServerConfirmedPaid(verification)) {
-            handlePaymentSuccess(verification);
-            return;
-          }
-          throw new Error(verification?.message || "Sandbox verification failed.");
-        }
-
         throw new Error(
           "Live payment gateway is not enabled. Please contact support."
         );
@@ -214,6 +151,7 @@ export default function PurchaseModal({
         );
       }
 
+      setProcessingStage("checkout");
       const cfMode =
         activeOrder.environment === "production" || activeOrder.cfMode === "production"
           ? "production"
@@ -230,14 +168,14 @@ export default function PurchaseModal({
           checkoutResult.error.message ||
             "Payment window closed before completion. If you already paid, check payment status below."
         );
-        setIsProcessing(false);
+        setProcessingStage("");
         return;
       }
 
+      setProcessingStage("verifying");
       const verification = await verifyPayment({
         orderId: activeOrder.orderId,
         paymentMethod: "Cashfree Checkout",
-        userId: currentUserId,
       });
 
       if (isServerConfirmedPaid(verification)) {
@@ -250,17 +188,18 @@ export default function PurchaseModal({
         );
       }
     } catch (error) {
-      setShowStatusCheck(Boolean(serverOrder?.orderId));
+      setShowStatusCheck(Boolean(activeOrder?.orderId || activeOrderRef.current?.orderId));
       setErrorMessage(
         error?.message || "Payment session error. Please try again."
       );
-      setIsProcessing(false);
+      setProcessingStage("");
     }
   };
 
   // Poll server for order status if Cashfree modal closed while payment was pending
   const handleCheckPaymentStatus = async () => {
-    if (!serverOrder?.orderId || isPollingStatus || successRef.current) {
+    const orderId = activeOrderRef.current?.orderId || serverOrder?.orderId;
+    if (!orderId || isPollingStatus || successRef.current) {
       return;
     }
 
@@ -269,7 +208,7 @@ export default function PurchaseModal({
     setErrorMessage("");
 
     try {
-      const result = await checkOrderStatus(serverOrder.orderId);
+      const result = await checkOrderStatus(orderId);
       const normalizedStatus = String(
         result?.order?.status || result?.orderStatus || result?.status || ""
       ).toUpperCase();
@@ -277,9 +216,16 @@ export default function PurchaseModal({
 
       if (isPaid) {
         handlePaymentSuccess({ ...result, success: true, isPaid: true });
-      } else if (normalizedStatus === "FAILED") {
+      } else if (
+        normalizedStatus === "FAILED" ||
+        normalizedStatus === "EXPIRED" ||
+        normalizedStatus === "CANCELLED"
+      ) {
+        activeOrderRef.current = null;
+        setServerOrder(null);
+        setShowStatusCheck(false);
         setErrorMessage(
-          "Payment failed or expired. Please start a new payment attempt."
+          "Payment failed or expired. Tap Pay below to start a fresh payment attempt."
         );
       } else {
         setErrorMessage(
@@ -296,15 +242,20 @@ export default function PurchaseModal({
   };
 
   const formatCoins = (value) => Number(value || 0).toLocaleString();
+  const formattedPrice = Number.isFinite(packPrice) ? packPrice.toLocaleString("en-IN") : "0";
   const displayBalance =
     verifiedBalance !== null
       ? verifiedBalance
-      : Number(currentBalance) + packCoins;
+      : Number(currentBalance);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-xl animate-in fade-in duration-200 select-none">
-      <div className="relative w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-[#0F0F22] border-t sm:border border-white/10 shadow-2xl p-5 text-white animate-in slide-in-from-bottom-5 duration-200 max-h-[92vh] overflow-y-auto">
-
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-xl select-none">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Purchase Coins"
+        className="relative w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-[#0F0F22] border-t sm:border border-white/10 shadow-2xl p-5 text-white max-h-[92vh] overflow-y-auto"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-white/10">
           <div className="flex items-center gap-2">
@@ -321,10 +272,10 @@ export default function PurchaseModal({
           <button
             type="button"
             onClick={() => {
-              if (isProcessing || isPollingStatus) return;
+              if (isProcessing || isPollingStatus || isSuccess) return;
               onClose?.();
             }}
-            disabled={isProcessing || isPollingStatus}
+            disabled={isProcessing || isPollingStatus || isSuccess}
             aria-label="Close purchase modal"
             className="w-7 h-7 rounded-full flex items-center justify-center text-gray-400 hover:text-white bg-white/5 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
@@ -334,7 +285,7 @@ export default function PurchaseModal({
 
         {/* Success Screen */}
         {isSuccess ? (
-          <div className="py-8 flex flex-col items-center text-center animate-in zoom-in-95 duration-200">
+          <div className="py-8 flex flex-col items-center text-center">
             <div className="w-16 h-16 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center text-emerald-400 mb-3 animate-bounce">
               <CheckCircle className="w-9 h-9" />
             </div>
@@ -344,7 +295,7 @@ export default function PurchaseModal({
             </h3>
 
             <p className="text-2xl font-black text-emerald-400 mt-1">
-              ₹{packPrice}
+              ₹{formattedPrice}
             </p>
 
             <div className="flex items-center gap-1.5 mt-2 px-3 py-1 rounded-full bg-gradient-to-r from-cyan-500/20 to-pink-500/20 border border-cyan-500/30">
@@ -355,9 +306,11 @@ export default function PurchaseModal({
               </p>
             </div>
 
-            <p className="text-[11px] text-gray-400 mt-2">
-              New Balance: {formatCoins(displayBalance)} coins
-            </p>
+            {verifiedBalance !== null && (
+              <p className="text-[11px] text-gray-400 mt-2">
+                New Balance: {formatCoins(displayBalance)} coins
+              </p>
+            )}
 
             <span className="text-[10px] text-emerald-400/90 mt-1 font-mono">
               Server Verification Successful
@@ -365,7 +318,6 @@ export default function PurchaseModal({
           </div>
         ) : (
           <div className="pt-3.5 space-y-4">
-
             {/* Package Summary */}
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-cyan-950/30 via-indigo-950/30 to-pink-950/30 border border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -395,7 +347,7 @@ export default function PurchaseModal({
                     </span>
 
                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30">
-                      ₹{packPrice}
+                      ₹{formattedPrice}
                     </span>
                   </div>
                 </div>
@@ -403,7 +355,7 @@ export default function PurchaseModal({
 
               <div className="text-right">
                 <span className="text-2xl font-black text-emerald-400">
-                  ₹{packPrice}
+                  ₹{formattedPrice}
                 </span>
 
                 <p className="text-[10px] text-gray-400">
@@ -439,7 +391,7 @@ export default function PurchaseModal({
             {errorMessage && (
               <div
                 role="alert"
-                className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2 animate-in fade-in"
+                className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
                 <span className="leading-snug">{errorMessage}</span>
@@ -447,7 +399,7 @@ export default function PurchaseModal({
             )}
 
             {/* Cashfree Checkout v3 Single Payment Flow */}
-            <div className="space-y-3.5 animate-in fade-in duration-150">
+            <div className="space-y-3.5">
               <div className="p-3 rounded-2xl bg-white/5 border border-white/5 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-gray-400">
@@ -467,27 +419,28 @@ export default function PurchaseModal({
               <button
                 type="button"
                 onClick={handleLaunchPaymentGateway}
-                disabled={
-                  isProcessing ||
-                  isCreatingOrder ||
-                  !isValidPack
-                }
+                disabled={isProcessing || !isValidPack}
                 className="w-full py-3.5 rounded-2xl font-bold text-white bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] hover:opacity-95 active:scale-[0.98] shadow-lg shadow-purple-900/40 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 text-sm"
               >
-                {isProcessing ? (
-                  <div className="flex items-center gap-2">
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Verifying with Server...</span>
-                  </div>
-                ) : isCreatingOrder ? (
+                {processingStage === "creating" ? (
                   <div className="flex items-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin" />
                     <span>Preparing Cashfree Order...</span>
                   </div>
+                ) : processingStage === "checkout" ? (
+                  <div className="flex items-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Completing Payment in Cashfree...</span>
+                  </div>
+                ) : processingStage === "verifying" ? (
+                  <div className="flex items-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Verifying Payment with Server...</span>
+                  </div>
                 ) : (
                   <>
                     <CreditCard className="w-4 h-4" />
-                    <span>Pay ₹{packPrice} via Cashfree</span>
+                    <span>Pay ₹{formattedPrice} via Cashfree</span>
                     <ArrowRight className="w-4 h-4 ml-1" />
                   </>
                 )}

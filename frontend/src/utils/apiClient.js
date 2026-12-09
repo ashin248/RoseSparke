@@ -14,7 +14,7 @@ function isLoopbackHost(host) {
 export function isLocalDevHost() {
   return (
     typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+    isLoopbackHost(window.location.hostname) &&
     window.location.port !== "5858"
   );
 }
@@ -97,7 +97,14 @@ export async function fetchApi(routePath, options = {}) {
 
   try {
     const res = await fetch(primaryUrl, fetchOptions);
-    if (res.status === 404 && isLocalDevHost() && primaryUrl !== fallbackUrl) {
+    // Only fall back on 404 if the response is NOT JSON from the backend (e.g. missing Vite proxy)
+    const contentType = res.headers?.get("content-type") || "";
+    if (
+      res.status === 404 &&
+      !contentType.includes("application/json") &&
+      isLocalDevHost() &&
+      primaryUrl !== fallbackUrl
+    ) {
       return await fetch(fallbackUrl, fetchOptions);
     }
     return res;

@@ -4,19 +4,25 @@ import {
   Unlock,
   Coins,
   CheckCircle2,
+  AlertTriangle,
   FileText,
   Eye,
   Phone,
   Video,
   Clock,
 } from "lucide-react";
-import { getReasonTagBadgeClass } from "../utils/reportFormatters";
+import {
+  getReasonTagBadgeClass,
+  getEffectiveReportStatus,
+  formatReportDuration,
+} from "../utils/reportFormatters";
 import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
 
 export default function ReportsTableRow({
   report,
   client,
   isLoadingDossier,
+  isModerating,
   onBanUser,
   onUnbanUser,
   onFreezeWallet,
@@ -25,9 +31,11 @@ export default function ReportsTableRow({
   onExportDossier,
   onInspectIncident,
 }) {
-  const isBanned = report.status === "banned" || Boolean(client?.isBanned);
-  const isFrozen = report.status === "frozen" || Boolean(client?.isWalletFrozen);
-  const isPending = report.status === "pending" && !isBanned;
+  const { isBanned, isFrozen, isPending, isWarned } = getEffectiveReportStatus(
+    report,
+    client
+  );
+  const formattedCoins = Number(client?.coinBalance ?? 0).toLocaleString();
 
   return (
     <tr
@@ -53,6 +61,11 @@ export default function ReportsTableRow({
             <Coins className="w-3 h-3 text-cyan-400" />
             <span>FROZEN</span>
           </span>
+        ) : isWarned ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/60 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300">
+            <AlertTriangle className="w-3 h-3 text-amber-400" />
+            <span>WARNED</span>
+          </span>
         ) : (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-300">
             <CheckCircle2 className="w-3 h-3 text-emerald-400" />
@@ -72,7 +85,7 @@ export default function ReportsTableRow({
           </div>
           <div>
             <div className="font-bold text-white text-xs">{report.hostName}</div>
-            <div className="text-[10px] text-pink-400 font-mono">Verified Creator</div>
+            <div className="text-[10px] text-pink-400 font-mono">Reporting Host</div>
           </div>
         </div>
       </td>
@@ -97,7 +110,7 @@ export default function ReportsTableRow({
           <div className="text-[11px] text-gray-400 pl-9 space-y-0.5">
             {report.userPhone && <div>📱 {report.userPhone}</div>}
             <div className="text-[10px] text-amber-400/90 font-mono">
-              Balance: 🪙 {client?.coinBalance ?? "0"} Coins
+              Balance: 🪙 {formattedCoins} Coins
             </div>
           </div>
         </div>
@@ -113,7 +126,7 @@ export default function ReportsTableRow({
               <Video className="w-3 h-3 text-purple-400" />
             )}
             <span className="capitalize">{report.callType || "Video"}</span>
-            <span>• {report.callDuration} mins</span>
+            <span>• {formatReportDuration(report.callDuration)}</span>
           </div>
 
           <div className="flex items-center gap-1 text-[11px] text-gray-400">
@@ -153,8 +166,9 @@ export default function ReportsTableRow({
           {!isBanned ? (
             <button
               type="button"
+              disabled={isModerating}
               onClick={(e) => onBanUser(report, e)}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-[11px] flex items-center gap-1 shadow-md shadow-rose-950/40 cursor-pointer active:scale-95 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-[11px] flex items-center gap-1 shadow-md shadow-rose-950/40 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               title="Permanently ban user, terminate session & block future logins"
             >
               <Ban className="w-3.5 h-3.5" />
@@ -163,8 +177,9 @@ export default function ReportsTableRow({
           ) : (
             <button
               type="button"
+              disabled={isModerating}
               onClick={(e) => onUnbanUser(report, e)}
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               title="Reverse ban & pardon user"
             >
               <Unlock className="w-3.5 h-3.5 text-emerald-400" />
@@ -176,8 +191,9 @@ export default function ReportsTableRow({
           {!isFrozen ? (
             <button
               type="button"
+              disabled={isModerating}
               onClick={(e) => onFreezeWallet(report, e)}
-              className="px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              className="px-2.5 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               title="Confiscate and freeze remaining coin balance"
             >
               <Coins className="w-3.5 h-3.5" />
@@ -186,8 +202,9 @@ export default function ReportsTableRow({
           ) : (
             <button
               type="button"
+              disabled={isModerating}
               onClick={(e) => onUnfreezeWallet(report, e)}
-              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               title="Restore and unfreeze coin balance"
             >
               <Unlock className="w-3.5 h-3.5 text-cyan-400" />
@@ -196,11 +213,12 @@ export default function ReportsTableRow({
           )}
 
           {/* Dismiss / Mark Resolved */}
-          {report.status !== "resolved" && (
+          {report.status !== "resolved" && report.status !== "dismissed" && (
             <button
               type="button"
+              disabled={isModerating}
               onClick={(e) => onResolveReport(report, e)}
-              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               title="Dismiss as false alarm or mark as resolved"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />

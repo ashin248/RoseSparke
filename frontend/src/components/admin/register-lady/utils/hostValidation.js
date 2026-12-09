@@ -1,7 +1,12 @@
 /**
  * Host Registration & Invitation Validation Utilities
- * Strictly enforces Indian mobile numbers, age limits, and PIN complexity.
+ * Strictly enforces Indian mobile numbers, age limits, payout format, and PIN complexity.
  */
+import {
+  IFSC_REGEX,
+  BANK_ACCOUNT_REGEX,
+  UPI_VPA_REGEX,
+} from "../../../../utils/payoutValidation";
 
 export function sanitizeDigits(val) {
   return String(val || "").replace(/\D/g, "");
@@ -13,8 +18,10 @@ export function validateIndianMobile(phone) {
 }
 
 export function validateAge(age) {
-  const num = Number(age);
-  return !isNaN(num) && num >= 18 && num <= 99;
+  const trimmed = String(age ?? "").trim();
+  if (!trimmed) return false;
+  const num = Number(trimmed);
+  return Number.isInteger(num) && num >= 18 && num <= 99;
 }
 
 export function validatePin(pin) {
@@ -22,14 +29,26 @@ export function validatePin(pin) {
   return clean.length >= 4 && clean.length <= 12;
 }
 
-export function validateHostRegistration({ name, age, phone, selectedLanguages, pin }) {
+export function validateHostRegistration({
+  name,
+  age,
+  phone,
+  selectedLanguages,
+  pin,
+  gpayNumber,
+  bankAccount,
+  ifsc,
+}) {
   const cleanName = String(name || "").trim();
   if (!cleanName) {
-    return { isValid: false, error: "Please enter the provider's Nickname." };
+    return { isValid: false, error: "Please enter the host's Nickname." };
   }
 
   if (!validateAge(age)) {
-    return { isValid: false, error: "Only providers aged 18 and above can be registered." };
+    return {
+      isValid: false,
+      error: "Age must be a whole number between 18 and 99.",
+    };
   }
 
   if (!validateIndianMobile(phone)) {
@@ -43,8 +62,43 @@ export function validateHostRegistration({ name, age, phone, selectedLanguages, 
     return { isValid: false, error: "Please select at least one language spoken." };
   }
 
+  const cleanUpi = String(gpayNumber || "").trim();
+  const cleanBank = String(bankAccount || "").trim();
+  const cleanIfsc = String(ifsc || "").trim().toUpperCase();
+
+  if (cleanUpi && !UPI_VPA_REGEX.test(cleanUpi)) {
+    return {
+      isValid: false,
+      error: "Please enter a valid UPI ID (e.g., name@okaxis) or leave it blank.",
+    };
+  }
+
+  if ((cleanBank && !cleanIfsc) || (!cleanBank && cleanIfsc)) {
+    return {
+      isValid: false,
+      error: "Please provide both Bank Account Number and Bank IFSC Code together.",
+    };
+  }
+
+  if (cleanBank && !BANK_ACCOUNT_REGEX.test(cleanBank)) {
+    return {
+      isValid: false,
+      error: "Bank account number must be 9 to 18 digits.",
+    };
+  }
+
+  if (cleanIfsc && !IFSC_REGEX.test(cleanIfsc)) {
+    return {
+      isValid: false,
+      error: "Please enter a valid 11-character Bank IFSC code (e.g., SBIN0001234).",
+    };
+  }
+
   if (!validatePin(pin)) {
-    return { isValid: false, error: "Please set a Security PIN of at least 4 digits." };
+    return {
+      isValid: false,
+      error: "Security PIN must be between 4 and 12 characters.",
+    };
   }
 
   return { isValid: true, error: null };

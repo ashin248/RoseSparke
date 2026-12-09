@@ -21,12 +21,13 @@ export function normalizeReward(reward) {
   }
 
   const coinsWon = Number(reward.coinsWon) || 0;
+  const isScratched = Boolean(reward.isScratched);
   return {
     ...reward,
     id,
     coinsWon,
-    isBetterLuck: Boolean(reward.isBetterLuck || coinsWon <= 0),
-    isScratched: Boolean(reward.isScratched),
+    isBetterLuck: isScratched ? Boolean(reward.isBetterLuck || coinsWon <= 0) : Boolean(reward.isBetterLuck),
+    isScratched,
     displayTime,
   };
 }

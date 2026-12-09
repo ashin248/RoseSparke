@@ -14,7 +14,7 @@ export default function RegistrationHeader() {
       </Link>
 
       <div className="px-4 py-1.5 rounded-full border border-[#ff2a85]/50 bg-[#ff2a85]/10 text-[#ff2a85] text-xs font-bold tracking-wider uppercase">
-        LADY ONBOARDING GATEWAY
+        HOST ONBOARDING GATEWAY
       </div>
     </div>
   );

@@ -20,8 +20,16 @@ export default function HostLogin() {
   const location = useLocation();
 
   const { loginHost, currentHost } = useRoseSparkeStore();
+  const hostStatusLower = String(currentHost?.status || "").toLowerCase();
   const isAuthenticatedHost = Boolean(
-    currentHost?.id && currentHost?.isApproved !== false
+    currentHost?.id &&
+      currentHost?.isApproved !== false &&
+      !currentHost?.isSuspended &&
+      !currentHost?.isBanned &&
+      !currentHost?.isDeleted &&
+      currentHost?.isActive !== false &&
+      hostStatusLower !== "suspended" &&
+      hostStatusLower !== "deleted"
   );
 
   const redirectPath =
@@ -182,7 +190,7 @@ export default function HostLogin() {
             {/* Heading */}
             <div className="text-center mb-6">
               <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight leading-tight">
-                Creator Sign In
+                Host Sign In
               </h1>
 
               <p className="text-xs sm:text-sm text-zinc-400 mt-2.5 leading-relaxed max-w-[340px] mx-auto">
@@ -195,7 +203,7 @@ export default function HostLogin() {
               <div
                 role="alert"
                 aria-live="assertive"
-                className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5 mb-4 animate-in fade-in duration-200"
+                className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2.5 mb-4"
               >
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <div>
@@ -333,7 +341,7 @@ export default function HostLogin() {
 
       {/* Footer */}
       <footer className="w-full py-4 text-center text-xs text-zinc-600">
-        RoseSparke Creator Network • Live Workstation Gateway
+        RoseSparke Host Network • Live Workstation Gateway
       </footer>
     </div>
   );

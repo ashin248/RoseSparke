@@ -138,7 +138,7 @@ export default function RegistrationForm({
           ) : (
             <>
               <User className="w-4 h-4" />
-              <span>Register &amp; Activate Service Lady</span>
+              <span>Register &amp; Activate Host</span>
             </>
           )}
         </button>

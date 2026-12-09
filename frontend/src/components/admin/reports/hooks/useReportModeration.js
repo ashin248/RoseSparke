@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useState, useCallback } from "react";
 import { useRoseSparkeStore } from "../../../../context/RoseSparkeStore";
 import {
   playAdminStepSound,
@@ -10,7 +10,7 @@ import {
 function notifyActionFailure(showNotification, message) {
   triggerAdminHaptic("error");
   playAdminErrorSound();
-  showNotification?.(message);
+  showNotification?.(message, "error");
 }
 
 export function useReportModeration(showNotification) {
@@ -22,151 +22,145 @@ export function useReportModeration(showNotification) {
     resolveReport,
   } = useRoseSparkeStore();
 
-  // Moderate: One-Click Permanent Ban
-  const handleBanUser = useCallback(
-    async (report, e) => {
-      if (e) e.stopPropagation();
+  const [pendingAction, setPendingAction] = useState(null);
+  const [isModerating, setIsModerating] = useState(false);
 
-      try {
-        const res = await banUser(
+  const requestAction = useCallback((type, report, e, onSuccess) => {
+    if (e) e.stopPropagation();
+    if (!report || isModerating) return;
+    triggerAdminHaptic("tap");
+    setPendingAction({ type, report, onSuccess });
+  }, [isModerating]);
+
+  const handleBanUser = useCallback(
+    (report, e, onSuccess) => requestAction("ban", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const handleUnbanUser = useCallback(
+    (report, e, onSuccess) => requestAction("unban", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const handleFreezeWallet = useCallback(
+    (report, e, onSuccess) => requestAction("freeze", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const handleUnfreezeWallet = useCallback(
+    (report, e, onSuccess) => requestAction("unfreeze", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const handleResolveReport = useCallback(
+    (report, e, onSuccess) => requestAction("resolve", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const cancelPendingAction = useCallback(() => {
+    if (isModerating) return;
+    setPendingAction(null);
+  }, [isModerating]);
+
+  const confirmPendingAction = useCallback(async () => {
+    if (!pendingAction?.report || isModerating) return false;
+
+    const { type, report, onSuccess } = pendingAction;
+    setIsModerating(true);
+
+    try {
+      let res = null;
+      if (type === "ban") {
+        res = await banUser(
           report.userId,
           report.reason || "Severe Misconduct Policy Violation"
         );
         if (res?.success === false) {
-          notifyActionFailure(
-            showNotification,
-            res?.message || res?.error || "Action failed"
-          );
-          return;
+          throw new Error(res?.message || res?.error || "Failed to ban user.");
         }
         triggerAdminHaptic("error");
         playAdminStepSound();
         showNotification?.(
-          `🚨 Permanent Ban Executed: User ${report.userName} (${report.userId}) flagged, session invalidated & future logins disallowed.`
+          `Permanent Ban executed for ${report.userName} (${report.userCode || report.userId}).`,
+          "success"
         );
-      } catch (err) {
-        notifyActionFailure(
-          showNotification,
-          `Failed to ban user: ${err?.message || "Unknown error"}`
-        );
-      }
-    },
-    [banUser, showNotification]
-  );
-
-  // Moderate: Unban User (Pardon / False Alarm)
-  const handleUnbanUser = useCallback(
-    async (report, e) => {
-      if (e) e.stopPropagation();
-
-      try {
-        const res = await unbanUser(report.userId);
+      } else if (type === "unban") {
+        res = await unbanUser(report.userId);
         if (res?.success === false) {
-          notifyActionFailure(
-            showNotification,
-            res?.message || res?.error || "Action failed"
-          );
-          return;
+          throw new Error(res?.message || res?.error || "Failed to unban user.");
         }
         triggerAdminHaptic("tap");
         playAdminSuccessSound();
         showNotification?.(
-          `✓ User ${report.userName} (${report.userId}) has been unbanned.`
+          `User ${report.userName} (${report.userCode || report.userId}) has been unbanned.`,
+          "success"
         );
-      } catch (err) {
-        notifyActionFailure(
-          showNotification,
-          `Failed to unban user: ${err?.message || "Unknown error"}`
-        );
-      }
-    },
-    [unbanUser, showNotification]
-  );
-
-  // Moderate: Freeze Coins / Wallet
-  const handleFreezeWallet = useCallback(
-    async (report, e) => {
-      if (e) e.stopPropagation();
-
-      try {
-        const res = await freezeUserWallet(report.userId);
+      } else if (type === "freeze") {
+        res = await freezeUserWallet(report.userId);
         if (res?.success === false) {
-          notifyActionFailure(
-            showNotification,
-            res?.message || res?.error || "Action failed"
-          );
-          return;
+          throw new Error(res?.message || res?.error || "Failed to freeze wallet.");
         }
         triggerAdminHaptic("tap");
         playAdminStepSound();
         showNotification?.(
-          `🧊 Wallet Frozen: Confiscated/Locked ${res?.confiscatedCoins ?? 0} Coins for User ${report.userName}.`
+          `Wallet frozen: locked ${Number(res?.confiscatedCoins ?? 0).toLocaleString()} coins for ${report.userName}.`,
+          "success"
         );
-      } catch (err) {
-        notifyActionFailure(
-          showNotification,
-          `Failed to freeze wallet: ${err?.message || "Unknown error"}`
-        );
-      }
-    },
-    [freezeUserWallet, showNotification]
-  );
-
-  // Moderate: Unfreeze Coins / Wallet
-  const handleUnfreezeWallet = useCallback(
-    async (report, e) => {
-      if (e) e.stopPropagation();
-
-      try {
-        const res = await unfreezeUserWallet(report.userId);
+      } else if (type === "unfreeze") {
+        res = await unfreezeUserWallet(report.userId);
         if (res?.success === false) {
-          notifyActionFailure(
-            showNotification,
-            res?.message || res?.error || "Action failed"
-          );
-          return;
+          throw new Error(res?.message || res?.error || "Failed to unfreeze wallet.");
         }
         triggerAdminHaptic("tap");
         playAdminSuccessSound();
-        showNotification?.(`✓ Wallet for ${report.userName} has been unfrozen.`);
-      } catch (err) {
-        notifyActionFailure(
-          showNotification,
-          `Failed to unfreeze wallet: ${err?.message || "Unknown error"}`
+        showNotification?.(
+          `Wallet for ${report.userName} has been unfrozen.`,
+          "success"
         );
-      }
-    },
-    [unfreezeUserWallet, showNotification]
-  );
-
-  // Moderate: Dismiss / Mark Resolved
-  const handleResolveReport = useCallback(
-    async (report, e) => {
-      if (e) e.stopPropagation();
-
-      try {
-        const res = await resolveReport(report.id);
+      } else if (type === "resolve") {
+        res = await resolveReport(report.id);
         if (res?.success === false) {
-          notifyActionFailure(
-            showNotification,
-            res?.message || res?.error || "Action failed"
-          );
-          return;
+          throw new Error(res?.message || res?.error || "Failed to resolve report.");
         }
         triggerAdminHaptic("success");
         playAdminSuccessSound();
-        showNotification?.(`✓ Incident report #${report.id} marked as resolved.`);
-      } catch (err) {
-        notifyActionFailure(
-          showNotification,
-          `Failed to resolve report: ${err?.message || "Unknown error"}`
+        showNotification?.(
+          `Incident report #${report.id} marked as resolved.`,
+          "success"
         );
       }
-    },
-    [resolveReport, showNotification]
-  );
+
+      setPendingAction(null);
+      if (typeof onSuccess === "function") {
+        onSuccess();
+      }
+      return true;
+    } catch (err) {
+      notifyActionFailure(
+        showNotification,
+        err?.message || "Moderation action failed."
+      );
+      setPendingAction(null);
+      return false;
+    } finally {
+      setIsModerating(false);
+    }
+  }, [
+    pendingAction,
+    isModerating,
+    banUser,
+    unbanUser,
+    freezeUserWallet,
+    unfreezeUserWallet,
+    resolveReport,
+    showNotification,
+  ]);
 
   return {
+    pendingAction,
+    isModerating,
+    cancelPendingAction,
+    confirmPendingAction,
     handleBanUser,
     handleUnbanUser,
     handleFreezeWallet,

@@ -28,12 +28,12 @@ export default function UserCard({
     user.servicePreference || user.serviceType || "Both"
   ).toLowerCase();
 
-  const isBoth =
-    rawPref.includes("both") ||
-    (!rawPref.includes("audio") && !rawPref.includes("video"));
+  const hasAudioPref = rawPref.includes("audio") || rawPref.includes("voice");
+  const hasVideoPref = rawPref.includes("video");
+  const isBoth = rawPref.includes("both") || (!hasAudioPref && !hasVideoPref);
 
-  const allowsAudio = isBoth || rawPref.includes("audio");
-  const allowsVideo = isBoth || rawPref.includes("video");
+  const allowsAudio = isBoth || hasAudioPref;
+  const allowsVideo = isBoth || hasVideoPref;
 
   const languages = Array.isArray(user.languages)
     ? user.languages.filter(Boolean).join(", ")
@@ -53,13 +53,13 @@ export default function UserCard({
     const callback = isAudio ? onVoiceCall : onVideoCall;
 
     if (isOffline) {
-      showToast?.(`${user.name || "User"} is currently offline.`, "warning");
+      showToast?.(`${user.name || "Host"} is currently offline.`, "warning");
       return;
     }
 
     if (!allowed) {
       showToast?.(
-        `${user.name || "User"} is currently accepting ${
+        `${user.name || "Host"} is currently accepting ${
           isAudio ? "Video" : "Audio"
         } calls only.`,
         "warning"

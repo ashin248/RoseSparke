@@ -20,15 +20,15 @@ import {
 import { playCallSound, playConnectedSound } from "../utils/soundEffects";
 import { triggerHaptic } from "../utils/haptics";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
-import { tokenStorage } from "../services/authApi";
+import { authApi } from "../services/authApi";
 import socketService from "../services/socketService";
 import { WebRTCManager } from "../services/webrtcService";
 import { DEFAULT_APP_AVATAR, resolveAvatarSrc } from "../utils/imageUpload";
-import { fetchApi } from "../utils/apiClient";
+import { GoldCoin } from "./CoinIcon";
+
 export default function CallModal({
   callData,
   customerBalance,
-  deductCallMinute: _deductCallMinute = null,
   releaseCallLock = null,
   showToast = null,
   onClose,
@@ -39,7 +39,7 @@ export default function CallModal({
 
   const store = useRoseSparkeStore();
 
-  const notify = showToast || store?.showToast;
+  const notify = showToast;
 
   const effectiveReleaseLock = releaseCallLock || store?.releaseCallLock;
   const screenProtectionEnabled = Boolean(store?.screenProtectionEnabled);
@@ -75,6 +75,8 @@ export default function CallModal({
   const [selectedReportReason, setSelectedReportReason] = useState(
     "Inappropriate behavior or explicit content"
   );
+
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
 
   // Live user camera states
 
@@ -177,9 +179,23 @@ export default function CallModal({
 
   const isFlippingCameraRef = useRef(false);
 
+  const isInitializingMediaRef = useRef(false);
+
+  const liveCoinsRef = useRef(liveCoins);
+
   const awaitingMediaRef = useRef(false);
 
   const mediaConnectedSentRef = useRef(false);
+
+  useEffect(() => {
+    liveCoinsRef.current = liveCoins;
+  }, [liveCoins]);
+
+  useEffect(() => {
+    if (!serverBalanceSyncedRef.current && Number.isFinite(Number(customerBalance))) {
+      setLiveCoins(Number(customerBalance));
+    }
+  }, [customerBalance]);
 
   useEffect(() => {
     isMutedRef.current = isMuted;
@@ -292,6 +308,7 @@ export default function CallModal({
 
   const initUserMedia = useCallback(
     async (facingMode = "user", { initiateCall = true } = {}) => {
+      if (isInitializingMediaRef.current) return;
       const activeUser = currentUserRef.current;
       const activeCallData = callDataRef.current;
       const callerId = activeUser?.id || activeUser?._id;
@@ -305,6 +322,8 @@ export default function CallModal({
         return;
       }
 
+      isInitializingMediaRef.current = true;
+      try {
       const abortBeforeConnect = (msg) => {
         if (endedRef.current) return;
         notifyRef.current?.(msg, "error");
@@ -512,6 +531,9 @@ export default function CallModal({
           abortBeforeConnect("Unable to establish call connection. Please try again.");
         }
       }
+      } finally {
+        isInitializingMediaRef.current = false;
+      }
     },
     [isVideo]
   );
@@ -547,7 +569,6 @@ export default function CallModal({
       isInitiator: true,
       callId: resolvedCallIdRef.current,
       onRemoteStream: (stream, track) => {
-        console.log("[WebRTC] Attached live remote stream from peer!");
         if (awaitingMediaRef.current && !endedRef.current) {
           signalMediaConnectedOnce();
         }
@@ -614,11 +635,10 @@ export default function CallModal({
     webrtcManagerRef.current = webrtc;
     // 3. Signaling Event Handlers
     const handleCallAccepted = (data) => {
-      console.log("[Signaling] Host accepted call via WebRTC:", data);
-      if (data.answer && webrtcManagerRef.current) {
+      if (data?.answer && webrtcManagerRef.current) {
         webrtcManagerRef.current.handleAnswer(data.answer);
       }
-      if (data.awaitingMedia === true) {
+      if (data?.awaitingMedia === true) {
         awaitingMediaRef.current = true;
         const alreadyLive =
           webrtcManagerRef.current?.pc?.connectionState === "connected" ||
@@ -636,7 +656,7 @@ export default function CallModal({
         }
         return;
       }
-      if (typeof data.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
+      if (typeof data?.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
         serverStartTimeRef.current = data.serverStartTime;
       }
       setCallState("connected");
@@ -647,13 +667,17 @@ export default function CallModal({
       }
     };
     const handleCallRejected = (data) => {
-      console.log("[Signaling] Host rejected call:", data);
       triggerHaptic([30, 80, 40]);
-      notifyRef.current?.(data.reason || "Host is busy or declined the call.", "warning");
-      terminateCallRef.current?.(false);
+      const reasonText = String(data?.reason || "");
+      const hostWasBusy =
+        data?.code === "HOST_BUSY" ||
+        reasonText.toLowerCase().includes("busy") ||
+        reasonText.toLowerCase().includes("another call");
+      notifyRef.current?.(reasonText || "Host is busy or declined the call.", "warning");
+      terminateCallRef.current?.(false, { wasHostBusy: hostWasBusy });
     };
     const handleIceCandidate = (data) => {
-      if (data.candidate && webrtcManagerRef.current) {
+      if (data?.candidate && webrtcManagerRef.current) {
         webrtcManagerRef.current.addIceCandidate(data.candidate);
       }
     };
@@ -668,22 +692,32 @@ export default function CallModal({
       }
     };
     const handleCallEnded = () => {
-      console.log("[Signaling] Host ended the call.");
       notifyRef.current?.("Host ended the call.", "info");
       terminateCallRef.current?.(false);
     };
     const handleCallUnavailable = (data) => {
-      notifyRef.current?.(
-        data?.message || data?.reason || "The host is unavailable. Please try again later.",
-        "warning"
-      );
-      terminateCallRef.current?.(false);
+      const msg = data?.message || data?.reason || "The host is unavailable. Please try again later.";
+      const hostWasBusy =
+        data?.code === "HOST_BUSY" ||
+        String(msg).toLowerCase().includes("busy") ||
+        String(msg).toLowerCase().includes("another call");
+      notifyRef.current?.(msg, "warning");
+      terminateCallRef.current?.(false, { wasHostBusy: hostWasBusy });
     };
     const handleForceDisconnect = (data) => {
-      console.warn("[CallModal] Server-authoritative disconnect received:", data?.reason);
-      notifyRef.current?.(data?.message || "Call ended: Insufficient balance.", "warning");
-      setIsExhausted(true);
-      terminateCallRef.current?.(true);
+      const isBalanceExhausted =
+        !data?.reason || data?.reason === "insufficient_balance";
+      notifyRef.current?.(
+        data?.message ||
+          (isBalanceExhausted
+            ? "Call ended: Insufficient balance."
+            : "Call ended by server."),
+        isBalanceExhausted ? "warning" : "error"
+      );
+      if (isBalanceExhausted) {
+        setIsExhausted(true);
+      }
+      terminateCallRef.current?.(isBalanceExhausted);
     };
     const handleBalanceUpdated = (data) => {
       serverBalanceSyncedRef.current = true;
@@ -745,7 +779,11 @@ export default function CallModal({
       }
     };
     const handleCallSettled = (data) => {
-      if (data?.callId && resolvedCallIdRef.current && data.callId !== resolvedCallIdRef.current) {
+      if (
+        data?.callId &&
+        resolvedCallIdRef.current &&
+        String(data.callId) !== String(resolvedCallIdRef.current)
+      ) {
         return;
       }
       serverBalanceSyncedRef.current = true;
@@ -922,8 +960,16 @@ export default function CallModal({
       notifyRef.current?.("Unable to switch camera. Restoring previous camera.", "warning");
       try {
         const restoreStream = await requestCameraStream(prevFacing);
+        if (endedRef.current) {
+          restoreStream.getTracks().forEach((track) => {
+            try {
+              track.stop();
+            } catch {}
+          });
+          return;
+        }
         const restoredTrack = restoreStream.getVideoTracks()[0];
-        if (restoredTrack && !endedRef.current) {
+        if (restoredTrack) {
           restoredTrack.enabled = !isCameraOffRef.current;
           const combined = new MediaStream([...existingAudioTracks, restoredTrack]);
           localStreamRef.current = combined;
@@ -937,6 +983,14 @@ export default function CallModal({
           }
           setCameraActive(true);
           setCameraError(false);
+        } else {
+          restoreStream.getTracks().forEach((track) => {
+            try {
+              track.stop();
+            } catch {}
+          });
+          setCameraActive(false);
+          setCameraError(true);
         }
       } catch {
         setCameraActive(false);
@@ -1018,15 +1072,18 @@ export default function CallModal({
         return current;
       });
     }, 1200);
-    // Call Timeout: If host does not explicitly answer within 45 seconds, notify caller and release line
-    // NO auto-accept: Call will ONLY connect when host manually taps "Accept" in host workstation!
+    // Call Timeout: If host does not explicitly answer within 45 seconds while still calling/ringing, release line
+    // Do NOT abort "connecting" state where host already accepted and ICE media is handshaking
     const noAnswerTimeout = setTimeout(() => {
-      if (!endedRef.current && callStateRef.current !== "connected") {
+      if (
+        !endedRef.current &&
+        (callStateRef.current === "calling" || callStateRef.current === "ringing")
+      ) {
         endedRef.current = true;
         triggerHaptic([30, 80, 40]);
         notifyRef.current?.("Host did not answer. Line freed.", "warning");
         cleanUpMediaStreams();
-        const hostId = callDataRef.current?.user?.id;
+        const hostId = callDataRef.current?.user?.id || callDataRef.current?.user?._id;
         if (!callLockReleasedRef.current && effectiveReleaseLockRef.current && hostId) {
           callLockReleasedRef.current = true;
           effectiveReleaseLockRef.current(hostId);
@@ -1039,13 +1096,21 @@ export default function CallModal({
       clearTimeout(ringTimer);
       clearTimeout(noAnswerTimeout);
     };
-  }, []);
+  }, [cleanUpMediaStreams]);
 
   // 2. Reactive listener for host answer event from central store
 
+  const activeCallEventId = store?.activeCallEvent?.callId;
   const activeCallStatus = store?.activeCallEvent?.status;
 
   useEffect(() => {
+    if (
+      activeCallEventId &&
+      resolvedCallIdRef.current &&
+      String(activeCallEventId) !== String(resolvedCallIdRef.current)
+    ) {
+      return;
+    }
     if (activeCallStatus === "connected" && callState !== "connected" && !endedRef.current) {
       setCallState("connected");
       if (!soundPlayedRef.current) {
@@ -1061,14 +1126,14 @@ export default function CallModal({
       notifyRef.current?.("Host is busy or declined the call.", "warning");
       terminateCallRef.current?.(false);
     }
-  }, [activeCallStatus, callState]);
+  }, [activeCallEventId, activeCallStatus, callState]);
 
   // Safeguard: Unload / Tab close listeners to release host lock immediately (mount-only so state transitions never abort the call)
 
   useEffect(() => {
-    const releaseConnectedHostLock = () => {
-      if (callStateRef.current === "connected" && !endedRef.current) {
-        const hostId = callDataRef.current?.user?.id;
+    const releaseActiveHostLock = () => {
+      if (!endedRef.current) {
+        const hostId = callDataRef.current?.user?.id || callDataRef.current?.user?._id;
         if (!callLockReleasedRef.current && effectiveReleaseLockRef.current && hostId) {
           callLockReleasedRef.current = true;
           effectiveReleaseLockRef.current(hostId);
@@ -1077,7 +1142,7 @@ export default function CallModal({
     };
     const handleUnload = () => {
       cleanUpMediaStreams();
-      releaseConnectedHostLock();
+      releaseActiveHostLock();
     };
     window.addEventListener("beforeunload", handleUnload);
     window.addEventListener("pagehide", handleUnload);
@@ -1085,7 +1150,7 @@ export default function CallModal({
       window.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("pagehide", handleUnload);
       cleanUpMediaStreams();
-      releaseConnectedHostLock();
+      releaseActiveHostLock();
     };
   }, [cleanUpMediaStreams]);
 
@@ -1146,7 +1211,7 @@ export default function CallModal({
         "Call setup information is incomplete. The call cannot continue.",
         "error"
       );
-      setIsExhausted(true);
+      terminateCallRef.current?.(false);
       return;
     }
     if (!hasStartedServerSessionRef.current && !awaitingMediaRef.current) {
@@ -1189,15 +1254,16 @@ export default function CallModal({
   // Function to terminate call and finalize server-synced coins & earnings summary
 
   const terminateCall = useCallback(
-    (exhausted = false) => {
-      if (endedRef.current && !exhausted) return;
+    (exhausted = false, { wasHostBusy = false } = {}) => {
+      if (endedRef.current) return;
       endedRef.current = true;
       triggerHaptic(15);
       // Clean up all camera and microphone media stream tracks & WebRTC connection
       cleanUpMediaStreams();
-      if (!callLockReleasedRef.current && callData?.user?.id && effectiveReleaseLock) {
+      const targetHostId = callData?.user?.id || callData?.user?._id;
+      if (!wasHostBusy && !callLockReleasedRef.current && targetHostId && effectiveReleaseLock) {
         callLockReleasedRef.current = true;
-        effectiveReleaseLock(callData.user.id);
+        effectiveReleaseLock(targetHostId);
       }
       const settled = settledSummaryRef.current;
       const isServerSynced = Boolean(settled || serverBalanceSyncedRef.current);
@@ -1225,6 +1291,10 @@ export default function CallModal({
       const startingBalance = Number.isFinite(Number(customerBalance))
         ? Number(customerBalance)
         : 0;
+      const fallbackRemaining =
+        typeof liveCoinsRef.current === "number" && Number.isFinite(liveCoinsRef.current)
+          ? liveCoinsRef.current
+          : startingBalance;
       const summary = {
         callId: resolvedCallId || null,
         user: callData?.user || null,
@@ -1249,8 +1319,9 @@ export default function CallModal({
         remainingBalance:
           typeof settled?.callerRemainingBalance === "number"
             ? settled.callerRemainingBalance
-            : startingBalance,
+            : fallbackRemaining,
         isExhausted: exhausted || isExhausted,
+        wasHostBusy,
         isConnected,
         alreadyDeducted: isServerSynced,
         serverSynced: isServerSynced,
@@ -1282,13 +1353,13 @@ export default function CallModal({
 
   useEffect(() => {
     if (isExhausted && !endedRef.current) {
-      endedRef.current = true;
       triggerHaptic([30, 80, 40]);
       const timer = setTimeout(() => {
         terminateCallRef.current?.(true);
       }, 1200);
       return () => clearTimeout(timer);
     }
+    return undefined;
   }, [isExhausted]);
 
   const handleEndCall = () => {
@@ -1297,32 +1368,50 @@ export default function CallModal({
 
   // Safety / Report handler
 
-  const handleReportAndEndCall = () => {
+  const handleReportAndEndCall = async () => {
+    if (isSubmittingReport) return;
+    setIsSubmittingReport(true);
     triggerHaptic([30, 80, 40]);
-    // Persist incident report to backend & trigger 3-Strike Rule check
-    try {
-      const token = tokenStorage.get();
-      fetchApi("/auth/report", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          reporterId: currentUser?.id || currentUser?._id,
-          reporterRole: "client",
-          reportedUserId: callData?.user?.id,
+
+    const reportedUserId = callData?.user?.id || callData?.user?._id;
+    let reportedSuccessfully = false;
+    let failureMessage = "";
+
+    if (reportedUserId) {
+      try {
+        const res = await authApi.reportIncident({
+          reportedUserId,
           reason: selectedReportReason,
           notes: `Live call report: ${selectedReportReason}`,
           callId: resolvedCallId || null,
-        }),
-      }).catch((err) => console.error("[Report API Error]:", err?.message || err));
-    } catch {}
-    notify?.("Incident reported. Call ended safely.", "info");
+        });
+        reportedSuccessfully = Boolean(res?.success !== false);
+        if (!reportedSuccessfully) {
+          failureMessage = res?.message || "Unable to submit incident report.";
+        }
+      } catch (err) {
+        failureMessage = err?.message || "Unable to submit incident report.";
+      }
+    } else {
+      failureMessage = "Host identifier unavailable for report submission.";
+    }
+
+    if (reportedSuccessfully) {
+      notify?.("Incident reported. Call ended safely.", "info");
+    } else {
+      notify?.(
+        `Call ended safely, but the report could not be saved: ${failureMessage}`,
+        "warning"
+      );
+    }
+
+    setIsSubmittingReport(false);
     setShowSafetyModal(false);
     terminateCall(false);
   };
+
+  const hostDisplayName = callData?.user?.name || "Host";
+  const hostAvatarSrc = resolveAvatarSrc(callData?.user?.image || callData?.user?.avatar);
 
   const modalContent = (
     <div className="fixed inset-0 w-screen h-[100dvh] z-[99999999] bg-[#070710] m-0 p-0 overflow-hidden flex flex-col justify-between select-none">
@@ -1341,15 +1430,29 @@ export default function CallModal({
           {/* Fullscreen Background Ambient Blur */}
           <div className="absolute inset-0 -z-10 overflow-hidden pointer-events-none">
             <img
-              src={resolveAvatarSrc(callData.user.image || callData.user.avatar)}
+              src={hostAvatarSrc}
               onError={(e) => {
+                e.currentTarget.onerror = null;
                 e.currentTarget.src = DEFAULT_APP_AVATAR;
               }}
-              alt={callData.user.name}
+              alt={hostDisplayName}
               className="w-full h-full object-cover filter blur-3xl opacity-30 scale-125"
             />
             <div className="absolute inset-0 bg-[#070710]/85" />
           </div>
+          {isMediaShielded && (
+            <div className="absolute inset-0 z-30 bg-black/98 backdrop-blur-[60px] flex flex-col items-center justify-center p-6 text-center select-none pointer-events-none">
+              <div className="w-16 h-16 rounded-full bg-violet-600/20 border border-violet-500/40 flex items-center justify-center mb-3 animate-pulse">
+                <EyeOff className="w-8 h-8 text-violet-400" />
+              </div>
+              <h3 className="text-base font-extrabold text-white tracking-wide">
+                Privacy Protection Active
+              </h3>
+              <p className="text-xs text-gray-400 mt-1 max-w-xs font-sans">
+                Call screen blanked while window is inactive. Return to resume.
+              </p>
+            </div>
+          )}
           {/* Top Bar: Safety Flag, Call Status, Timer & Mute Status */}
           <div className="pt-6 px-2 flex items-center justify-between z-10 w-full max-w-md mx-auto">
             {/* Safety / Report Flag Button */}
@@ -1376,8 +1479,9 @@ export default function CallModal({
                 {formatTime(duration)}
               </div>
               {isConnected && liveCoins !== null && (
-                <div className="mt-1 flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-amber-300">
-                  <span>🪙 {liveCoins}</span>
+                <div className="mt-1 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-amber-300">
+                  <GoldCoin className="w-3.5 h-3.5 shrink-0" />
+                  <span>{liveCoins.toLocaleString("en-IN")}</span>
                   {remainingSeconds !== null && (
                     <span className="text-gray-300 font-mono">
                       • ~{formatTime(remainingSeconds)} left
@@ -1422,11 +1526,12 @@ export default function CallModal({
               <div className="absolute -inset-4 rounded-full bg-cyan-500/20 blur-2xl animate-pulse" />
               <div className="relative w-44 h-44 rounded-full overflow-hidden border-4 border-cyan-400/50 shadow-2xl shadow-cyan-950">
                 <img
-                  src={resolveAvatarSrc(callData.user.image || callData.user.avatar)}
+                  src={hostAvatarSrc}
                   onError={(e) => {
+                    e.currentTarget.onerror = null;
                     e.currentTarget.src = DEFAULT_APP_AVATAR;
                   }}
-                  alt={callData.user.name}
+                  alt={hostDisplayName}
                   className={`w-full h-full object-cover transition-all duration-300 ${
                     isMediaShielded ? "filter blur-[60px] brightness-0 scale-105" : ""
                   }`}
@@ -1434,7 +1539,7 @@ export default function CallModal({
               </div>
             </div>
             <h2 className="mt-5 text-2xl font-bold text-white tracking-wide drop-shadow-md">
-              {callData.user.name}
+              {hostDisplayName}
             </h2>
             {isConnected && isReconnecting && (
               <span className="mt-2 px-3 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-[11px] text-amber-300 font-semibold animate-pulse">
@@ -1523,11 +1628,12 @@ export default function CallModal({
             {/* Avatar fallback displayed before stream attaches */}
             {!hasRemoteVideo && (
               <img
-                src={resolveAvatarSrc(callData.user.image || callData.user.avatar)}
+                src={hostAvatarSrc}
                 onError={(e) => {
+                  e.currentTarget.onerror = null;
                   e.currentTarget.src = DEFAULT_APP_AVATAR;
                 }}
-                alt={callData.user.name}
+                alt={hostDisplayName}
                 className={`w-full h-full object-cover filter brightness-95 contrast-105 scale-105 animate-[pulse_7s_ease-in-out_infinite] ${
                   isMediaShielded ? "blur-[60px] brightness-0" : ""
                 }`}
@@ -1537,7 +1643,7 @@ export default function CallModal({
           </div>
           {/* Anti-Screen Record & Mobile Notification Shade Blackout Shield */}
           {isMediaShielded && (
-            <div className="absolute inset-0 z-30 bg-black/98 backdrop-blur-[60px] flex flex-col items-center justify-center p-6 text-center select-none pointer-events-none animate-in fade-in duration-100">
+            <div className="absolute inset-0 z-30 bg-black/98 backdrop-blur-[60px] flex flex-col items-center justify-center p-6 text-center select-none pointer-events-none">
               <div className="w-16 h-16 rounded-full bg-violet-600/20 border border-violet-500/40 flex items-center justify-center mb-3 animate-pulse">
                 <EyeOff className="w-8 h-8 text-violet-400" />
               </div>
@@ -1590,14 +1696,15 @@ export default function CallModal({
             {/* Other Person's Name & Call Timer */}
             <div className="flex flex-col items-center justify-center text-center space-y-0.5">
               <span className="text-sm font-semibold text-white drop-shadow-md tracking-wide">
-                {callData.user.name}
+                {hostDisplayName}
               </span>
               <div className="px-3 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-xl font-mono font-bold tracking-widest text-white shadow-lg">
                 {formatTime(duration)}
               </div>
               {isConnected && liveCoins !== null && (
                 <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-amber-300 shadow">
-                  <span>🪙 {liveCoins}</span>
+                  <GoldCoin className="w-3 h-3 shrink-0" />
+                  <span>{liveCoins.toLocaleString("en-IN")}</span>
                   {remainingSeconds !== null && (
                     <span className="text-gray-200 font-mono">
                       • ~{formatTime(remainingSeconds)} left
@@ -1783,7 +1890,12 @@ export default function CallModal({
       )}
       {/* Safety & Incident Report Modal */}
       {showSafetyModal && (
-        <div className="fixed inset-0 z-[100000000] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-4 animate-in fade-in duration-200">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Safety and Incident Report"
+          className="fixed inset-0 z-[100000000] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-4"
+        >
           <div className="w-full max-w-sm rounded-2xl bg-[#0f0e1a] border border-white/15 p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
@@ -1792,12 +1904,15 @@ export default function CallModal({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-white">Safety & Incident Report</h3>
-                  <p className="text-[11px] text-gray-400">Host: {callData.user.name}</p>
+                  <p className="text-[11px] text-gray-400">Host: {hostDisplayName}</p>
                 </div>
               </div>
               <button
+                type="button"
+                disabled={isSubmittingReport}
                 onClick={() => setShowSafetyModal(false)}
-                className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-gray-400 hover:text-white transition-all cursor-pointer"
+                aria-label="Close safety report"
+                className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-gray-400 hover:text-white transition-all cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1811,13 +1926,15 @@ export default function CallModal({
                 "Inappropriate behavior or explicit content",
                 "Abusive language or verbal harassment",
                 "Commercial scam, extortion or fraud",
-                "Underage caller or safety concern",
+                "Underage host or safety concern",
                 "Host was not visible or static image",
               ].map((reasonOption) => {
                 const isSelected = selectedReportReason === reasonOption;
                 return (
                   <button
                     key={reasonOption}
+                    type="button"
+                    disabled={isSubmittingReport}
                     onClick={() => setSelectedReportReason(reasonOption)}
                     className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs transition-all flex items-center justify-between cursor-pointer ${
                       isSelected
@@ -1834,15 +1951,19 @@ export default function CallModal({
             {/* Modal Actions */}
             <div className="pt-2 flex flex-col gap-2">
               <button
+                type="button"
+                disabled={isSubmittingReport}
                 onClick={handleReportAndEndCall}
-                className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white text-xs font-semibold shadow-lg shadow-rose-950/50 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white text-xs font-semibold shadow-lg shadow-rose-950/50 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
               >
                 <ShieldAlert className="w-4 h-4" />
-                Report & End Call Safely
+                {isSubmittingReport ? "Submitting Report..." : "Report & End Call Safely"}
               </button>
               <button
+                type="button"
+                disabled={isSubmittingReport}
                 onClick={() => setShowSafetyModal(false)}
-                className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 text-xs font-medium transition-all cursor-pointer"
+                className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 text-xs font-medium transition-all cursor-pointer disabled:opacity-40"
               >
                 Cancel & Resume Call
               </button>

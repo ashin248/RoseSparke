@@ -47,7 +47,17 @@ const ROLE_TOKEN_KEYS = {
  */
 export function getSocketTokenForRole(role) {
   try {
-    const normalizedRole = String(role || "").trim().toLowerCase();
+    let normalizedRole = String(role || "").trim().toLowerCase();
+    if (!normalizedRole && typeof window !== "undefined") {
+      const path = String(window.location?.pathname || "").toLowerCase();
+      if (path.startsWith("/admin")) {
+        normalizedRole = "admin";
+      } else if (path.startsWith("/host")) {
+        normalizedRole = "host";
+      } else {
+        normalizedRole = "client";
+      }
+    }
     if (normalizedRole === "admin") {
       return typeof sessionStorage !== "undefined"
         ? sessionStorage.getItem(ROLE_TOKEN_KEYS.admin) || null
@@ -58,14 +68,7 @@ export function getSocketTokenForRole(role) {
         ? localStorage.getItem(ROLE_TOKEN_KEYS[normalizedRole]) || null
         : null;
     }
-    return (
-      (typeof localStorage !== "undefined" &&
-        (localStorage.getItem(ROLE_TOKEN_KEYS.client) ||
-          localStorage.getItem(ROLE_TOKEN_KEYS.host))) ||
-      (typeof sessionStorage !== "undefined" &&
-        sessionStorage.getItem(ROLE_TOKEN_KEYS.admin)) ||
-      null
-    );
+    return null;
   } catch {
     return null;
   }
@@ -132,29 +135,37 @@ class SocketService {
           role: this.currentUser?.role || null,
         }),
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
+      reconnectionDelayMax: 10000,
       timeout: 10000,
     });
 
     this.socket.on("connect", () => {
       this.isConnected = true;
       this.lastRegisteredKey = null;
-      console.log(`[Socket] Connected with ID: ${this.socket.id}`);
       if (this.currentUser) {
         this.register(this.currentUser);
       }
     });
 
-    this.socket.on("disconnect", (reason) => {
+    this.socket.on("disconnect", () => {
       this.isConnected = false;
       this.lastRegisteredKey = null;
-      console.log(`[Socket] Disconnected: ${reason}`);
     });
 
     this.socket.on("connect_error", (error) => {
-      console.warn(`[Socket Connection Error]`, error.message);
+      console.warn("[Socket Connection Error]", error.message);
     });
+
+    if (typeof window !== "undefined" && !this._onlineBound) {
+      this._onlineBound = true;
+      window.addEventListener("online", () => {
+        if (this.socket && this.socket.disconnected && this.currentUser) {
+          this.socket.connect();
+        }
+      });
+    }
 
     return this.socket;
   }

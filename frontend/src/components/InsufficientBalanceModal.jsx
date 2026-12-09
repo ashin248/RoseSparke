@@ -1,4 +1,3 @@
-
 import React from "react";
 import { AlertCircle, Coins, X } from "lucide-react";
 import { triggerHaptic } from "../utils/haptics";
@@ -13,8 +12,10 @@ export default function InsufficientBalanceModal({
   const { callPricing } = useRoseSparkeStore();
   const effectiveMinRequired =
     Number(minRequired) > 0
-      ? Number(minRequired)
+      ? Math.ceil(Number(minRequired))
       : Number(callPricing?.audioMinStartCoins) || 1;
+  const safeBalance = Math.max(0, Math.floor(Number(currentBalance) || 0));
+
   const handleBuy = () => {
     triggerHaptic(10);
     onClose?.();
@@ -27,9 +28,18 @@ export default function InsufficientBalanceModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl animate-in fade-in duration-200 select-none">
-      <div className="relative w-full max-w-sm rounded-3xl bg-[#0F0F22] border border-rose-500/30 shadow-2xl shadow-rose-950/40 p-6 text-center animate-in zoom-in-95 duration-200">
-        {/* Close Button */}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl select-none"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleCancel();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Insufficient Coins"
+        className="relative w-full max-w-sm rounded-3xl bg-[#0F0F22] border border-rose-500/30 shadow-2xl shadow-rose-950/40 p-6 text-center"
+      >
         <button
           type="button"
           onClick={handleCancel}
@@ -39,38 +49,34 @@ export default function InsufficientBalanceModal({
           <X className="w-5 h-5" />
         </button>
 
-        {/* Warning Icon */}
         <div className="w-16 h-16 mx-auto rounded-full bg-rose-500/20 border-2 border-rose-400 flex items-center justify-center text-rose-400 mb-4 shadow-lg shadow-rose-500/20">
           <AlertCircle className="w-8 h-8" />
         </div>
 
-        {/* Title */}
         <h3 className="text-xl font-bold text-white tracking-wide">
           Insufficient Coins
         </h3>
 
-        {/* Message */}
         <p className="text-sm text-gray-300 mt-2 leading-relaxed">
           You need at least{" "}
           <span className="font-bold text-amber-400">
-            {effectiveMinRequired > 0 ? `${effectiveMinRequired} coins` : "coins"}
+            {effectiveMinRequired.toLocaleString()}{" "}
+            {effectiveMinRequired === 1 ? "coin" : "coins"}
           </span>{" "}
           to connect this call.
         </p>
 
-        {/* Current Balance */}
         <div className="mt-4 p-3 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between text-xs">
-          <span className="text-gray-400">
-            Your current balance:
-          </span>
+          <span className="text-gray-400">Your current balance:</span>
 
           <div className="flex items-center gap-1.5 font-bold text-rose-300">
             <Coins className="w-4 h-4 text-amber-400" />
-            <span>{currentBalance} coins</span>
+            <span>
+              {safeBalance.toLocaleString()} {safeBalance === 1 ? "coin" : "coins"}
+            </span>
           </div>
         </div>
 
-        {/* Action Buttons */}
         <div className="mt-6 space-y-2.5">
           <button
             type="button"

@@ -1,13 +1,25 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ShieldAlert, LogOut, CheckCircle2 } from "lucide-react";
+import {
+  ArrowLeft,
+  ShieldAlert,
+  LogOut,
+  CheckCircle2,
+  AlertCircle,
+  X,
+} from "lucide-react";
 import { triggerHaptic } from "../../../../utils/haptics";
 
 export default function ReportsHeader({
   pendingCount,
   notice,
+  onDismissNotice,
   onSignOut,
 }) {
+  const noticeMessage = typeof notice === "string" ? notice : notice?.message;
+  const noticeType = typeof notice === "string" ? "success" : notice?.type || "success";
+  const isError = noticeType === "error";
+
   return (
     <>
       <header className="sticky top-0 z-40 bg-[#0d0d1a]/90 backdrop-blur-xl border-b border-white/10 px-4 sm:px-8 py-3.5 transition-all">
@@ -52,7 +64,7 @@ export default function ReportsHeader({
               to="/admin/clients-list"
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300 hover:text-white transition-all"
             >
-              <span>Clients List</span>
+              <span>Users Directory</span>
             </Link>
 
             <button
@@ -62,17 +74,39 @@ export default function ReportsHeader({
               title="Sign Out of Admin"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Exit</span>
+              <span className="hidden sm:inline">Sign Out</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Floating Flash Notice */}
-      {notice && (
-        <div className="fixed top-16 right-4 z-50 max-w-md p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/90 to-[#0F0F22]/90 backdrop-blur-xl border border-emerald-500/50 text-emerald-300 text-xs font-medium shadow-2xl flex items-center gap-2.5 animate-in slide-in-from-top-2 duration-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="leading-snug">{notice}</span>
+      {noticeMessage && (
+        <div
+          role={isError ? "alert" : "status"}
+          aria-live={isError ? "assertive" : "polite"}
+          className={`fixed top-16 right-4 z-50 max-w-md p-3.5 rounded-2xl backdrop-blur-xl border text-xs font-medium shadow-2xl flex items-center gap-2.5 ${
+            isError
+              ? "bg-rose-950/95 border-rose-500/50 text-rose-200"
+              : "bg-gradient-to-r from-emerald-950/90 to-[#0F0F22]/90 border-emerald-500/50 text-emerald-300"
+          }`}
+        >
+          {isError ? (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span className="leading-snug flex-1">{noticeMessage}</span>
+          {onDismissNotice && (
+            <button
+              type="button"
+              onClick={onDismissNotice}
+              aria-label="Dismiss notification"
+              className="text-white/60 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
     </>

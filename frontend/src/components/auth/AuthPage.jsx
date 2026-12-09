@@ -107,6 +107,7 @@ export default function AuthPage() {
     verifyUserOtp,
     sendUserOtp,
     loginWithGoogle,
+    logoutUser,
     checkNicknameAvailability,
   } = useRoseSparkeStore();
 
@@ -114,7 +115,7 @@ export default function AuthPage() {
     getGoogleOriginSupport();
   const canUseGoogleSignIn = isGoogleConfigured && isGoogleOriginSupported;
 
-  const initialMode = location.pathname.includes("register")
+  const initialMode = location.pathname.toLowerCase().includes("register")
     ? "register"
     : "login";
 
@@ -228,21 +229,26 @@ export default function AuthPage() {
     return () => clearTimeout(timer);
   }, [otpVerifyCooldown]);
 
-  const highlightTermsBox = useCallback((customMessage) => {
-    setTermsError(true);
-    setTermsShakeKey((prev) => prev + 1);
-    setError(
-      customMessage ||
-        "Please tick the Terms & Conditions checkbox below before registering."
-    );
-    triggerHaptic([20, 35]);
-    requestAnimationFrame(() => {
-      termsBoxRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
+  const highlightTermsBox = useCallback(
+    (customMessage) => {
+      setTermsError(true);
+      setTermsShakeKey((prev) => prev + 1);
+      setError(
+        customMessage ||
+          (mode === "login"
+            ? "Please tick the Terms & Conditions checkbox below before signing in."
+            : "Please tick the Terms & Conditions checkbox below before registering.")
+      );
+      triggerHaptic([20, 35]);
+      requestAnimationFrame(() => {
+        termsBoxRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
       });
-    });
-  }, []);
+    },
+    [mode]
+  );
 
   const highlightNicknameField = useCallback((message) => {
     setNicknameFieldError(message);
@@ -263,8 +269,6 @@ export default function AuthPage() {
       if (resetStep) {
         setStep("details");
         setOtp("");
-        setOtpSendCooldown(0);
-        setOtpVerifyCooldown(0);
       }
       if (!keepEmail) {
         setEmail("");
@@ -353,7 +357,7 @@ export default function AuthPage() {
       highlightNicknameField("Please wait a moment while we check nickname availability.");
       return false;
     }
-    if (nicknameStatus && nicknameStatus.available === false) {
+    if (nicknameStatus && nicknameStatus.available === false && !nicknameStatus.error) {
       highlightNicknameField(
         nicknameStatus.message || "This nickname is unavailable. Please choose another."
       );
@@ -914,15 +918,13 @@ export default function AuthPage() {
     triggerHaptic(10);
     setStep("details");
     setOtp("");
-    setOtpSendCooldown(0);
-    setOtpVerifyCooldown(0);
     setError("");
     setSuccessMsg("");
     setTimeout(() => emailInputRef.current?.focus(), 100);
   };
 
   const renderNicknameField = () => (
-    <div className="animate-in fade-in duration-200">
+    <div>
       <div className="flex items-center justify-between mb-2">
         <label
           htmlFor="auth-nickname"
@@ -943,12 +945,18 @@ export default function AuthPage() {
                 <Check className="w-2.5 h-2.5" />
                 Available
               </span>
+            ) : nicknameStatus?.error ? (
+              <span className="font-semibold text-amber-400">
+                Check unavailable
+              </span>
             ) : nicknameStatus?.available === false ? (
               <span className="font-semibold text-rose-400">
                 {nicknameStatus.code === "NICKNAME_RESERVED"
                   ? "Reserved word"
                   : nicknameStatus.code === "NICKNAME_INVALID"
-                  ? "3–20 chars only"
+                  ? nickname.length < 3 || nickname.length > 20
+                    ? "3–20 chars only"
+                    : "Letters, numbers, _ only"
                   : "Already taken"}
               </span>
             ) : null}
@@ -958,7 +966,7 @@ export default function AuthPage() {
 
       <div
         className={`bg-[#0c0c17] border rounded-xl px-4 py-3.5 flex items-center gap-3.5 transition-all ${
-          nicknameFieldError || nicknameStatus?.available === false
+          nicknameFieldError || (nicknameStatus?.available === false && !nicknameStatus?.error)
             ? "border-rose-500/80 ring-2 ring-rose-500/20"
             : nicknameStatus?.available === true
             ? "border-emerald-500/60 focus-within:border-emerald-400 focus-within:ring-2 focus-within:ring-emerald-500/20"
@@ -1060,7 +1068,11 @@ export default function AuthPage() {
       {termsError && !is18PlusAccepted && (
         <div className="mt-2 pt-2 border-t border-rose-500/25 flex items-center gap-1.5 text-[11px] font-semibold text-rose-300">
           <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-          <span>Tick the checkbox above to continue registering.</span>
+          <span>
+            {mode === "login"
+              ? "Tick the checkbox above to continue signing in."
+              : "Tick the checkbox above to continue registering."}
+          </span>
         </div>
       )}
     </div>
@@ -1089,13 +1101,22 @@ export default function AuthPage() {
         {authUser?.isBanned === true && (
           <div
             role="alert"
-            className="mb-4 p-3 rounded-xl bg-rose-600/15 border border-rose-500/40 flex items-start gap-2.5 text-xs text-rose-200"
+            className="mb-4 p-3 rounded-xl bg-rose-600/15 border border-rose-500/40 flex flex-col gap-2.5 text-xs text-rose-200"
           >
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <span>
-              Your account has been suspended for violating community guidelines:{" "}
-              <strong>{authUser.banReason || "Policy violation"}</strong>.
-            </span>
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>
+                Your account has been suspended for violating community guidelines:{" "}
+                <strong>{authUser.banReason || "Policy violation"}</strong>.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => logoutUser?.()}
+              className="self-end px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-[11px] font-semibold text-rose-100 cursor-pointer transition-colors"
+            >
+              Sign Out
+            </button>
           </div>
         )}
 
@@ -1132,7 +1153,7 @@ export default function AuthPage() {
         {error && (
           <div
             role="alert"
-            className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5 text-xs text-rose-300 animate-in fade-in duration-200"
+            className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5 text-xs text-rose-300"
           >
             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
             <div className="flex-1 leading-relaxed">
@@ -1155,7 +1176,7 @@ export default function AuthPage() {
         {successMsg && (
           <div
             role="status"
-            className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-2.5 text-xs text-emerald-300 animate-in fade-in duration-200"
+            className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-2.5 text-xs text-emerald-300"
           >
             <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             <span className="flex-1 leading-relaxed">{successMsg}</span>
@@ -1252,7 +1273,6 @@ export default function AuthPage() {
                       onChange={(event) => {
                         setEmail(event.target.value);
                         setOtp("");
-                        setOtpSendCooldown(0);
                         setError("");
                       }}
                       placeholder="name@example.com"
@@ -1312,6 +1332,7 @@ export default function AuthPage() {
                   <div className="w-full relative">
                     <div
                       ref={googleBtnRef}
+                      inert={isGoogleGuardActive ? "" : undefined}
                       className={`w-full min-h-[44px] flex items-center justify-center rounded-xl overflow-hidden bg-[#10101d] border border-[#252538] ${
                         isGoogleLoading ? "opacity-60 pointer-events-none" : ""
                       }`}
@@ -1380,7 +1401,7 @@ export default function AuthPage() {
               </>
             ) : (
               /* STEP 2: OTP VERIFICATION VIEW */
-              <div className="space-y-4 animate-in fade-in duration-200">
+              <div className="space-y-4">
                 {/* Locked Email Summary + Change Email button */}
                 <div className="p-3 rounded-2xl bg-[#0c0c17] border border-[#24243b] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
