@@ -78,6 +78,9 @@ export const validateProductionSecurityConfig = () => {
 const getJwtExpiresIn = () =>
   String(process.env.JWT_EXPIRES_IN || "").trim() || "7d";
 
+export const PENDING_GOOGLE_TOKEN_PURPOSE = "google_registration_pending";
+export const PENDING_GOOGLE_TOKEN_TTL_SECONDS = 15 * 60;
+
 /**
  * Generate a signed JWT token
  */
@@ -88,12 +91,61 @@ export const generateToken = (payload) => {
 };
 
 /**
- * Verify a JWT token
+ * Generate a short-lived (15-minute) signed pending token for Google OAuth profile completion.
+ * Explicitly scoped with `purpose: "google_registration_pending"` so it is never accepted as a session JWT.
+ */
+export const generatePendingGoogleToken = ({ email }) => {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  return jwt.sign(
+    {
+      purpose: PENDING_GOOGLE_TOKEN_PURPOSE,
+      email: cleanEmail,
+      emailVerified: true,
+    },
+    getJwtSecret(),
+    {
+      expiresIn: `${PENDING_GOOGLE_TOKEN_TTL_SECONDS}s`,
+    }
+  );
+};
+
+/**
+ * Verify a Google registration pending token, distinguishing expiration from invalid signatures.
+ */
+export const verifyPendingGoogleToken = (token) => {
+  if (!token || typeof token !== "string") {
+    return { valid: false, expired: false, payload: null };
+  }
+  try {
+    const decoded = jwt.verify(token, getJwtSecret());
+    if (
+      decoded?.purpose !== PENDING_GOOGLE_TOKEN_PURPOSE ||
+      typeof decoded?.email !== "string" ||
+      !decoded.email.trim() ||
+      decoded.emailVerified !== true
+    ) {
+      return { valid: false, expired: false, payload: null };
+    }
+    return { valid: true, expired: false, payload: decoded };
+  } catch (err) {
+    if (err?.name === "TokenExpiredError") {
+      return { valid: false, expired: true, payload: null };
+    }
+    return { valid: false, expired: false, payload: null };
+  }
+};
+
+/**
+ * Verify a JWT token (explicitly rejects pending registration tokens)
  */
 export const verifyToken = (token) => {
   const secret = getJwtSecret();
   try {
-    return jwt.verify(token, secret);
+    const decoded = jwt.verify(token, secret);
+    if (decoded?.purpose === PENDING_GOOGLE_TOKEN_PURPOSE) {
+      return null;
+    }
+    return decoded;
   } catch {
     return null;
   }
@@ -104,5 +156,9 @@ export default {
   isWeakAdminPassword,
   validateProductionSecurityConfig,
   generateToken,
+  generatePendingGoogleToken,
+  verifyPendingGoogleToken,
   verifyToken,
+  PENDING_GOOGLE_TOKEN_PURPOSE,
+  PENDING_GOOGLE_TOKEN_TTL_SECONDS,
 };

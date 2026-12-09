@@ -13,6 +13,8 @@ window.addEventListener("appinstalled", function () {
 // Register minimal network-first PWA service worker for standalone mobile installation
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", function () {
-    navigator.serviceWorker.register("/sw.js").catch(function () {});
+    navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .catch(function () {});
   });
 }

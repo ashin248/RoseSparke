@@ -10,8 +10,13 @@ import { Link } from "react-router-dom";
  * privacy information, account policies, and support details.
  */
 
-export default function TermsModal({ isOpen, onClose }) {
+export default function TermsModal({ isOpen, onClose, onAccept }) {
   if (!isOpen) return null;
+
+  const handleAgree = () => {
+    onAccept?.();
+    onClose?.();
+  };
 
   return (
     <div
@@ -255,7 +260,7 @@ export default function TermsModal({ isOpen, onClose }) {
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleAgree}
             className="px-5 py-2 rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 hover:opacity-95 text-white font-semibold text-xs transition-all cursor-pointer shadow-md shadow-rose-950/40"
           >
             I Understand &amp; Agree

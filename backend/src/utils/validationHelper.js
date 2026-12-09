@@ -5,6 +5,137 @@
  * controllers and Socket.IO handlers.
  */
 
+export const DEFAULT_CLIENT_AVATAR = "/rosesparke.logoMain.png";
+export const USER_CODE_REGEX = /^RSU-\d{6}$/;
+export const NICKNAME_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
+
+const RESERVED_NICKNAME_EXACT = new Set([
+  "admin",
+  "administrator",
+  "superadmin",
+  "support",
+  "helpdesk",
+  "rosesparke",
+  "rose_sparke",
+  "host",
+  "moderator",
+  "mod",
+  "staff",
+  "official",
+  "system",
+  "owner",
+  "root",
+  "team",
+  "security",
+  "grievance",
+  "billing",
+  "payment",
+  "payments",
+  "caller",
+  "rosesparke_caller",
+  "quick_caller",
+  "user",
+  "client",
+  "service",
+  "manager",
+  "operator",
+  "help",
+  "verified",
+]);
+
+const RESERVED_NICKNAME_SUBSTRINGS = [
+  "admin",
+  "support",
+  "rosesparke",
+  "moderator",
+  "official",
+  "superadmin",
+  "grievance",
+  "helpdesk",
+];
+
+const RESERVED_NICKNAME_TOKENS = new Set([
+  "admin",
+  "administrator",
+  "superadmin",
+  "support",
+  "helpdesk",
+  "rosesparke",
+  "host",
+  "moderator",
+  "mod",
+  "staff",
+  "official",
+  "system",
+  "owner",
+  "root",
+  "team",
+  "security",
+  "grievance",
+  "billing",
+  "payment",
+  "payments",
+  "verified",
+]);
+
+/**
+ * Escapes special RegExp characters in untrusted user input.
+ */
+export function escapeRegex(value) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Validates a client nickname for format and reserved impersonation keywords.
+ */
+export function validateNickname(rawValue) {
+  const clean = typeof rawValue === "string" ? rawValue.trim() : "";
+  if (!clean) {
+    return {
+      valid: false,
+      code: "NICKNAME_REQUIRED",
+      message: "Nickname is required to register.",
+    };
+  }
+  if (!NICKNAME_REGEX.test(clean)) {
+    return {
+      valid: false,
+      code: "NICKNAME_INVALID",
+      message: "Nickname must be 3–20 characters using only letters, numbers, and underscores.",
+    };
+  }
+
+  const lower = clean.toLowerCase();
+  const compact = lower.replace(/_/g, "");
+  const tokens = lower.split("_").filter(Boolean);
+
+  const isReserved =
+    RESERVED_NICKNAME_EXACT.has(lower) ||
+    RESERVED_NICKNAME_EXACT.has(compact) ||
+    RESERVED_NICKNAME_SUBSTRINGS.some((word) => compact.includes(word)) ||
+    tokens.some((token) => {
+      const strippedDigits = token.replace(/\d+$/, "");
+      return (
+        RESERVED_NICKNAME_TOKENS.has(token) ||
+        (strippedDigits.length > 0 && RESERVED_NICKNAME_TOKENS.has(strippedDigits))
+      );
+    });
+
+  if (isReserved) {
+    return {
+      valid: false,
+      code: "NICKNAME_RESERVED",
+      message: "This nickname is reserved and cannot be used. Please choose another.",
+    };
+  }
+
+  return {
+    valid: true,
+    nickname: clean,
+    nicknameLower: lower,
+  };
+}
+
 const SAFE_DATA_IMAGE_REGEX =
   /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_RELATIVE_PATH_REGEX = /^\/[a-zA-Z0-9_\-./]+$/;

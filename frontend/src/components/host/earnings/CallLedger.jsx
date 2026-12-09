@@ -198,25 +198,12 @@ export function CallLedger({
               >
                 {/* Caller Information */}
                 <div className="flex items-center gap-3 min-w-0">
-                  {call.callerAvatar ? (
-                    <img
-                      src={call.callerAvatar}
-                      alt={`${callerName}'s avatar`}
-                      loading="lazy"
-                      className="w-11 h-11 rounded-full object-cover ring-1 ring-white/15 shrink-0"
-                      onError={(event) => {
-                        event.currentTarget.onerror = null;
-                        event.currentTarget.src = DEFAULT_APP_AVATAR;
-                      }}
-                    />
-                  ) : (
-                    <div
-                      className="w-11 h-11 rounded-full bg-purple-950/80 border border-purple-500/30 ring-1 ring-white/15 shrink-0 flex items-center justify-center text-purple-300 font-bold text-sm"
-                      aria-hidden="true"
-                    >
-                      {String(callerName).charAt(0).toUpperCase() || "U"}
-                    </div>
-                  )}
+                  <img
+                    src={DEFAULT_APP_AVATAR}
+                    alt={`${callerName}'s avatar`}
+                    loading="lazy"
+                    className="w-11 h-11 rounded-full object-cover ring-1 ring-white/15 shrink-0"
+                  />
 
                   <div className="min-w-0">
                     <h4 className="text-sm font-bold text-white truncate">

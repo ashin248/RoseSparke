@@ -13,15 +13,19 @@ import {
   PlatformLedger,
   getMainLedger,
   computeAdminWithdrawableINR,
+  reserveRewardFundINR,
 } from "../models/PlatformLedger.js";
 import {
   callPricing,
   getSplitConfig,
+  COIN_TO_INR_RATIO,
   round2,
 } from "../config/pricing.js";
 import {
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
+  estimateCashfreePayoutFeeINR,
+  computeMaxAdminWithdrawableAfterFee,
   isValidIfsc,
   isValidBankAccount,
   isValidUpiVpa,
@@ -33,10 +37,40 @@ import {
   triggerPendingHostPayout,
   completePayoutAtomically,
   refundPayoutAtomically,
+  syncSinglePayoutStatusWithCashfree,
+  reconcileStuckProcessingPayouts,
 } from "../services/payoutService.js";
 import { generateEncryptedInviteToken } from "../utils/cryptoHelper.js";
 import { generateToken, isWeakAdminPassword } from "../utils/tokenGenerator.js";
-import { isSafeImageUrl, isValidPhoneNumber } from "../utils/validationHelper.js";
+import {
+  DEFAULT_CLIENT_AVATAR,
+  USER_CODE_REGEX,
+  isSafeImageUrl,
+  isValidPhoneNumber,
+} from "../utils/validationHelper.js";
+
+const getAdminActorIdentity = (req) =>
+  String(
+    req?.admin?._id ||
+      req?.admin?.id ||
+      req?.admin?.username ||
+      req?.user?.id ||
+      req?.user?._id ||
+      "admin"
+  );
+
+const sanitizeAdminClientPayload = (doc) => {
+  if (!doc) return null;
+  const obj = typeof doc.toJSON === "function" ? doc.toJSON() : { ...doc };
+  delete obj.email;
+  delete obj.password;
+  delete obj.tokenVersion;
+  delete obj.nicknameLower;
+  if (obj.role !== "admin") {
+    obj.avatar = DEFAULT_CLIENT_AVATAR;
+  }
+  return obj;
+};
 
 const getCookieOptions = () => ({
   httpOnly: true,
@@ -431,12 +465,21 @@ export const getIncome = async (req, res, next) => {
       : { $gte: startDate };
 
     const queryFilter = {
-      createdAt: createdAtFilter,
-      status: { $in: ["completed", "interrupted"] },
-      $or: [
-        { isSettled: true },
-        { isSettled: { $exists: false } },
-        { status: "completed" },
+      $and: [
+        {
+          $or: [
+            { settledAt: createdAtFilter },
+            { settledAt: null, createdAt: createdAtFilter },
+          ],
+        },
+        { status: { $in: ["completed", "interrupted"] } },
+        {
+          $or: [
+            { isSettled: true },
+            { isSettled: { $exists: false } },
+            { status: "completed" },
+          ],
+        },
       ],
     };
 
@@ -526,6 +569,20 @@ export const getIncome = async (req, res, next) => {
     let cashfreeFeesActual = 0;
     let clientDepositNet = 0;
 
+    const depositUserObjectIds = Array.from(
+      new Set(
+        payments
+          .map((p) => String(p.userId || "").trim())
+          .filter((id) => mongoose.isValidObjectId(id))
+      )
+    );
+    const depositUsers = depositUserObjectIds.length
+      ? await User.find({ _id: { $in: depositUserObjectIds } })
+          .select("_id userCode nickname")
+          .lean()
+      : [];
+    const depositUserMap = new Map(depositUsers.map((u) => [String(u._id), u]));
+
     const depositTransactions = payments.map((p) => {
       const gross = round2(p.amount || 0);
       const hasExplicitNetOrReconciled =
@@ -549,9 +606,18 @@ export const getIncome = async (req, res, next) => {
       cashfreeFeesActual += fee;
       clientDepositNet += net;
 
+      const rawUserId = String(p.userId || "").trim();
+      const matchedDepositUser = depositUserMap.get(rawUserId);
+      const safeUserDisplay =
+        matchedDepositUser?.userCode ||
+        matchedDepositUser?.nickname ||
+        (rawUserId && !rawUserId.includes("@") ? rawUserId : "Client");
+
       return {
         id: p.orderId,
-        user: p.userId || "User",
+        user: safeUserDisplay,
+        userCode: matchedDepositUser?.userCode || null,
+        userNickname: matchedDepositUser?.nickname || null,
         pack: `Package (${p.coins} coins)`,
         amount: `₹${gross}`,
         grossAmount: gross,
@@ -636,6 +702,29 @@ export const getIncome = async (req, res, next) => {
 
     const adminWithdrawableINR = computeAdminWithdrawableINR(mainLedger);
     const { masked: maskedAdminPayoutAccount } = getResolvedAdminPayoutAccount(mainLedger);
+    const adminTransferMode =
+      maskedAdminPayoutAccount.preferredMethod === "upi" && maskedAdminPayoutAccount.hasUpiId
+        ? "upi"
+        : "imps";
+    const maxSafeAdminWithdrawINR = computeMaxAdminWithdrawableAfterFee(
+      adminWithdrawableINR,
+      adminTransferMode
+    );
+    const estimatedAdminTransferFeeINR = estimateCashfreePayoutFeeINR(
+      maxSafeAdminWithdrawINR || getPayoutMinAmount(),
+      adminTransferMode
+    );
+    const settlementVarianceINR = round2(Number(mainLedger?.settlementVarianceINR) || 0);
+    const unrecoveredRefundsINR = round2(Number(mainLedger?.unrecoveredRefundsINR) || 0);
+    const payoutLiquidityAlert = mainLedger?.payoutLiquidityAlert?.active
+      ? {
+          active: true,
+          message: mainLedger.payoutLiquidityAlert.message || "",
+          payoutId: mainLedger.payoutLiquidityAlert.payoutId || null,
+          amountINR: round2(Number(mainLedger.payoutLiquidityAlert.amountINR) || 0),
+          triggeredAt: mainLedger.payoutLiquidityAlert.triggeredAt || null,
+        }
+      : { active: false, message: "", payoutId: null, amountINR: 0, triggeredAt: null };
     const sanitizedLedger = mainLedger
       ? {
           ...mainLedger,
@@ -656,6 +745,12 @@ export const getIncome = async (req, res, next) => {
       cashfreeFeesTotal,
       unspentUserWalletLiabilityINR,
       adminWithdrawableINR,
+      maxSafeAdminWithdrawINR,
+      adminTransferMode,
+      estimatedAdminTransferFeeINR,
+      settlementVarianceINR,
+      unrecoveredRefundsINR,
+      payoutLiquidityAlert,
       totalAdminEarnedINR: round2(Number(mainLedger?.totalAdminEarnedINR) || 0),
       totalAdminWithdrawnINR: round2(Number(mainLedger?.totalAdminWithdrawnINR) || 0),
       totalAdminPendingWithdrawINR: round2(Number(mainLedger?.totalAdminPendingWithdrawINR) || 0),
@@ -1235,7 +1330,8 @@ export const getClients = async (req, res, next) => {
     const filter = req.query.includeDeleted === "true"
       ? { role: "client" }
       : { role: "client", isDeleted: { $ne: true } };
-    const clientDocs = await User.find(filter).sort({ createdAt: -1 });
+    // Privacy enforcement: NEVER return user email addresses in bulk Admin client listings.
+    const clientDocs = await User.find(filter).select("-email").sort({ createdAt: -1 });
     const clientIds = clientDocs.map((c) => String(c._id));
 
     const [callTxs, paidOrders] = clientIds.length
@@ -1266,7 +1362,7 @@ export const getClients = async (req, res, next) => {
     }
 
     const clients = clientDocs.map((doc) => {
-      const clientObj = doc.toJSON();
+      const clientObj = sanitizeAdminClientPayload(doc);
       const uid = String(doc._id);
       const userCalls = callsByClient.get(uid) || [];
       const userOrders = ordersByClient.get(uid) || [];
@@ -1347,19 +1443,42 @@ export const getClients = async (req, res, next) => {
   }
 };
 
+const resolveAdminTargetUser = async (userId, { includeTokenVersion = false } = {}) => {
+  if (!userId) return null;
+  const clean = String(userId).trim();
+  if (!clean) return null;
+  const selectSpec = includeTokenVersion ? "+tokenVersion" : undefined;
+
+  if (mongoose.isValidObjectId(clean)) {
+    const q = User.findById(clean);
+    const byId = selectSpec ? await q.select(selectSpec) : await q;
+    if (byId) return byId;
+  }
+
+  const upper = clean.toUpperCase();
+  if (USER_CODE_REGEX.test(upper)) {
+    const q = User.findOne({ userCode: upper });
+    const byCode = selectSpec ? await q.select(selectSpec) : await q;
+    if (byCode) return byCode;
+  }
+
+  const q = User.findOne({
+    $or: [
+      { userCode: upper },
+      { email: clean.toLowerCase() },
+      { nicknameLower: clean.toLowerCase() },
+      { nickname: clean },
+    ],
+  });
+  return selectSpec ? await q.select(selectSpec) : await q;
+};
+
 export const updateClientCoins = async (req, res, next) => {
   try {
     const { userId } = req.params;
-    const { coinBalance, adjustment, netAmountINR } = req.body;
+    const { coinBalance, adjustment, netAmountINR, fundingSource } = req.body;
 
-    let user = null;
-    if (mongoose.isValidObjectId(userId)) {
-      user = await User.findById(userId);
-    }
-    if (!user) {
-      user = await User.findOne({ $or: [{ email: userId.toLowerCase().trim() }, { nickname: userId }] });
-    }
-
+    const user = await resolveAdminTargetUser(userId);
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
 
     const prevCoins = Math.max(0, Number(user.coinBalance) || 0);
@@ -1394,6 +1513,11 @@ export const updateClientCoins = async (req, res, next) => {
       });
     }
 
+    const addedCoins = user.coinBalance - prevCoins;
+    const cleanSource = String(fundingSource || "").trim().toLowerCase();
+    const adminIdentity = getAdminActorIdentity(req);
+    let appliedNetINR = 0;
+
     if (user.coinBalance === 0) {
       user.walletNetValueINR = 0;
       user.rewardCoinBalance = 0;
@@ -1407,10 +1531,78 @@ export const updateClientCoins = async (req, res, next) => {
       user.rewardCoinBalance = nextRewardCoins;
       user.rewardNetValueINR = nextRewardNet;
       user.walletNetValueINR = nextTotalNet;
-    }
+    } else if (addedCoins > 0 && cleanSource === "reward") {
+      const hasExplicitNet =
+        netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "";
+      if (hasExplicitNet && (!Number.isFinite(Number(netAmountINR)) || Number(netAmountINR) <= 0)) {
+        return res.status(400).json({
+          success: false,
+          message: "netAmountINR must be a positive number for reward-backed coin credits.",
+        });
+      }
+      const rewardBackingINR = hasExplicitNet
+        ? round2(Number(netAmountINR))
+        : round2(addedCoins * COIN_TO_INR_RATIO);
 
-    // Optional explicit cash backing when Admin credits an offline/manual bank deposit
-    if (netAmountINR !== undefined && netAmountINR !== null) {
+      const reservedLedger = await reserveRewardFundINR(rewardBackingINR);
+      if (!reservedLedger) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient Reward Fund balance to back ${addedCoins} reward coins (requires ₹${rewardBackingINR.toFixed(2)}).`,
+        });
+      }
+
+      user.rewardCoinBalance = Math.min(user.coinBalance, prevRewardCoins + addedCoins);
+      user.rewardNetValueINR = round2(prevRewardNet + rewardBackingINR);
+      user.walletNetValueINR = round2(prevTotalNet + rewardBackingINR);
+      appliedNetINR = rewardBackingINR;
+
+      await AuditLog.create({
+        userId: adminIdentity,
+        userRole: "admin",
+        action: "ADMIN_MANUAL_REWARD_CREDIT",
+        ipAddress: req.ip || "127.0.0.1",
+        userAgent: req.headers["user-agent"] || "Admin Portal",
+        details: {
+          targetUserId: String(user._id),
+          targetUserCode: user.userCode || null,
+          addedCoins,
+          rewardBackingINR,
+        },
+      }).catch(() => {});
+    } else if (addedCoins > 0 && cleanSource === "paid") {
+      const hasExplicitNet =
+        netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "";
+      if (hasExplicitNet && (!Number.isFinite(Number(netAmountINR)) || Number(netAmountINR) < 0)) {
+        return res.status(400).json({
+          success: false,
+          message: "netAmountINR must be a non-negative number.",
+        });
+      }
+      const paidBackingINR = hasExplicitNet
+        ? round2(Number(netAmountINR))
+        : round2(addedCoins * COIN_TO_INR_RATIO);
+
+      user.walletNetValueINR = round2(
+        Math.max(user.rewardNetValueINR || 0, prevTotalNet + paidBackingINR)
+      );
+      appliedNetINR = paidBackingINR;
+
+      await AuditLog.create({
+        userId: adminIdentity,
+        userRole: "admin",
+        action: "ADMIN_MANUAL_PAID_CREDIT",
+        ipAddress: req.ip || "127.0.0.1",
+        userAgent: req.headers["user-agent"] || "Admin Portal",
+        details: {
+          targetUserId: String(user._id),
+          targetUserCode: user.userCode || null,
+          addedCoins,
+          paidBackingINR,
+        },
+      }).catch(() => {});
+    } else if (netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "") {
+      // Optional explicit cash backing when Admin credits an offline/manual bank deposit without fundingSource
       const parsedNet = Number(netAmountINR);
       if (!Number.isFinite(parsedNet) || parsedNet < 0) {
         return res.status(400).json({
@@ -1421,10 +1613,16 @@ export const updateClientCoins = async (req, res, next) => {
       user.walletNetValueINR = round2(
         Math.max(user.rewardNetValueINR || 0, (user.walletNetValueINR || 0) + parsedNet)
       );
+      appliedNetINR = round2(parsedNet);
     }
 
     await user.save();
-    return res.json({ success: true, user });
+    return res.json({
+      success: true,
+      fundingSource: cleanSource || "manual",
+      appliedNetINR,
+      user: sanitizeAdminClientPayload(user),
+    });
   } catch (error) {
     next(error);
   }
@@ -1435,14 +1633,7 @@ export const banClient = async (req, res, next) => {
     const { userId } = req.params;
     const { isBanned, reason } = req.body;
 
-    let user = null;
-    if (mongoose.isValidObjectId(userId)) {
-      user = await User.findById(userId).select("+tokenVersion");
-    }
-    if (!user) {
-      user = await User.findOne({ $or: [{ email: userId.toLowerCase().trim() }, { nickname: userId }] }).select("+tokenVersion");
-    }
-
+    const user = await resolveAdminTargetUser(userId, { includeTokenVersion: true });
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
 
     const newBanState = isBanned !== undefined ? Boolean(isBanned) : !user.isBanned;
@@ -1462,9 +1653,7 @@ export const banClient = async (req, res, next) => {
       );
     }
 
-    const adminIdentity = String(
-      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || req.user?._id || "admin"
-    );
+    const adminIdentity = getAdminActorIdentity(req);
     await AuditLog.create({
       userId: adminIdentity,
       userRole: "admin",
@@ -1473,26 +1662,16 @@ export const banClient = async (req, res, next) => {
       userAgent: req.headers["user-agent"] || "Admin Portal",
       details: {
         targetUserId: String(user._id),
-        email: user.email,
+        targetUserCode: user.userCode || null,
         isBanned: user.isBanned,
         reason: user.banReason,
       },
     }).catch((err) => console.error("[AuditLog Error] banClient:", err.message));
 
-    return res.json({ success: true, user });
+    return res.json({ success: true, user: sanitizeAdminClientPayload(user) });
   } catch (error) {
     next(error);
   }
-};
-
-const resolveAdminTargetUser = async (userId) => {
-  if (!userId) return null;
-  if (mongoose.isValidObjectId(userId)) {
-    const byId = await User.findById(userId);
-    if (byId) return byId;
-  }
-  const clean = String(userId).trim();
-  return User.findOne({ $or: [{ email: clean.toLowerCase() }, { nickname: clean }] });
 };
 
 const setClientWalletFreezeState = async (req, res, next, frozen) => {
@@ -1507,9 +1686,7 @@ const setClientWalletFreezeState = async (req, res, next, frozen) => {
     user.frozenCoins = frozen ? Math.max(0, Number(user.coinBalance) || 0) : 0;
     await user.save();
 
-    const adminIdentity = String(
-      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || req.user?._id || "admin"
-    );
+    const adminIdentity = getAdminActorIdentity(req);
     await AuditLog.create({
       userId: adminIdentity,
       userRole: "admin",
@@ -1518,7 +1695,7 @@ const setClientWalletFreezeState = async (req, res, next, frozen) => {
       userAgent: req.headers["user-agent"] || "Admin Portal",
       details: {
         targetUserId: String(user._id),
-        email: user.email,
+        targetUserCode: user.userCode || null,
         isWalletFrozen: user.isWalletFrozen,
         frozenCoins: user.frozenCoins,
         reason: req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null,
@@ -1527,7 +1704,7 @@ const setClientWalletFreezeState = async (req, res, next, frozen) => {
 
     return res.json({
       success: true,
-      user,
+      user: sanitizeAdminClientPayload(user),
       isWalletFrozen: user.isWalletFrozen,
       frozenCoins: user.frozenCoins,
     });
@@ -1541,6 +1718,57 @@ export const freezeClientWallet = (req, res, next) =>
 
 export const unfreezeClientWallet = (req, res, next) =>
   setClientWalletFreezeState(req, res, next, false);
+
+/**
+ * Dedicated Admin User ID Identity Lookup (Single-User Only, Strictly Audit-Logged).
+ * This is the ONLY standard Admin surface where a user's email address is revealed,
+ * strictly tied to inspecting a specific User ID (RSU-XXXXXX).
+ */
+export const getClientIdentity = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    const user = await resolveAdminTargetUser(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User record not found for this User ID." });
+    }
+
+    if (!user.userCode) {
+      user.userCode = await User.generateUniqueUserCode();
+      await user.save().catch(() => {});
+    }
+
+    const adminIdentity = getAdminActorIdentity(req);
+    await AuditLog.create({
+      userId: String(user._id),
+      userRole: "admin",
+      action: "ADMIN_VIEW_USER_EMAIL",
+      ipAddress: req.ip || "127.0.0.1",
+      userAgent: req.headers["user-agent"] || "Admin Portal",
+      details: {
+        adminIdentity,
+        targetUserId: String(user._id),
+        targetUserCode: user.userCode,
+        source: "user_id_section",
+      },
+    }).catch((err) => console.error("[AuditLog Error] getClientIdentity:", err.message));
+
+    return res.json({
+      success: true,
+      identity: {
+        userId: String(user._id),
+        userCode: user.userCode,
+        nickname: user.nickname,
+        email: user.email,
+        authProvider: user.authProvider,
+        emailVerified: Boolean(user.emailVerified),
+        isBanned: Boolean(user.isBanned),
+        createdAt: user.createdAt,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * Soft-delete / deactivate Client User from Admin
@@ -1564,9 +1792,7 @@ export const deleteClient = async (req, res, next) => {
       });
     }
 
-    const adminIdentity = String(
-      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || req.user?._id || "admin"
-    );
+    const adminIdentity = getAdminActorIdentity(req);
 
     user.isDeleted = true;
     user.deletedAt = new Date();
@@ -1591,7 +1817,7 @@ export const deleteClient = async (req, res, next) => {
       userAgent: req.headers["user-agent"] || "Admin Portal",
       details: {
         clientId: String(user._id),
-        email: user.email,
+        userCode: user.userCode || null,
         nickname: user.nickname,
         deletedAt: user.deletedAt,
       },
@@ -1599,8 +1825,9 @@ export const deleteClient = async (req, res, next) => {
 
     return res.json({
       success: true,
-      message: `Client account "${user.nickname || user.email}" deactivated successfully.`,
+      message: `Client account "${user.nickname || user.userCode || "Client"}" deactivated successfully.`,
       userId: String(user._id),
+      userCode: user.userCode || null,
     });
   } catch (error) {
     next(error);
@@ -1703,21 +1930,34 @@ export const warnReport = async (req, res, next) => {
 export const getUserAuditTrail = async (req, res, next) => {
   try {
     const { userId } = req.params;
-    let user = null;
-    if (mongoose.isValidObjectId(userId)) {
-      user = await User.findById(userId);
-    }
-    if (!user) {
-      user = await User.findOne({
-        $or: [{ email: userId.toLowerCase().trim() }, { nickname: userId }],
-      });
-    }
+    const user = await resolveAdminTargetUser(userId);
 
     if (!user) {
       return res.status(404).json({ success: false, message: "User record not found." });
     }
 
+    if (!user.userCode) {
+      user.userCode = await User.generateUniqueUserCode();
+      await user.save().catch(() => {});
+    }
+
     const userIdStr = user._id.toString();
+    const adminIdentity = getAdminActorIdentity(req);
+
+    // Record every Law Enforcement Dossier access (which includes email) in AuditLog
+    await AuditLog.create({
+      userId: userIdStr,
+      userRole: "admin",
+      action: "ADMIN_VIEW_LE_DOSSIER",
+      ipAddress: req.ip || "127.0.0.1",
+      userAgent: req.headers["user-agent"] || "Admin Portal",
+      details: {
+        adminIdentity,
+        targetUserId: userIdStr,
+        targetUserCode: user.userCode || null,
+        source: "law_enforcement_dossier",
+      },
+    }).catch((err) => console.error("[AuditLog Error] getUserAuditTrail:", err.message));
 
     const [reports, auditLogs, calls, payments] = await Promise.all([
       Report.find({ reportedUserId: userIdStr }).sort({ createdAt: -1 }),
@@ -1741,6 +1981,7 @@ export const getUserAuditTrail = async (req, res, next) => {
       },
       userRegistration: {
         userId: user._id,
+        userCode: user.userCode || null,
         email: user.email,
         nickname: user.nickname,
         role: user.role,
@@ -1883,7 +2124,7 @@ export const triggerAdminPayout = async (req, res, next) => {
 };
 
 /**
- * List all Host & Admin Payout Requests for Admin Moderation
+ * List all Host & Admin Payout Requests for Admin Moderation (with Pagination)
  */
 export const getAdminPayouts = async (req, res, next) => {
   try {
@@ -1895,18 +2136,36 @@ export const getAdminPayouts = async (req, res, next) => {
       filter.status = String(req.query.status).trim().toLowerCase();
     }
 
-    const [payouts, ledger, pendingReviewCount] = await Promise.all([
-      Payout.find(filter).sort({ createdAt: -1 }),
+    const page = Math.max(1, Number.parseInt(String(req.query?.page || "1"), 10) || 1);
+    const limit = Math.min(
+      200,
+      Math.max(1, Number.parseInt(String(req.query?.limit || "50"), 10) || 50)
+    );
+    const skip = (page - 1) * limit;
+
+    const [payouts, total, ledger, pendingReviewCount] = await Promise.all([
+      Payout.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Payout.countDocuments(filter),
       getMainLedger(),
       Payout.countDocuments({ status: "pending", requiresAdminReview: true }),
     ]);
 
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
     return res.json({
       success: true,
       payouts,
+      total,
+      page,
+      limit,
+      totalPages,
+      hasMore: skip + payouts.length < total,
       autoPayoutsPaused: Boolean(ledger?.autoPayoutsPaused),
       pendingReviewCount,
       payoutMinAmount: getPayoutMinAmount(),
+      payoutLiquidityAlert: ledger?.payoutLiquidityAlert?.active
+        ? ledger.payoutLiquidityAlert
+        : { active: false },
     });
   } catch (error) {
     next(error);
@@ -1914,12 +2173,53 @@ export const getAdminPayouts = async (req, res, next) => {
 };
 
 /**
- * Moderate Payout Request (Trigger Transfer, Complete, or Reject with Atomic Single Refund)
+ * Admin On-Demand Cashfree Live Status Sync for a single "processing" payout
+ */
+export const syncAdminPayoutStatus = async (req, res, next) => {
+  try {
+    const { payoutId } = req.params;
+    const result = await syncSinglePayoutStatusWithCashfree(payoutId, {
+      io: req.app?.get?.("io"),
+    });
+    const statusCode = result.statusCode || 200;
+    return res.status(statusCode).json({
+      success: statusCode < 400,
+      ...result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Admin Batch Sync for all stuck "processing" payouts against Cashfree Payouts V2
+ */
+export const syncAllProcessingPayouts = async (req, res, next) => {
+  try {
+    const minAgeMs =
+      req.body?.minAgeMs !== undefined ? Math.max(0, Number(req.body.minAgeMs) || 0) : 0;
+    const limit = Math.min(100, Math.max(1, Number(req.body?.limit) || 30));
+    const result = await reconcileStuckProcessingPayouts({
+      minAgeMs,
+      limit,
+      io: req.app?.get?.("io"),
+    });
+    return res.json({
+      success: true,
+      ...result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Moderate Payout Request (Trigger Transfer, Complete with UTR, or Reject/Reverse with Atomic Single Refund)
  */
 export const updatePayoutStatus = async (req, res, next) => {
   try {
     const { payoutId } = req.params;
-    const { status, adminNotes, triggerTransfer } = req.body;
+    const { status, adminNotes, triggerTransfer, utr } = req.body;
 
     const cleanStatus = String(status || "").trim().toLowerCase();
     if (
@@ -1943,9 +2243,13 @@ export const updatePayoutStatus = async (req, res, next) => {
     }
 
     const previousStatus = payout.status;
+    const isAllowedPostCompletionReversal =
+      previousStatus === "completed" && cleanStatus === "reversed";
+
     if (
       ["completed", "rejected", "failed", "reversed"].includes(previousStatus) &&
-      cleanStatus !== previousStatus
+      cleanStatus !== previousStatus &&
+      !isAllowedPostCompletionReversal
     ) {
       return res.status(400).json({
         success: false,
@@ -1978,6 +2282,7 @@ export const updatePayoutStatus = async (req, res, next) => {
       return res.json({
         success: true,
         refunded: true,
+        wasCompletedReversal: Boolean(refundRes.wasCompletedReversal),
         payout: refundRes.payout,
         remainingBalance: refundRes.remainingBalance,
       });
@@ -1995,7 +2300,16 @@ export const updatePayoutStatus = async (req, res, next) => {
     }
 
     if (cleanStatus === "completed") {
+      const cleanUtr = String(utr || "").trim();
+      if (cleanUtr.length < 4) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "A valid bank UTR / transaction reference (at least 4 characters) is required to manually mark a payout as completed.",
+        });
+      }
       const completeRes = await completePayoutAtomically(payout._id, {
+        utr: cleanUtr,
         adminNotes,
         io,
       });
@@ -2005,6 +2319,22 @@ export const updatePayoutStatus = async (req, res, next) => {
           message: `Payout is already in terminal status '${completeRes.payout?.status}'.`,
         });
       }
+
+      await AuditLog.create({
+        userId: adminIdentity,
+        userRole: "admin",
+        action: "ADMIN_MANUAL_PAYOUT_COMPLETED",
+        ipAddress: req.ip || "127.0.0.1",
+        userAgent: req.headers["user-agent"] || "Admin Portal",
+        details: {
+          payoutId: completeRes.payout.payoutId,
+          recipientType: completeRes.payout.recipientType,
+          amount: completeRes.payout.amount,
+          utr: cleanUtr,
+          adminNotes: adminNotes || null,
+        },
+      }).catch(() => {});
+
       return res.json({ success: true, payout: completeRes.payout });
     }
 
@@ -2040,9 +2370,12 @@ export default {
   updateClientCoins,
   banClient,
   deleteClient,
+  getClientIdentity,
   getReports,
   resolveReport,
   getUserAuditTrail,
   getAdminPayouts,
+  syncAdminPayoutStatus,
+  syncAllProcessingPayouts,
   updatePayoutStatus,
 };

@@ -19,7 +19,7 @@ import { GoldCoin } from "./CoinIcon";
 import { triggerHaptic } from "../utils/haptics";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
 import EditNicknameModal from "./EditNicknameModal";
-import { DEFAULT_APP_AVATAR, resolveAvatarSrc } from "../utils/imageUpload";
+import { DEFAULT_APP_AVATAR } from "../utils/imageUpload";
 
 export default function Header({
   activeTab,
@@ -44,7 +44,8 @@ export default function Header({
 
   const formattedBalance = Number(coinBalance || 0).toLocaleString();
 
-  const userName = currentUser?.name || "User";
+  const userName = currentUser?.name || currentUser?.nickname || "User";
+  const userCode = currentUser?.userCode || "";
   const userEmail = currentUser?.email || "";
   const languageLabel =
     currentLanguage?.label || currentLanguage?.name || "Language";
@@ -167,12 +168,8 @@ export default function Header({
                   className="relative shrink-0 cursor-pointer rounded-full p-0.5 ring-2 ring-cyan-500/40 transition-transform hover:ring-pink-500/60 active:scale-95"
                 >
                   <img
-                    src={resolveAvatarSrc(currentUser?.avatar || currentUser?.image)}
+                    src={DEFAULT_APP_AVATAR}
                     alt={userName}
-                    onError={(event) => {
-                      event.currentTarget.onerror = null;
-                      event.currentTarget.src = DEFAULT_APP_AVATAR;
-                    }}
                     className="h-7 w-7 rounded-full object-cover shadow-md sm:h-8 sm:w-8"
                   />
 
@@ -190,6 +187,12 @@ export default function Header({
                       <span className="mt-0.5 block truncate text-sm font-bold text-white">
                         {userName}
                       </span>
+
+                      {userCode && (
+                        <span className="block truncate text-[10px] font-mono font-semibold text-teal-400">
+                          ID: {userCode}
+                        </span>
+                      )}
 
                       {userEmail && (
                         <span className="block truncate text-[11px] text-gray-400">

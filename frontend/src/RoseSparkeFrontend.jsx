@@ -35,6 +35,7 @@ import { normalizeReward, getTotalWonCoins } from "./utils/rewardsManager";
 import { useScreenProtection } from "./hooks/useScreenProtection";
 import { triggerHaptic } from "./utils/haptics";
 import { playCallSound } from "./utils/soundEffects";
+import { DEFAULT_APP_AVATAR } from "./utils/imageUpload";
 
 const EMPTY_ARRAY = [];
 const MAX_CALL_HISTORY = 100;
@@ -96,9 +97,10 @@ export default function RoseSparkeFrontend() {
     return {
       ...authUser,
       id: authUser.id,
+      userCode: authUser.userCode || "",
       name: authUser.nickname || authUser.name || "",
-      avatar: authUser.avatar || "",
-      image: authUser.avatar || "",
+      avatar: DEFAULT_APP_AVATAR,
+      image: DEFAULT_APP_AVATAR,
       coinBalance: userBalance ?? authUser.coinBalance ?? 0,
     };
   }, [authUser, userBalance]);
@@ -543,7 +545,7 @@ export default function RoseSparkeFrontend() {
     const lockResult = acquireCallLock(hostData.id, {
       callerName: currentUser?.name || "",
       callerId: authUser.id,
-      callerImage: currentUser?.avatar || "",
+      callerImage: DEFAULT_APP_AVATAR,
       hostId: hostData.id,
       type: callType === "voice" ? "audio" : "video",
     });

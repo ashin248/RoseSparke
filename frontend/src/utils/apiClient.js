@@ -58,6 +58,20 @@ export function resolveApiBaseUrl() {
 }
 
 /**
+ * Returns true when the resolved API base URL points to a different origin than the current page
+ * (e.g. Vercel frontend -> Render backend), where SameSite=Lax cookies are not sent cross-site.
+ */
+export function isCrossOriginApi() {
+  if (typeof window === "undefined") return false;
+  try {
+    const resolved = new URL(resolveApiBaseUrl(), window.location.origin);
+    return resolved.origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Builds a full API URL from a route relative to `/api` (e.g. `/auth/login` -> `${base}/auth/login`).
  */
 export function buildApiUrl(routePath = "") {
@@ -97,6 +111,7 @@ export async function fetchApi(routePath, options = {}) {
 
 export default {
   isLocalDevHost,
+  isCrossOriginApi,
   resolveApiBaseUrl,
   buildApiUrl,
   fetchApi,

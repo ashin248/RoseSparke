@@ -14,10 +14,7 @@
 import React from "react";
 import { PhoneCall, PhoneOff, Video } from "lucide-react";
 
-import {
-  DEFAULT_APP_AVATAR,
-  resolveAvatarSrc,
-} from "../../../utils/imageUpload";
+import { DEFAULT_APP_AVATAR } from "../../../utils/imageUpload";
 
 import { triggerHaptic } from "../../../utils/haptics";
 import { callPricing } from "../../../config/pricing";
@@ -55,9 +52,8 @@ export function IncomingCallModal({
     ? Math.max(0, Number(ringingCountdown))
     : 30;
 
-  const avatarSrc =
-    resolveAvatarSrc(activeCallEvent.callerImage) ||
-    DEFAULT_APP_AVATAR;
+  // Always show website logo DP for callers (never expose caller email/Google profile photo to hosts)
+  const avatarSrc = DEFAULT_APP_AVATAR;
 
   const handleAvatarError = (event) => {
     event.currentTarget.onerror = null;

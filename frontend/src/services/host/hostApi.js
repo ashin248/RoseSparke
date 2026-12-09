@@ -109,9 +109,10 @@ export const hostApi = {
     return parseHostResponse(res);
   },
 
-  async getHostDashboard(hostId = "") {
-    const endpoint = hostId ? `/${encodeURIComponent(hostId)}/dashboard` : "/dashboard";
-    const res = await apiFetch(endpoint);
+  async getHostDashboard(hostId = "", options = {}) {
+    const base = hostId ? `/${encodeURIComponent(hostId)}/dashboard` : "/dashboard";
+    const query = options?.resetPresence ? "?resetPresence=1" : "";
+    const res = await apiFetch(`${base}${query}`);
     return parseHostResponse(res);
   },
 

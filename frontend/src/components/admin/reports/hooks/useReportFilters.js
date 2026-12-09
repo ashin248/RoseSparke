@@ -33,9 +33,9 @@ export function useReportFilters(reports = []) {
       if (query) {
         const matchesUser =
           String(r.userName ?? "").toLowerCase().includes(query) ||
+          String(r.userCode ?? "").toLowerCase().includes(query) ||
           String(r.userId ?? "").toLowerCase().includes(query) ||
-          String(r.userPhone ?? "").toLowerCase().includes(query) ||
-          String(r.userEmail ?? "").toLowerCase().includes(query);
+          String(r.userPhone ?? "").toLowerCase().includes(query);
         const matchesHost = String(r.hostName ?? "").toLowerCase().includes(query);
         const matchesReason =
           String(r.reason ?? "").toLowerCase().includes(query) ||

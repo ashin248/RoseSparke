@@ -188,6 +188,10 @@ function HostOverviewStandalone(props) {
             setWithdrawError={d.hostPayouts.setWithdrawError}
             isSubmittingPayout={d.hostPayouts.isSubmittingPayout}
             payoutMinAmount={d.hostPayouts.payoutMinAmount}
+            dailyAutoLimitINR={d.hostPayouts.dailyAutoLimitINR}
+            todayWithdrawnINR={d.hostPayouts.todayWithdrawnINR}
+            autoPayoutsPaused={d.hostPayouts.autoPayoutsPaused}
+            autoPayoutsPausedReason={d.hostPayouts.autoPayoutsPausedReason}
             onRequestPayoutSubmit={d.hostPayouts.handleRequestPayoutSubmit}
             showEditPayoutModal={d.hostPayouts.showEditPayoutModal}
             setShowEditPayoutModal={d.hostPayouts.setShowEditPayoutModal}

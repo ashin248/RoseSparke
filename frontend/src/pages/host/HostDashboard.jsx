@@ -179,6 +179,10 @@ export function HostDashboard() {
     activePayoutRequest,
     payoutHistory,
     payoutMinAmount,
+    dailyAutoLimitINR,
+    todayWithdrawnINR,
+    autoPayoutsPaused,
+    autoPayoutsPausedReason,
     showEditPayoutModal,
     setShowEditPayoutModal,
     payoutFormMethod,
@@ -330,6 +334,10 @@ export function HostDashboard() {
         setWithdrawError={setWithdrawError}
         isSubmittingPayout={isSubmittingPayout}
         payoutMinAmount={payoutMinAmount}
+        dailyAutoLimitINR={dailyAutoLimitINR}
+        todayWithdrawnINR={todayWithdrawnINR}
+        autoPayoutsPaused={autoPayoutsPaused}
+        autoPayoutsPausedReason={autoPayoutsPausedReason}
         onRequestPayoutSubmit={handleRequestPayoutSubmit}
         showEditPayoutModal={showEditPayoutModal}
         setShowEditPayoutModal={setShowEditPayoutModal}

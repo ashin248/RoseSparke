@@ -44,13 +44,61 @@ export function getPayoutDailyAutoLimit() {
 
 /**
  * Estimates Cashfree Payouts transfer fee (inclusive of 18% GST) absorbed by Admin.
+ * Mode-aware: UPI (~₹1.18) vs IMPS/Bank Transfer slab (₹7.08 / ₹9.44 / ₹17.70).
  */
-export function estimateCashfreePayoutFeeINR(amountINR) {
+export function estimateCashfreePayoutFeeINR(amountINR, transferMode = "imps") {
   const amt = Number(amountINR) || 0;
   if (amt <= 0) return 0;
+
+  const mode = String(transferMode || "imps").trim().toLowerCase();
+  if (mode === "upi") {
+    const rawUpiFee = process.env.CASHFREE_UPI_PAYOUT_FEE_INR;
+    if (rawUpiFee !== undefined && rawUpiFee !== null && String(rawUpiFee).trim() !== "") {
+      const parsed = Number(rawUpiFee);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return Number(parsed.toFixed(2));
+      }
+    }
+    return 1.18;
+  }
+
   if (amt <= 1000) return 7.08;
   if (amt <= 25000) return 9.44;
   return 17.7;
+}
+
+/**
+ * Computes the exact maximum whole-rupee Admin withdrawal that fits inside availableINR
+ * AFTER reserving Cashfree's mode-aware transfer fee (so the UI "Max" button never fails with 400).
+ */
+export function computeMaxAdminWithdrawableAfterFee(availableINR, transferMode = "imps") {
+  const avail = Number(availableINR);
+  if (!Number.isFinite(avail) || avail <= 0) return 0;
+
+  // Test candidate thresholds cleanly because IMPS fee steps up at ₹1,000 and ₹25,000
+  const mode = String(transferMode || "imps").trim().toLowerCase();
+  if (mode === "upi") {
+    const fee = estimateCashfreePayoutFeeINR(avail, "upi");
+    return Math.max(0, Math.floor(avail - fee));
+  }
+
+  // Try highest slab first, down to lowest slab, picking the largest valid whole-rupee amount
+  const candidates = [
+    Math.floor(avail - 17.7),
+    Math.min(25000, Math.floor(avail - 9.44)),
+    Math.min(1000, Math.floor(avail - 7.08)),
+  ];
+
+  let best = 0;
+  for (const candidate of candidates) {
+    if (candidate > best && candidate > 0) {
+      const fee = estimateCashfreePayoutFeeINR(candidate, "imps");
+      if (candidate + fee <= avail + 0.001) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
 }
 
 /**
@@ -266,6 +314,7 @@ export default {
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
   estimateCashfreePayoutFeeINR,
+  computeMaxAdminWithdrawableAfterFee,
   maskBankAccount,
   isValidIfsc,
   isValidBankAccount,

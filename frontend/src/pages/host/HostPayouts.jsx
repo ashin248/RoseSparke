@@ -83,10 +83,14 @@ function HostPayoutsContent(props) {
 
           <div className="min-w-0">
             <span className="text-xs text-gray-400 font-medium block">
-              {activeHost?.bankAccount ? "Bank Account Transfer" : "Google Pay / UPI"}
+              {!(activeHost?.preferredPayoutMethod === "upi" && resolvedUpi) && activeHost?.bankAccount
+                ? "Bank Account Transfer (Default)"
+                : resolvedUpi
+                  ? "Google Pay / UPI (Default)"
+                  : "Payout Method"}
             </span>
             <div className="text-sm font-black text-white truncate">
-              {activeHost?.bankAccount ? (
+              {!(activeHost?.preferredPayoutMethod === "upi" && resolvedUpi) && activeHost?.bankAccount ? (
                 <span>
                   ••••{activeHost.bankAccount.slice(-4)}{" "}
                   <span className="text-xs text-purple-300 font-mono">({activeHost.ifsc})</span>
@@ -230,6 +234,10 @@ function HostPayoutsStandalone(props) {
             setWithdrawError={d.hostPayouts.setWithdrawError}
             isSubmittingPayout={d.hostPayouts.isSubmittingPayout}
             payoutMinAmount={d.hostPayouts.payoutMinAmount}
+            dailyAutoLimitINR={d.hostPayouts.dailyAutoLimitINR}
+            todayWithdrawnINR={d.hostPayouts.todayWithdrawnINR}
+            autoPayoutsPaused={d.hostPayouts.autoPayoutsPaused}
+            autoPayoutsPausedReason={d.hostPayouts.autoPayoutsPausedReason}
             onRequestPayoutSubmit={d.hostPayouts.handleRequestPayoutSubmit}
             showEditPayoutModal={d.hostPayouts.showEditPayoutModal}
             setShowEditPayoutModal={d.hostPayouts.setShowEditPayoutModal}

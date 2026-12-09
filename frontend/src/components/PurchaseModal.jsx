@@ -40,7 +40,6 @@ export default function PurchaseModal({
   const currentUserId =
     currentUser?.id ||
     currentUser?._id ||
-    currentUser?.email ||
     null;
 
   const [isProcessing, setIsProcessing] = useState(false);

@@ -225,6 +225,16 @@ export const grievanceLimiter = createRateLimiter({
   message: "Too many grievance submissions.",
 });
 
+// 11. Nickname Availability Check Rate Limit (prevents enumeration & scraping)
+export const nicknameCheckLimiter = createRateLimiter({
+  name: "nickname-check",
+  windowMs: 60 * 1000,
+  max: 30,
+  envLimitKey: "RATE_LIMIT_NICKNAME_CHECK_MAX",
+  keyGenerator: (req) => getNormalizedIp(req),
+  message: "Too many nickname availability checks.",
+});
+
 export default {
   getRequestIp,
   createRateLimiter,
@@ -239,4 +249,5 @@ export default {
   webrtcIceLimiter,
   publicReadLimiter,
   grievanceLimiter,
+  nicknameCheckLimiter,
 };

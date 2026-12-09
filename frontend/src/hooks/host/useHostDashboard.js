@@ -50,7 +50,7 @@ function normalizeServerRecentCall(tx) {
     id: String(tx._id || tx.callId || `tx_${Date.now()}`),
     callId: tx.callId || String(tx._id || ""),
     callerName: tx.callerName || "Caller",
-    callerAvatar: tx.callerAvatar || "",
+    callerAvatar: DEFAULT_APP_AVATAR,
     time: created
       ? new Date(created).toLocaleTimeString([], {
           hour: "2-digit",
@@ -235,6 +235,8 @@ export function useHostDashboard() {
                   ...prev,
                   ...dashRes.host,
                   ...dashRes.stats,
+                  online: Boolean(prev.online ?? prev.isOnline ?? false),
+                  isOnline: Boolean(prev.isOnline ?? prev.online ?? false),
                   walletBalance: dashRes.host.walletBalance ?? prev.walletBalance,
                 }
               : prev
@@ -261,7 +263,7 @@ export function useHostDashboard() {
             id: tx.id || tx.callId,
             callId: tx.callId || tx.id,
             callerName: tx.userName || tx.callerName || "Caller",
-            callerAvatar: tx.userAvatar || "",
+            callerAvatar: DEFAULT_APP_AVATAR,
             time: tx.timestamp
               ? new Date(tx.timestamp).toLocaleTimeString([], {
                   hour: "2-digit",
@@ -420,7 +422,7 @@ export function useHostDashboard() {
           callId: data.callId || `call_${Date.now()}`,
           callerId: data.callerId || data.fromCallerId || "user",
           callerName: data.callerName || "Caller",
-          callerImage: data.callerAvatar || "",
+          callerImage: DEFAULT_APP_AVATAR,
           callerVip: data.callerVip || false,
           callerVipLevel: data.callerVipLevel || "",
           hostId: activeHostRef.current?.id,
@@ -467,6 +469,8 @@ export function useHostDashboard() {
                     ...prev,
                     ...dashRes.host,
                     ...dashRes.stats,
+                    online: Boolean(prev.online ?? prev.isOnline ?? false),
+                    isOnline: Boolean(prev.isOnline ?? prev.online ?? false),
                     walletBalance: dashRes.host.walletBalance ?? prev.walletBalance,
                   }
                 : dashRes.host
@@ -527,7 +531,7 @@ export function useHostDashboard() {
     const incidentLedgerEntry = {
       id: `rep_call_${Date.now()}`,
       callerName,
-      callerAvatar: activeCallEvent?.callerImage,
+      callerAvatar: DEFAULT_APP_AVATAR,
       type: activeCallEvent?.type || "video",
       time: "Today, Just now",
       timestamp: new Date().toISOString(),
@@ -578,7 +582,7 @@ export function useHostDashboard() {
 
     const callerId = activeCallEvent?.callerId || "user";
     const callerName = activeCallEvent?.callerName || "Caller";
-    const callerAvatar = activeCallEvent?.callerImage || "";
+    const callerAvatar = DEFAULT_APP_AVATAR;
     const callType = activeCallEvent?.type || "video";
     const durationHHMMSS = formatDurationHHMMSS(hostCalls.callSeconds);
     const callerIp = activeCallEvent?.callerIp || "";

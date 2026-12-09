@@ -38,7 +38,16 @@ export const hostSocket = {
     });
   },
 
-  acceptCall({ toCallerId, hostId, hostName, hostAvatar, answer, callId, callType }) {
+  acceptCall({
+    toCallerId,
+    hostId,
+    hostName,
+    hostAvatar,
+    answer,
+    callId,
+    callType,
+    waitForMediaConnected = true,
+  }) {
     socketService.acceptCall({
       toCallerId,
       hostId,
@@ -47,7 +56,12 @@ export const hostSocket = {
       answer,
       callId,
       callType,
+      waitForMediaConnected,
     });
+  },
+
+  emitMediaConnected({ callId } = {}) {
+    socketService.emitMediaConnected({ callId });
   },
 
   rejectCall({ toCallerId, callId = null, reason = "Host is busy" }) {

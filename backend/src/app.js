@@ -191,7 +191,17 @@ app.use(
     },
   })
 );
-app.use(express.urlencoded({ extended: true, limit: "2mb" }));
+app.use(
+  express.urlencoded({
+    extended: true,
+    limit: "2mb",
+    verify: (req, _res, buf) => {
+      if (!req.rawBody && buf && buf.length > 0) {
+        req.rawBody = buf.toString("utf8");
+      }
+    },
+  })
+);
 app.use(sanitizeRequest);
 
 if (process.env.NODE_ENV !== "production") {

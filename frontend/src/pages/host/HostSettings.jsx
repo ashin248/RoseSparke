@@ -17,7 +17,7 @@ export function HostSettings(props) {
   const d = props.isEmbedded ? null : fallbackDashboard;
 
   const activeHost = props.activeHost ?? d?.activeHost;
-  const isHostOnline = props.isHostOnline ?? d?.hostStatus?.isHostOnline ?? true;
+  const isHostOnline = props.isHostOnline ?? d?.hostStatus?.isHostOnline ?? false;
   const onToggleOnline = props.onToggleOnline ?? d?.hostStatus?.handleToggleOnline;
   const onSelectServiceMode = props.onSelectServiceMode ?? d?.hostStatus?.handleSelectServiceMode;
   const onOpenChangePinModal = props.onOpenChangePinModal ?? d?.openChangePinModal;

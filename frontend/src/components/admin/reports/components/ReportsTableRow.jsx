@@ -81,32 +81,21 @@ export default function ReportsTableRow({
       <td className="py-4 px-4 align-top">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            {(report.userAvatar || client?.avatar) ? (
-              <img
-                src={report.userAvatar || client?.avatar}
-                onError={(e) => {
-                  e.currentTarget.onerror = null;
-                  e.currentTarget.src = DEFAULT_APP_AVATAR;
-                }}
-                alt={report.userName}
-                className="w-7 h-7 rounded-xl object-cover border border-white/20"
-              />
-            ) : (
-              <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-600 border border-white/20 flex items-center justify-center font-bold text-white text-xs shrink-0">
-                {(report.userName || "U").charAt(0).toUpperCase()}
-              </div>
-            )}
+            <img
+              src={DEFAULT_APP_AVATAR}
+              alt={report.userName}
+              className="w-7 h-7 rounded-xl object-cover border border-white/20 shrink-0"
+            />
             <div>
               <div className="font-black text-white text-xs">{report.userName}</div>
-              <div className="text-[10px] text-gray-400 font-mono">
-                ID: {report.userId}
+              <div className="text-[10px] text-teal-400 font-mono">
+                ID: {client?.userCode || report.userCode || report.userId}
               </div>
             </div>
           </div>
 
           <div className="text-[11px] text-gray-400 pl-9 space-y-0.5">
             {report.userPhone && <div>📱 {report.userPhone}</div>}
-            {report.userEmail && <div>✉️ {report.userEmail}</div>}
             <div className="text-[10px] text-amber-400/90 font-mono">
               Balance: 🪙 {client?.coinBalance ?? "0"} Coins
             </div>

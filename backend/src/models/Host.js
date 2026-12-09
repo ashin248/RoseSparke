@@ -122,6 +122,11 @@ const hostSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    preferredPayoutMethod: {
+      type: String,
+      enum: ["", "bank", "upi"],
+      default: "",
+    },
     bankDetails: {
       accountName: { type: String, default: "" },
       accountNumber: { type: String, default: "" },

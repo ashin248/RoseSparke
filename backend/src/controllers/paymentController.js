@@ -7,6 +7,8 @@ import {
   creditLedgerFromPayment,
   adjustLedgerSettlementFeeDelta,
   recordRefundInLedger,
+  recordSettlementVarianceInLedger,
+  recordUnrecoveredRefundInLedger,
 } from "../models/PlatformLedger.js";
 import {
   findRechargePackage,
@@ -322,10 +324,38 @@ const creditUserWallet = async (targetUserId, coins, netAmountINR = 0) => {
 const adjustUserPaidWalletNetDelta = async (targetUserId, netDeltaINR = 0) => {
   const delta = round2(Number(netDeltaINR) || 0);
   if (!targetUserId || delta === 0 || !mongoose.isValidObjectId(targetUserId)) {
-    return null;
+    return { updatedUser: null, appliedDeltaINR: 0, unappliedDeltaINR: delta };
   }
 
-  return User.findOneAndUpdate(
+  const beforeUser = await User.findById(targetUserId)
+    .select("_id coinBalance rewardCoinBalance walletNetValueINR rewardNetValueINR")
+    .lean();
+
+  if (!beforeUser) {
+    return { updatedUser: null, appliedDeltaINR: 0, unappliedDeltaINR: delta };
+  }
+
+  const curCoins = Math.max(0, Number(beforeUser.coinBalance) || 0);
+  const curRewardCoins = Math.min(curCoins, Math.max(0, Number(beforeUser.rewardCoinBalance) || 0));
+  const curPaidCoins = Math.max(0, curCoins - curRewardCoins);
+  if (curPaidCoins <= 0) {
+    return { updatedUser: null, appliedDeltaINR: 0, unappliedDeltaINR: delta };
+  }
+
+  const curTotalNet = round2(Math.max(0, Number(beforeUser.walletNetValueINR) || 0));
+  const curRewardNet = round2(
+    Math.min(curTotalNet, Math.max(0, Number(beforeUser.rewardNetValueINR) || 0))
+  );
+  const curPaidNet = round2(Math.max(0, curTotalNet - curRewardNet));
+  const targetPaidNet = round2(Math.max(0, curPaidNet + delta));
+  const appliedDeltaINR = round2(targetPaidNet - curPaidNet);
+  const unappliedDeltaINR = round2(delta - appliedDeltaINR);
+
+  if (appliedDeltaINR === 0) {
+    return { updatedUser: null, appliedDeltaINR: 0, unappliedDeltaINR: delta };
+  }
+
+  const updatedUser = await User.findOneAndUpdate(
     { _id: targetUserId, coinBalance: { $gt: 0 } },
     [
       {
@@ -333,7 +363,7 @@ const adjustUserPaidWalletNetDelta = async (targetUserId, netDeltaINR = 0) => {
           walletNetValueINR: {
             $max: [
               { $ifNull: ["$rewardNetValueINR", 0] },
-              { $round: [{ $add: [{ $ifNull: ["$walletNetValueINR", 0] }, delta] }, 2] },
+              { $round: [{ $add: [{ $ifNull: ["$walletNetValueINR", 0] }, appliedDeltaINR] }, 2] },
             ],
           },
         },
@@ -341,6 +371,12 @@ const adjustUserPaidWalletNetDelta = async (targetUserId, netDeltaINR = 0) => {
     ],
     { new: true, updatePipeline: true }
   );
+
+  if (!updatedUser) {
+    return { updatedUser: null, appliedDeltaINR: 0, unappliedDeltaINR: delta };
+  }
+
+  return { updatedUser, appliedDeltaINR, unappliedDeltaINR };
 };
 
 /**
@@ -396,13 +432,27 @@ export const applyExactSettlementFeeToOrder = async (
     return { reconciled: false, alreadyReconciled: true, order: existing };
   }
 
+  let varianceDeltaINR = 0;
   if (feeDelta !== 0 || netDelta !== 0) {
     await adjustLedgerSettlementFeeDelta({
       feeDeltaINR: feeDelta,
       netDeltaINR: netDelta,
     });
-    if (updatedOrder.userId && netDelta !== 0) {
-      await adjustUserPaidWalletNetDelta(updatedOrder.userId, netDelta).catch(() => {});
+    if (netDelta !== 0) {
+      let unappliedNetDelta = netDelta;
+      if (updatedOrder.userId) {
+        const walletAdj = await adjustUserPaidWalletNetDelta(updatedOrder.userId, netDelta).catch(
+          () => ({ appliedDeltaINR: 0, unappliedDeltaINR: netDelta })
+        );
+        unappliedNetDelta = round2(Number(walletAdj?.unappliedDeltaINR ?? netDelta) || 0);
+      }
+      // If coins were already spent before settlement arrived, absorb the unapplied fee variance in PlatformLedger
+      // Positive variance = actual Cashfree fee exceeded estimate (reduces Admin withdrawable)
+      // Negative variance = actual Cashfree fee was lower than estimate (increases Admin withdrawable)
+      if (unappliedNetDelta !== 0) {
+        varianceDeltaINR = round2(-unappliedNetDelta);
+        await recordSettlementVarianceInLedger(varianceDeltaINR).catch(() => {});
+      }
     }
   }
 
@@ -423,6 +473,7 @@ export const applyExactSettlementFeeToOrder = async (
       previousNetINR: oldNet,
       actualNetINR: actualNet,
       netDeltaINR: netDelta,
+      varianceDeltaINR,
       feeSource: updatedOrder.feeSource,
     },
   }).catch((err) => console.error("[AuditLog Error]:", err.message));
@@ -432,6 +483,7 @@ export const applyExactSettlementFeeToOrder = async (
     order: updatedOrder,
     feeDeltaINR: feeDelta,
     netDeltaINR: netDelta,
+    varianceDeltaINR,
   };
 };
 
@@ -1268,6 +1320,17 @@ export const handleCashfreeWebhook = async (req, res, next) => {
       orderData.order_id || settlementData?.order_id || refundData?.order_id || ""
     ).trim();
     if (!orderId) {
+      if (
+        eventType.includes("TEST") ||
+        req.body?.test === true ||
+        Object.keys(webhookData || {}).length === 0
+      ) {
+        return res.json({
+          success: true,
+          test: true,
+          message: "Cashfree webhook test ping acknowledged.",
+        });
+      }
       return res.status(400).json({
         success: false,
         message: "Webhook payload missing order_id.",
@@ -1336,9 +1399,27 @@ export const handleCashfreeWebhook = async (req, res, next) => {
             refundedNetINR: refundedNet,
           });
 
-          // Claw back unspent coins proportionally if user still holds them
+          // Claw back unspent paid coins & paid net INR proportionally; record any unrecovered shortfall
           const coinsToClawBack = Math.round((existingOrder.coins || 0) * proportion);
+          let recoveredNetINR = 0;
+          let unrecoveredNetINR = refundedNet;
+
           if (existingOrder.userId && mongoose.isValidObjectId(existingOrder.userId) && coinsToClawBack > 0) {
+            const preRefundUser = await User.findById(existingOrder.userId)
+              .select("_id coinBalance rewardCoinBalance walletNetValueINR rewardNetValueINR")
+              .lean()
+              .catch(() => null);
+
+            if (preRefundUser) {
+              const curTotalNet = round2(Math.max(0, Number(preRefundUser.walletNetValueINR) || 0));
+              const curRewardNet = round2(
+                Math.min(curTotalNet, Math.max(0, Number(preRefundUser.rewardNetValueINR) || 0))
+              );
+              const curPaidNet = round2(Math.max(0, curTotalNet - curRewardNet));
+              recoveredNetINR = round2(Math.min(curPaidNet, refundedNet));
+              unrecoveredNetINR = round2(Math.max(0, refundedNet - recoveredNetINR));
+            }
+
             await User.findByIdAndUpdate(
               existingOrder.userId,
               [
@@ -1368,6 +1449,19 @@ export const handleCashfreeWebhook = async (req, res, next) => {
             ).catch(() => {});
           }
 
+          if (unrecoveredNetINR > 0) {
+            await recordUnrecoveredRefundInLedger(unrecoveredNetINR).catch(() => {});
+            const io = req?.app?.get?.("io");
+            if (io) {
+              io.to("admin").emit("admin:financial-alert", {
+                type: "unrecovered_refund",
+                orderId,
+                unrecoveredNetINR,
+                message: `Refund on order ${orderId} exceeded user's unspent wallet by ₹${unrecoveredNetINR.toFixed(2)}.`,
+              });
+            }
+          }
+
           await AuditLog.create({
             userId: String(existingOrder.userId || "system"),
             userRole: "client",
@@ -1379,6 +1473,8 @@ export const handleCashfreeWebhook = async (req, res, next) => {
               refundAmount,
               refundedFee,
               refundedNet,
+              recoveredNetINR,
+              unrecoveredNetINR,
               coinsToClawBack,
             },
           }).catch(() => {});
@@ -1560,74 +1656,126 @@ export const handleCashfreeWebhook = async (req, res, next) => {
 };
 
 /**
+ * Reusable Cashfree settlement fee reconciler for both Admin API and background cron worker.
+ */
+export const reconcilePendingOrderSettlementsInternal = async ({ limit = 50, req = null } = {}) => {
+  let cfConfig;
+  try {
+    cfConfig = getCashfreeConfig();
+  } catch (configErr) {
+    return {
+      ok: false,
+      statusCode: 503,
+      message: configErr.message,
+      checkedCount: 0,
+      reconciledCount: 0,
+      pendingCount: 0,
+    };
+  }
+
+  if (!cfConfig.isConfigured) {
+    return {
+      ok: false,
+      statusCode: 503,
+      message: "Cashfree API credentials are not configured.",
+      checkedCount: 0,
+      reconciledCount: 0,
+      pendingCount: 0,
+    };
+  }
+
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+  const pendingOrders = await PaymentOrder.find({
+    status: "paid",
+    feeReconciled: { $ne: true },
+    orderId: { $not: /^order_dev_/ },
+  })
+    .sort({ paidAt: -1 })
+    .limit(safeLimit);
+
+  let reconciledCount = 0;
+  let totalFeeDeltaINR = 0;
+  let totalNetDeltaINR = 0;
+  let totalVarianceDeltaINR = 0;
+  const details = [];
+
+  for (const order of pendingOrders) {
+    try {
+      const settlementData = await fetchCashfreeOrderSettlements(order.orderId, cfConfig).catch(
+        () => null
+      );
+      const feeDetails = extractCashfreeFeeDetails({
+        settlementData,
+        grossAmountINR: order.amount,
+      });
+      if (feeDetails.hasExactFee) {
+        const rec = await applyExactSettlementFeeToOrder(order.orderId, feeDetails, { req });
+        if (rec.reconciled) {
+          reconciledCount += 1;
+          totalFeeDeltaINR = round2(totalFeeDeltaINR + (rec.feeDeltaINR || 0));
+          totalNetDeltaINR = round2(totalNetDeltaINR + (rec.netDeltaINR || 0));
+          totalVarianceDeltaINR = round2(totalVarianceDeltaINR + (rec.varianceDeltaINR || 0));
+          details.push({
+            orderId: order.orderId,
+            actualFeeINR: rec.order.gatewayFeeINR,
+            actualNetINR: rec.order.netAmountINR,
+            feeDeltaINR: rec.feeDeltaINR,
+            netDeltaINR: rec.netDeltaINR,
+            varianceDeltaINR: rec.varianceDeltaINR || 0,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(`[Settlement Sync] Failed for ${order.orderId}:`, err?.message);
+    }
+  }
+
+  const pendingCount = Math.max(0, pendingOrders.length - reconciledCount);
+
+  return {
+    ok: true,
+    statusCode: 200,
+    checkedCount: pendingOrders.length,
+    reconciledCount,
+    reconciled: reconciledCount,
+    pendingCount,
+    pending: pendingCount,
+    totalFeeDeltaINR,
+    totalNetDeltaINR,
+    totalVarianceDeltaINR,
+    details,
+  };
+};
+
+/**
  * Admin on-demand sync: Fetches exact Cashfree settlement commissions for any paid orders
  * whose feeReconciled flag is still false.
  */
 export const reconcilePendingOrderSettlements = async (req, res, next) => {
   try {
-    let cfConfig;
-    try {
-      cfConfig = getCashfreeConfig();
-    } catch (configErr) {
-      return res.status(503).json({ success: false, message: configErr.message });
-    }
-
-    if (!cfConfig.isConfigured) {
-      return res.status(503).json({
+    const requestedLimit = Number(req.body?.limit ?? req.query?.limit ?? 50);
+    const result = await reconcilePendingOrderSettlementsInternal({
+      limit: requestedLimit,
+      req,
+    });
+    if (!result.ok) {
+      return res.status(result.statusCode || 503).json({
         success: false,
-        message: "Cashfree API credentials are not configured.",
+        message: result.message,
       });
-    }
-
-    const pendingOrders = await PaymentOrder.find({
-      status: "paid",
-      feeReconciled: { $ne: true },
-      orderId: { $not: /^order_dev_/ },
-    })
-      .sort({ paidAt: -1 })
-      .limit(50);
-
-    let reconciledCount = 0;
-    let totalFeeDeltaINR = 0;
-    let totalNetDeltaINR = 0;
-    const details = [];
-
-    for (const order of pendingOrders) {
-      try {
-        const settlementData = await fetchCashfreeOrderSettlements(order.orderId, cfConfig).catch(
-          () => null
-        );
-        const feeDetails = extractCashfreeFeeDetails({
-          settlementData,
-          grossAmountINR: order.amount,
-        });
-        if (feeDetails.hasExactFee) {
-          const rec = await applyExactSettlementFeeToOrder(order.orderId, feeDetails, { req });
-          if (rec.reconciled) {
-            reconciledCount += 1;
-            totalFeeDeltaINR = round2(totalFeeDeltaINR + (rec.feeDeltaINR || 0));
-            totalNetDeltaINR = round2(totalNetDeltaINR + (rec.netDeltaINR || 0));
-            details.push({
-              orderId: order.orderId,
-              actualFeeINR: rec.order.gatewayFeeINR,
-              actualNetINR: rec.order.netAmountINR,
-              feeDeltaINR: rec.feeDeltaINR,
-              netDeltaINR: rec.netDeltaINR,
-            });
-          }
-        }
-      } catch (err) {
-        console.warn(`[Settlement Sync] Failed for ${order.orderId}:`, err?.message);
-      }
     }
 
     return res.json({
       success: true,
-      checkedCount: pendingOrders.length,
-      reconciledCount,
-      totalFeeDeltaINR,
-      totalNetDeltaINR,
-      details,
+      checkedCount: result.checkedCount,
+      reconciledCount: result.reconciledCount,
+      reconciled: result.reconciled,
+      pendingCount: result.pendingCount,
+      pending: result.pending,
+      totalFeeDeltaINR: result.totalFeeDeltaINR,
+      totalNetDeltaINR: result.totalNetDeltaINR,
+      totalVarianceDeltaINR: result.totalVarianceDeltaINR,
+      details: result.details,
     });
   } catch (error) {
     if (typeof next === "function") return next(error);
@@ -1670,5 +1818,6 @@ export default {
   handleCashfreeWebhook,
   handleCashfreePayoutWebhook,
   applyExactSettlementFeeToOrder,
+  reconcilePendingOrderSettlementsInternal,
   reconcilePendingOrderSettlements,
 };

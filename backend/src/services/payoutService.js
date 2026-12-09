@@ -11,12 +11,16 @@ import {
   finalizeAdminWithdrawalINR,
   refundAdminWithdrawalINR,
   recordHostPayoutCompletionInLedger,
+  reverseCompletedHostPayoutInLedger,
+  reverseCompletedAdminWithdrawalInLedger,
+  setPayoutLiquidityAlert,
 } from "../models/PlatformLedger.js";
 import { round2 } from "../config/pricing.js";
 import {
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
   estimateCashfreePayoutFeeINR,
+  computeMaxAdminWithdrawableAfterFee,
   maskBankAccount,
   isValidIfsc,
   isValidBankAccount,
@@ -24,6 +28,7 @@ import {
   getCashfreePayoutConfig,
   createCashfreeBeneficiary,
   createCashfreeTransfer,
+  getCashfreeTransferStatus,
   verifyCashfreePayoutWebhookSignature,
 } from "../config/cashfreePayout.js";
 
@@ -279,12 +284,19 @@ export function resolveHostPayoutDestination(
 
   const hasBankFields = Boolean(bankAccount || ifsc);
   const hasUpiField = Boolean(resolvedUpi);
+  const hostPref = String(host?.preferredPayoutMethod || "")
+    .trim()
+    .toLowerCase();
 
   let chosenType = null;
   if (wantsBank && hasBankFields) {
     chosenType = "bank";
   } else if (wantsUpi && hasUpiField) {
     chosenType = "upi";
+  } else if (hostPref === "upi" && hasUpiField) {
+    chosenType = "upi";
+  } else if (hostPref === "bank" && hasBankFields) {
+    chosenType = "bank";
   } else if (hasBankFields) {
     chosenType = "bank";
   } else if (hasUpiField) {
@@ -485,7 +497,7 @@ export async function completePayoutAtomically(
         ? Number(actualFeeINR)
         : existing.payoutFeeINR > 0
         ? existing.payoutFeeINR
-        : estimateCashfreePayoutFeeINR(existing.amount)
+        : estimateCashfreePayoutFeeINR(existing.amount, existing.transferMode || "imps")
     )
   );
 
@@ -524,6 +536,10 @@ export async function completePayoutAtomically(
     updatedLedger = await recordHostPayoutCompletionInLedger(lockedPayout.amount, feeToRecord);
   }
 
+  if (updatedLedger?.payoutLiquidityAlert?.active) {
+    await setPayoutLiquidityAlert({ active: false }).catch(() => {});
+  }
+
   let remainingBalance;
   if (lockedPayout.recipientType === "host" && lockedPayout.hostId) {
     const h = await Host.findById(lockedPayout.hostId).select("earningsPending").lean();
@@ -547,7 +563,9 @@ export async function completePayoutAtomically(
 }
 
 /**
- * Atomically transitions a pending/processing Payout to failed/reversed/rejected and refunds balance once.
+ * Atomically transitions a Payout to failed/reversed/rejected and refunds balance once.
+ * Supports post-completion bank reversals (TRANSFER_REVERSED) when terminalStatus === "reversed",
+ * reversing PlatformLedger withdrawn totals and restoring Host/Admin balance atomically.
  */
 export async function refundPayoutAtomically(
   payoutObjId,
@@ -564,6 +582,11 @@ export async function refundPayoutAtomically(
     ? terminalStatus
     : "failed";
 
+  const allowedSourceStatuses =
+    allowedTerminal === "reversed"
+      ? ["pending", "processing", "completed"]
+      : ["pending", "processing"];
+
   const now = new Date();
   const setPayload = {
     status: allowedTerminal,
@@ -576,28 +599,39 @@ export async function refundPayoutAtomically(
   if (gatewayStatusCode) setPayload.gatewayStatusCode = String(gatewayStatusCode);
   if (adminNotes !== undefined) setPayload.adminNotes = adminNotes;
 
-  const lockedPayout = await Payout.findOneAndUpdate(
+  const prePayout = await Payout.findOneAndUpdate(
     {
       _id: payoutObjId,
-      status: { $in: ["pending", "processing"] },
+      status: { $in: allowedSourceStatuses },
       refundedAt: null,
     },
     { $set: setPayload },
-    { new: true }
+    { new: false }
   );
 
-  if (!lockedPayout) {
+  if (!prePayout) {
     const current = await Payout.findById(payoutObjId);
     return { refunded: false, alreadyTerminal: true, payout: current };
   }
+
+  const wasCompleted = prePayout.status === "completed";
+  const lockedPayout = (await Payout.findById(payoutObjId)) || {
+    ...prePayout.toObject(),
+    ...setPayload,
+  };
 
   let remainingBalance = null;
   let updatedLedger = null;
 
   if (lockedPayout.recipientType === "admin") {
-    updatedLedger = await refundAdminWithdrawalINR(lockedPayout.amount);
+    updatedLedger = wasCompleted
+      ? await reverseCompletedAdminWithdrawalInLedger(lockedPayout.amount)
+      : await refundAdminWithdrawalINR(lockedPayout.amount);
     remainingBalance = computeAdminWithdrawableINR(updatedLedger);
   } else if (lockedPayout.hostId) {
+    if (wasCompleted) {
+      updatedLedger = await reverseCompletedHostPayoutInLedger(lockedPayout.amount);
+    }
     const refundedHost = await Host.findOneAndUpdate(
       { _id: lockedPayout.hostId },
       [
@@ -617,14 +651,43 @@ export async function refundPayoutAtomically(
     remainingBalance = refundedHost?.earningsPending ?? null;
   }
 
+  if (wasCompleted) {
+    await AuditLog.create({
+      userId: String(lockedPayout.hostId || lockedPayout.adminId || "system"),
+      userRole: lockedPayout.recipientType === "admin" ? "admin" : "host",
+      action: "PAYOUT_POST_COMPLETION_REVERSED",
+      ipAddress: "127.0.0.1",
+      userAgent: "Cashfree Payout Webhook",
+      details: {
+        payoutId: lockedPayout.payoutId,
+        transferId: lockedPayout.transferId,
+        recipientType: lockedPayout.recipientType,
+        amount: lockedPayout.amount,
+        previousStatus: "completed",
+        reason: lockedPayout.failureReason,
+      },
+    }).catch(() => {});
+
+    io?.to("admin")?.emit("admin:financial-alert", {
+      type: "payout_post_completion_reversed",
+      payoutId: lockedPayout.payoutId,
+      recipientType: lockedPayout.recipientType,
+      amount: lockedPayout.amount,
+      reason: lockedPayout.failureReason,
+      timestamp: now.toISOString(),
+    });
+  }
+
   emitPayoutUpdated(io, lockedPayout, {
     refunded: true,
+    wasCompletedReversal: wasCompleted,
     ...(remainingBalance !== null ? { remainingBalance } : {}),
     ...(updatedLedger ? { adminWithdrawableINR: computeAdminWithdrawableINR(updatedLedger) } : {}),
   });
 
   return {
     refunded: true,
+    wasCompletedReversal: wasCompleted,
     payout: lockedPayout,
     remainingBalance,
     ledger: updatedLedger,
@@ -647,6 +710,10 @@ async function ensureCashfreeBeneficiary({
     return cachedBeneficiary.beneficiaryId;
   }
 
+  // Destination-hashed beneficiary_id ensures updating Bank/UPI registers a fresh Cashfree
+  // beneficiary instead of hitting 409 on an old beneficiary_id pointing to stale details.
+  const versionedBeneficiaryId = `${sanitizeBeneficiaryId(beneficiaryId).slice(0, 39)}_${destHash.slice(0, 8)}`;
+
   const instrumentDetails =
     rawDestination.mode === "imps"
       ? {
@@ -658,7 +725,7 @@ async function ensureCashfreeBeneficiary({
         };
 
   const beneficiaryPayload = {
-    beneficiary_id: beneficiaryId,
+    beneficiary_id: versionedBeneficiaryId,
     beneficiary_name: String(rawDestination.accountName || "RoseSparke Recipient").slice(0, 100),
     beneficiary_instrument_details: instrumentDetails,
     beneficiary_contact_details: {
@@ -683,10 +750,13 @@ async function ensureCashfreeBeneficiary({
   }
 
   if (typeof onBeneficiarySaved === "function") {
-    await onBeneficiarySaved({ beneficiaryId, beneficiaryHash: destHash }).catch(() => {});
+    await onBeneficiarySaved({
+      beneficiaryId: versionedBeneficiaryId,
+      beneficiaryHash: destHash,
+    }).catch(() => {});
   }
 
-  return beneficiaryId;
+  return versionedBeneficiaryId;
 }
 
 /**
@@ -713,12 +783,15 @@ export async function dispatchCashfreeTransfer({
       .toString("hex")
       .toUpperCase()}`;
     const devCfTransferId = `cf_dev_tr_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-    const estimatedFee = estimateCashfreePayoutFeeINR(payout.amount);
+    const transferMode = payout.transferMode || rawDestination.mode || "imps";
+    const estimatedFee = estimateCashfreePayoutFeeINR(payout.amount, transferMode);
+    const devDestHash = computeDestinationHash(rawDestination);
+    const devBeneficiaryId = `${sanitizeBeneficiaryId(beneficiaryIdBase).slice(0, 39)}_${devDestHash.slice(0, 8)}`;
 
     const completed = await completePayoutAtomically(payout._id, {
       utr: devUtr,
       cfTransferId: devCfTransferId,
-      beneficiaryId: beneficiaryIdBase,
+      beneficiaryId: devBeneficiaryId,
       gatewayStatus: "SUCCESS",
       gatewayStatusCode: "200",
       actualFeeINR: estimatedFee,
@@ -774,7 +847,10 @@ export async function dispatchCashfreeTransfer({
           (Number(cfResp.transfer_service_charge) || 0) +
             (Number(cfResp.transfer_service_tax) || 0)
         )
-      : estimateCashfreePayoutFeeINR(payout.amount);
+      : estimateCashfreePayoutFeeINR(
+          payout.amount,
+          payout.transferMode || rawDestination.mode || "imps"
+        );
 
     if (gwStatus === "SUCCESS") {
       const completed = await completePayoutAtomically(payout._id, {
@@ -839,9 +915,50 @@ export async function dispatchCashfreeTransfer({
       payout: processingPayout,
     };
   } catch (gatewayErr) {
+    const errMsg = String(gatewayErr?.message || "Cashfree Payouts transfer failed");
+    const errCode = String(gatewayErr?.code || "").toLowerCase();
+    const isLiquidityShortfall =
+      errCode.includes("insufficient_balance") ||
+      errCode.includes("insufficient_fund") ||
+      /insufficient.*(balance|fund)/i.test(errMsg);
+
+    if (isLiquidityShortfall) {
+      await setPayoutLiquidityAlert({
+        active: true,
+        message: `Cashfree Payouts wallet has insufficient balance for ₹${payout.amount} ${payout.recipientType} payout (${payout.payoutId}): ${errMsg}`,
+        payoutId: payout.payoutId,
+        amountINR: payout.amount,
+      }).catch(() => {});
+
+      io?.to("admin")?.emit("payout:liquidity-alert", {
+        active: true,
+        payoutId: payout.payoutId,
+        recipientType: payout.recipientType,
+        amount: payout.amount,
+        message: errMsg,
+        timestamp: new Date().toISOString(),
+      });
+
+      await AuditLog.create({
+        userId: String(payout.hostId || payout.adminId || "system"),
+        userRole: payout.recipientType === "admin" ? "admin" : "host",
+        action: "PAYOUT_WALLET_LOW_LIQUIDITY",
+        ipAddress: "127.0.0.1",
+        userAgent: "Cashfree Payouts",
+        details: {
+          payoutId: payout.payoutId,
+          transferId: payout.transferId,
+          recipientType: payout.recipientType,
+          amount: payout.amount,
+          errorCode: errCode || null,
+          errorMessage: errMsg,
+        },
+      }).catch(() => {});
+    }
+
     const refundRes = await refundPayoutAtomically(payout._id, {
       terminalStatus: "failed",
-      reason: gatewayErr?.message || "Cashfree Payouts transfer failed",
+      reason: errMsg,
       gatewayStatus: "FAILED",
       gatewayStatusCode: gatewayErr?.status ? String(gatewayErr.status) : null,
       io,
@@ -850,7 +967,8 @@ export async function dispatchCashfreeTransfer({
     return {
       ok: false,
       refunded: refundRes.refunded,
-      error: gatewayErr?.message || "Cashfree Payouts transfer failed",
+      isLiquidityShortfall,
+      error: errMsg,
       payout: refundRes.payout,
       remainingBalance: refundRes.remainingBalance,
     };
@@ -1013,7 +1131,7 @@ export async function initiateHostWithdrawal({
   const suffix = crypto.randomBytes(3).toString("hex");
   const payoutId = `payout_${Date.now()}_${suffix}`;
   const transferId = `rs_tr_${Date.now()}_${suffix}`;
-  const estimatedFee = estimateCashfreePayoutFeeINR(withdrawAmt);
+  const estimatedFee = estimateCashfreePayoutFeeINR(withdrawAmt, dest.transferMode);
 
   let payout;
   try {
@@ -1141,12 +1259,17 @@ export async function initiateHostWithdrawal({
   }).catch(() => {});
 
   if (!transferResult.ok) {
+    const hostErrorMessage = transferResult.isLiquidityShortfall
+      ? `Instant bank transfer is temporarily delayed while our settlement pool refills. ₹${withdrawAmt} has been safely refunded to your balance — please try again shortly.`
+      : `Payout transfer failed and ₹${withdrawAmt} was refunded to your balance: ${transferResult.error}`;
+
     return {
       statusCode: 502,
       body: {
         success: false,
         refunded: Boolean(transferResult.refunded),
-        message: `Payout transfer failed and ₹${withdrawAmt} was refunded to your balance: ${transferResult.error}`,
+        isLiquidityShortfall: Boolean(transferResult.isLiquidityShortfall),
+        message: hostErrorMessage,
         payout: transferResult.payout,
         remainingBalance: transferResult.remainingBalance ?? updatedHost.earningsPending,
       },
@@ -1234,17 +1357,21 @@ export async function initiateAdminWithdrawal({
     };
   }
 
-  const estimatedFee = estimateCashfreePayoutFeeINR(withdrawAmt);
+  const estimatedFee = estimateCashfreePayoutFeeINR(withdrawAmt, dest.transferMode);
   const reservedLedger = await reserveAdminWithdrawalINR(withdrawAmt, estimatedFee);
   if (!reservedLedger) {
     const currentWithdrawable = computeAdminWithdrawableINR(ledger);
-    const maxSafeAfterFee = round2(Math.max(0, currentWithdrawable - estimatedFee));
+    const maxSafeAfterFee = computeMaxAdminWithdrawableAfterFee(
+      currentWithdrawable,
+      dest.transferMode
+    );
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: `Insufficient Admin withdrawable balance (including ₹${estimatedFee.toFixed(2)} Cashfree transfer fee). Available: ₹${currentWithdrawable.toFixed(2)} (max withdrawable: ₹${Math.floor(maxSafeAfterFee)}), requested: ₹${withdrawAmt}.`,
+        message: `Insufficient Admin withdrawable balance (including ₹${estimatedFee.toFixed(2)} Cashfree ${dest.transferMode.toUpperCase()} transfer fee). Available: ₹${currentWithdrawable.toFixed(2)} (max withdrawable: ₹${maxSafeAfterFee}), requested: ₹${withdrawAmt}.`,
         adminWithdrawableINR: currentWithdrawable,
+        maxSafeAdminWithdrawINR: maxSafeAfterFee,
         estimatedFeeINR: estimatedFee,
       },
     };
@@ -1293,8 +1420,8 @@ export async function initiateAdminWithdrawal({
     rawDestination: dest.rawDestination,
     beneficiaryIdBase: "rs_admin_main",
     recipientContact: {
-      phone: "9999999999",
-      email: "admin-payouts@rosesparke.com",
+      phone: sanitizePhone10(process.env.ADMIN_PAYOUT_PHONE || "9999999999"),
+      email: String(process.env.ADMIN_PAYOUT_EMAIL || "admin-payouts@rosesparke.com").trim(),
     },
     cachedBeneficiary: {
       beneficiaryId: dest.rawAccount.cashfreeBeneficiaryId,
@@ -1597,6 +1724,21 @@ export async function processCashfreePayoutWebhook({
     : null;
 
   if (!transferId && !cfTransferId) {
+    const isTestPing =
+      eventType.includes("TEST") ||
+      body?.test === true ||
+      !body?.data ||
+      Object.keys(transferData || {}).length === 0;
+    if (isTestPing) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          test: true,
+          message: "Cashfree payout webhook test ping acknowledged.",
+        },
+      };
+    }
     return {
       statusCode: 400,
       body: { success: false, message: "Payout webhook missing transfer_id." },
@@ -1718,6 +1860,260 @@ export async function processCashfreePayoutWebhook({
   };
 }
 
+/**
+ * Queries Cashfree Payouts V2 directly for a single stuck "processing" payout
+ * and atomically settles (SUCCESS) or refunds (FAILED/REJECTED/REVERSED) it.
+ */
+export async function syncSinglePayoutStatusWithCashfree(
+  payoutIdOrDoc,
+  { io = null } = {}
+) {
+  let payout = null;
+  if (payoutIdOrDoc && typeof payoutIdOrDoc === "object" && payoutIdOrDoc._id) {
+    payout = await Payout.findById(payoutIdOrDoc._id);
+  } else if (payoutIdOrDoc) {
+    const rawId = String(payoutIdOrDoc).trim();
+    const lookupFilter = mongoose.isValidObjectId(rawId)
+      ? { $or: [{ payoutId: rawId }, { transferId: rawId }, { _id: rawId }] }
+      : { $or: [{ payoutId: rawId }, { transferId: rawId }] };
+    payout = await Payout.findOne(lookupFilter);
+  }
+
+  if (!payout) {
+    return {
+      synced: false,
+      statusCode: 404,
+      message: "Payout record not found.",
+    };
+  }
+
+  if (["completed", "failed", "rejected", "reversed"].includes(payout.status)) {
+    return {
+      synced: false,
+      alreadyTerminal: true,
+      statusCode: 200,
+      status: payout.status,
+      message: `Payout is already in terminal status '${payout.status}'.`,
+      payout,
+    };
+  }
+
+  if (payout.status !== "processing") {
+    return {
+      synced: false,
+      statusCode: 400,
+      status: payout.status,
+      message: `Only 'processing' payouts can be synced with Cashfree (current: '${payout.status}').`,
+      payout,
+    };
+  }
+
+  if (payout.isDevSandbox) {
+    return {
+      synced: false,
+      statusCode: 200,
+      status: payout.status,
+      message: "Dev sandbox payout does not require live Cashfree status sync.",
+      payout,
+    };
+  }
+
+  let cfConfig;
+  try {
+    cfConfig = getCashfreePayoutConfig();
+  } catch (cfgErr) {
+    return {
+      synced: false,
+      statusCode: 503,
+      message: cfgErr.message,
+      payout,
+    };
+  }
+
+  if (!cfConfig.isConfigured) {
+    return {
+      synced: false,
+      statusCode: 503,
+      message: "Cashfree Payouts credentials are not configured.",
+      payout,
+    };
+  }
+
+  const lookupTransferId = payout.transferId || payout.payoutId;
+  const cfResp = await getCashfreeTransferStatus(lookupTransferId, cfConfig);
+
+  const gwStatus = String(cfResp?.status || "").trim().toUpperCase();
+  const cfTransferId = cfResp?.cf_transfer_id
+    ? String(cfResp.cf_transfer_id)
+    : payout.cfTransferId || null;
+  const utr = cfResp?.transfer_utr || cfResp?.utr || payout.utr || null;
+  const statusCode = cfResp?.status_code ? String(cfResp.status_code) : null;
+
+  const hasExactFee =
+    cfResp?.transfer_service_charge !== undefined &&
+    cfResp?.transfer_service_charge !== null;
+  const actualFeeINR = hasExactFee
+    ? round2(
+        (Number(cfResp.transfer_service_charge) || 0) +
+          (Number(cfResp.transfer_service_tax) || 0)
+      )
+    : null;
+
+  if (gwStatus === "SUCCESS") {
+    const res = await completePayoutAtomically(payout._id, {
+      utr,
+      cfTransferId,
+      gatewayStatus: gwStatus,
+      gatewayStatusCode: statusCode,
+      actualFeeINR,
+      isDevSandbox: false,
+      io,
+    });
+    return {
+      synced: true,
+      transitioned: Boolean(res.completed),
+      statusCode: 200,
+      status: res.payout?.status || "completed",
+      gatewayStatus: gwStatus,
+      message: `Payout ${payout.payoutId} confirmed COMPLETED by Cashfree.`,
+      payout: res.payout,
+    };
+  }
+
+  if (gwStatus === "FAILED" || gwStatus === "REJECTED" || gwStatus === "REVERSED") {
+    const terminalStatus = gwStatus.toLowerCase();
+    const res = await refundPayoutAtomically(payout._id, {
+      terminalStatus,
+      reason:
+        cfResp?.status_description ||
+        cfResp?.message ||
+        `Cashfree status poll returned ${gwStatus}`,
+      gatewayStatus: gwStatus,
+      gatewayStatusCode: statusCode,
+      io,
+    });
+    return {
+      synced: true,
+      transitioned: Boolean(res.refunded),
+      refunded: Boolean(res.refunded),
+      statusCode: 200,
+      status: res.payout?.status || terminalStatus,
+      gatewayStatus: gwStatus,
+      message: `Payout ${payout.payoutId} confirmed ${gwStatus} by Cashfree and refunded.`,
+      payout: res.payout,
+      remainingBalance: res.remainingBalance,
+    };
+  }
+
+  const updated = await Payout.findByIdAndUpdate(
+    payout._id,
+    {
+      $set: {
+        ...(cfTransferId ? { cfTransferId } : {}),
+        ...(utr ? { utr: String(utr) } : {}),
+        ...(gwStatus ? { gatewayStatus: gwStatus } : {}),
+        ...(statusCode ? { gatewayStatusCode: statusCode } : {}),
+      },
+    },
+    { new: true }
+  );
+
+  return {
+    synced: true,
+    transitioned: false,
+    statusCode: 200,
+    status: updated?.status || payout.status,
+    gatewayStatus: gwStatus || "PENDING",
+    message: `Payout ${payout.payoutId} is still ${gwStatus || "PENDING"} at Cashfree.`,
+    payout: updated || payout,
+  };
+}
+
+/**
+ * Reconciles stuck "processing" payouts older than `minAgeMs` against Cashfree Payouts V2.
+ * Safe to run periodically from a background worker or on-demand from Admin UI.
+ */
+export async function reconcileStuckProcessingPayouts({
+  minAgeMs = 2 * 60 * 1000,
+  limit = 30,
+  io = null,
+} = {}) {
+  let cfConfig;
+  try {
+    cfConfig = getCashfreePayoutConfig();
+  } catch {
+    return {
+      skipped: true,
+      reason: "cashfree_payouts_not_configured",
+      checked: 0,
+      completed: 0,
+      refunded: 0,
+      stillProcessing: 0,
+      errors: 0,
+    };
+  }
+
+  if (!cfConfig.isConfigured) {
+    return {
+      skipped: true,
+      reason: "cashfree_payouts_not_configured",
+      checked: 0,
+      completed: 0,
+      refunded: 0,
+      stillProcessing: 0,
+      errors: 0,
+    };
+  }
+
+  const safeAgeMs = Math.max(0, Number(minAgeMs) || 0);
+  const cutoff = new Date(Date.now() - safeAgeMs);
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 30));
+
+  const stuckPayouts = await Payout.find({
+    status: "processing",
+    isDevSandbox: { $ne: true },
+    $or: [
+      { initiatedAt: { $lte: cutoff } },
+      { initiatedAt: null, createdAt: { $lte: cutoff } },
+    ],
+  })
+    .sort({ initiatedAt: 1, createdAt: 1 })
+    .limit(safeLimit);
+
+  let completed = 0;
+  let refunded = 0;
+  let stillProcessing = 0;
+  let errors = 0;
+
+  for (const p of stuckPayouts) {
+    try {
+      const res = await syncSinglePayoutStatusWithCashfree(p, { io });
+      if (res.status === "completed" && res.transitioned) {
+        completed++;
+      } else if (res.refunded) {
+        refunded++;
+      } else {
+        stillProcessing++;
+      }
+    } catch (err) {
+      errors++;
+      console.error(
+        `[PayoutReconcile] Failed syncing payout ${p.payoutId}:`,
+        err?.message || err
+      );
+    }
+  }
+
+  return {
+    skipped: false,
+    checked: stuckPayouts.length,
+    completed,
+    refunded,
+    stillProcessing,
+    errors,
+  };
+}
+
 export default {
   getIstStartOfToday,
   getResolvedAdminPayoutAccount,
@@ -1732,4 +2128,6 @@ export default {
   initiateAdminWithdrawal,
   triggerPendingHostPayout,
   processCashfreePayoutWebhook,
+  syncSinglePayoutStatusWithCashfree,
+  reconcileStuckProcessingPayouts,
 };

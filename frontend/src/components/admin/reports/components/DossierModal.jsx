@@ -33,7 +33,7 @@ export default function DossierModal({
                 </span>
               </h3>
               <p className="text-[11px] text-gray-400 font-mono">
-                Subject ID: {dossierData?.userRegistration?.userId || "N/A"} • Generated:{" "}
+                User ID: {dossierData?.userRegistration?.userCode || dossierData?.userRegistration?.userId || "N/A"} • Generated:{" "}
                 {dossierData?.complianceCertificate?.generatedAt
                   ? new Date(dossierData.complianceCertificate.generatedAt).toLocaleString()
                   : new Date().toLocaleString()}
@@ -102,11 +102,20 @@ export default function DossierModal({
               </DossierSection>
 
               {/* Section 2: User Account Registration & Forensic Records */}
-              <DossierSection title="2. User Account Registration &amp; Forensic Profile">
+              <DossierSection
+                title="2. User Account Registration &amp; Forensic Profile"
+                badge="Access Logged in AuditLog"
+              >
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+                  <div className="p-2 rounded-xl bg-black/40 border border-teal-500/25">
+                    <span className="text-gray-500 block text-[10px]">User ID Number:</span>
+                    <span className="text-teal-300 font-bold">
+                      {dossierData.userRegistration?.userCode || "N/A"}
+                    </span>
+                  </div>
                   <div className="p-2 rounded-xl bg-black/40 border border-white/5">
-                    <span className="text-gray-500 block text-[10px]">Account User ID:</span>
-                    <span className="text-white font-bold">
+                    <span className="text-gray-500 block text-[10px]">Internal Account ID:</span>
+                    <span className="text-white font-bold break-all">
                       {dossierData.userRegistration?.userId || "N/A"}
                     </span>
                   </div>
@@ -116,9 +125,9 @@ export default function DossierModal({
                       {dossierData.userRegistration?.nickname || "User"}
                     </span>
                   </div>
-                  <div className="p-2 rounded-xl bg-black/40 border border-white/5">
-                    <span className="text-gray-500 block text-[10px]">Registered Email:</span>
-                    <span className="text-white">
+                  <div className="p-2 rounded-xl bg-black/40 border border-violet-500/25">
+                    <span className="text-gray-500 block text-[10px]">Registered Email (LE Dossier):</span>
+                    <span className="text-white break-all">
                       {dossierData.userRegistration?.email || "N/A"}
                     </span>
                   </div>

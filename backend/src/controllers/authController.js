@@ -8,9 +8,19 @@ import { CallTransaction } from "../models/CallTransaction.js";
 import { OtpVerification } from "../models/OtpVerification.js";
 import { Report } from "../models/Report.js";
 import { AuditLog } from "../models/AuditLog.js";
-import { generateToken } from "../utils/tokenGenerator.js";
+import {
+  generateToken,
+  generatePendingGoogleToken,
+  verifyPendingGoogleToken,
+  PENDING_GOOGLE_TOKEN_TTL_SECONDS,
+} from "../utils/tokenGenerator.js";
 import { sendOtpEmail } from "../services/emailService.js";
-import { isSafeImageUrl } from "../utils/validationHelper.js";
+import {
+  DEFAULT_CLIENT_AVATAR,
+  escapeRegex,
+  isSafeImageUrl,
+  validateNickname,
+} from "../utils/validationHelper.js";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_OTP_PURPOSES = new Set(["verification", "login", "forgot-password"]);
@@ -20,6 +30,54 @@ const asScalarString = (value) => {
   if (typeof value === "string") return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return "";
+};
+
+const hasExplicitLegalConsent = (is18PlusVerified, termsAccepted) =>
+  is18PlusVerified === true && termsAccepted === true;
+
+const maskEmailHint = (email) => {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visible = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${visible}${"*".repeat(Math.max(2, Math.min(5, local.length - visible.length)))}@${domain}`;
+};
+
+const isNicknameTaken = async (nicknameLower, excludeUserId = null) => {
+  if (!nicknameLower) return false;
+  const query = {
+    $or: [
+      { nicknameLower },
+      { nickname: new RegExp(`^${escapeRegex(nicknameLower)}$`, "i") },
+    ],
+  };
+  if (excludeUserId && mongoose.isValidObjectId(excludeUserId)) {
+    query._id = { $ne: excludeUserId };
+  }
+  const existing = await User.exists(query);
+  return Boolean(existing);
+};
+
+const createUserWithUniqueCode = async (docData, maxRetries = 5) => {
+  for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    try {
+      return await User.create({
+        ...docData,
+        avatar: DEFAULT_CLIENT_AVATAR,
+      });
+    } catch (err) {
+      const isUserCodeDup =
+        err?.code === 11000 &&
+        (err?.keyPattern?.userCode || String(err?.message || "").includes("userCode"));
+      if (isUserCodeDup && attempt < maxRetries - 1) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Unable to create user with a unique User ID.");
 };
 
 const verifyOtpAttempt = async ({ email, otp, purposeFilter }) => {
@@ -169,16 +227,38 @@ export const register = async (req, res, next) => {
       });
     }
 
-    if (is18PlusVerified === false || termsAccepted === false) {
+    if (!hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
       return res.status(400).json({
         success: false,
+        code: "TERMS_REQUIRED",
         message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
+      });
+    }
+
+    const nickCheck = validateNickname(cleanNickname);
+    if (!nickCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        code: nickCheck.code,
+        message: nickCheck.message,
       });
     }
 
     const existing = await User.findOne({ email: cleanEmail });
     if (existing) {
-      return res.status(400).json({ success: false, message: "Email already registered." });
+      return res.status(409).json({
+        success: false,
+        code: "ACCOUNT_ALREADY_EXISTS",
+        message: "Email already registered.",
+      });
+    }
+
+    if (await isNicknameTaken(nickCheck.nicknameLower)) {
+      return res.status(409).json({
+        success: false,
+        code: "NICKNAME_TAKEN",
+        message: "This nickname is already taken. Please choose another.",
+      });
     }
 
     const otpCheck = await verifyOtpAttempt({
@@ -197,16 +277,17 @@ export const register = async (req, res, next) => {
     const hashedPassword = await bcrypt.hash(cleanPassword, salt);
     const clientIp = getClientIp(req);
 
-    const user = await User.create({
+    const user = await createUserWithUniqueCode({
       email: cleanEmail,
       password: hashedPassword,
-      nickname: cleanNickname || "RoseSparke Caller",
+      nickname: nickCheck.nickname,
+      avatar: DEFAULT_CLIENT_AVATAR,
       role: "client",
       coinBalance: 0,
       authProvider: "email",
       emailVerified: true,
-      is18PlusVerified: Boolean(is18PlusVerified !== undefined ? is18PlusVerified : true),
-      termsAccepted: Boolean(termsAccepted !== undefined ? termsAccepted : true),
+      is18PlusVerified: true,
+      termsAccepted: true,
       termsAcceptedAt: new Date(),
       signupIpAddress: clientIp,
       ipAddress: clientIp,
@@ -227,6 +308,7 @@ export const register = async (req, res, next) => {
       ipAddress: clientIp,
       userAgent: req.headers["user-agent"] || "Unknown Device",
       details: {
+        userCode: user.userCode,
         email: user.email,
         authProvider: user.authProvider,
         is18PlusVerified: user.is18PlusVerified,
@@ -248,9 +330,10 @@ export const register = async (req, res, next) => {
       token,
       user: {
         id: user._id,
+        userCode: user.userCode,
         email: user.email,
         nickname: user.nickname,
-        avatar: user.avatar,
+        avatar: DEFAULT_CLIENT_AVATAR,
         role: user.role,
         coinBalance: user.coinBalance,
         is18PlusVerified: user.is18PlusVerified,
@@ -276,12 +359,6 @@ export const browserQuickConnect = async (req, res, next) => {
     }
 
     const { email, nickname, is18PlusVerified, termsAccepted } = req.body;
-    if (is18PlusVerified === false || termsAccepted === false) {
-      return res.status(400).json({
-        success: false,
-        message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
-      });
-    }
 
     const rawEmail = asScalarString(email).toLowerCase().trim();
     const cleanEmail = rawEmail || `guest_${Date.now()}@rosesparke.internal`;
@@ -297,12 +374,37 @@ export const browserQuickConnect = async (req, res, next) => {
     }
 
     if (!user) {
-      user = await User.create({
+      if (!hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
+        return res.status(400).json({
+          success: false,
+          code: "TERMS_REQUIRED",
+          message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
+        });
+      }
+
+      const nickCheck = validateNickname(cleanNickname);
+      if (!nickCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          code: nickCheck.code,
+          message: nickCheck.message,
+        });
+      }
+      if (await isNicknameTaken(nickCheck.nicknameLower)) {
+        return res.status(409).json({
+          success: false,
+          code: "NICKNAME_TAKEN",
+          message: "This nickname is already taken. Please choose another.",
+        });
+      }
+
+      user = await createUserWithUniqueCode({
         email: cleanEmail,
-        nickname: cleanNickname || "Quick Caller",
+        nickname: nickCheck.nickname,
+        avatar: DEFAULT_CLIENT_AVATAR,
         authProvider: "browser-quick-connect",
-        is18PlusVerified: Boolean(is18PlusVerified !== undefined ? is18PlusVerified : true),
-        termsAccepted: Boolean(termsAccepted !== undefined ? termsAccepted : true),
+        is18PlusVerified: true,
+        termsAccepted: true,
         termsAcceptedAt: new Date(),
         signupIpAddress: clientIp,
         ipAddress: clientIp,
@@ -321,9 +423,12 @@ export const browserQuickConnect = async (req, res, next) => {
         action: "USER_REGISTER",
         ipAddress: clientIp,
         userAgent: req.headers["user-agent"] || "Unknown Device",
-        details: { authProvider: "browser-quick-connect" },
+        details: { authProvider: "browser-quick-connect", userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     } else {
+      if (user.role !== "admin") {
+        user.avatar = DEFAULT_CLIENT_AVATAR;
+      }
       user.is18PlusVerified = true;
       user.termsAccepted = true;
       user.lastActive = new Date();
@@ -341,7 +446,7 @@ export const browserQuickConnect = async (req, res, next) => {
         action: "USER_LOGIN",
         ipAddress: clientIp,
         userAgent: req.headers["user-agent"] || "Unknown Device",
-        details: { authProvider: "browser-quick-connect" },
+        details: { authProvider: "browser-quick-connect", userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     }
 
@@ -394,6 +499,24 @@ export const sendOtp = async (req, res, next) => {
       }
     }
 
+    if (mode === "register" && cleanPurpose === "verification") {
+      const existingUser = await User.findOne({ email: cleanEmail });
+      if (existingUser) {
+        if (existingUser.isBanned || existingUser.isDeleted) {
+          return res.status(403).json({
+            success: false,
+            message: `Account is suspended: ${existingUser.banReason || "Violation"}`,
+          });
+        }
+        return res.status(409).json({
+          success: false,
+          code: "ACCOUNT_ALREADY_EXISTS",
+          email: cleanEmail,
+          message: "An account already exists with this email. Please sign in instead.",
+        });
+      }
+    }
+
     // Generate cryptographically random 6-digit OTP and invalidate prior unused codes for this purpose
     const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
@@ -403,7 +526,7 @@ export const sendOtp = async (req, res, next) => {
       { $set: { isVerified: true } }
     );
 
-    await OtpVerification.create({
+    const createdOtp = await OtpVerification.create({
       email: cleanEmail,
       otp,
       purpose: cleanPurpose,
@@ -414,6 +537,18 @@ export const sendOtp = async (req, res, next) => {
     // Dispatch branded verification email via Gmail SMTP (or fallback to console)
     const emailResult = await sendOtpEmail(cleanEmail, otp, cleanPurpose);
 
+    if (emailResult && emailResult.success === false) {
+      createdOtp.isVerified = true;
+      await createdOtp.save().catch(() => {});
+      return res.status(502).json({
+        success: false,
+        code: "EMAIL_DELIVERY_FAILED",
+        emailDelivered: false,
+        message:
+          "We could not deliver the verification email right now. Please check your email address or try Google Sign-In.",
+      });
+    }
+
     if (process.env.NODE_ENV !== "production") {
       console.log(`[OTP Sent] To: ${cleanEmail} | Code: ${otp} (for ${cleanPurpose})`);
     }
@@ -423,7 +558,7 @@ export const sendOtp = async (req, res, next) => {
       message: `OTP sent successfully to ${cleanEmail}.`,
       remainingSeconds: 60,
       debugOtp: process.env.NODE_ENV === "development" ? otp : undefined,
-      emailDelivered: emailResult.success,
+      emailDelivered: Boolean(emailResult?.success),
     });
   } catch (error) {
     next(error);
@@ -476,24 +611,56 @@ export const verifyOtp = async (req, res, next) => {
       });
     }
 
-    if (!user && (is18PlusVerified === false || termsAccepted === false)) {
-      return res.status(400).json({
+    if (user && mode === "register") {
+      return res.status(409).json({
         success: false,
-        message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
+        code: "ACCOUNT_ALREADY_EXISTS",
+        email: cleanEmail,
+        message: "An account already exists with this email. Please sign in instead.",
       });
+    }
+
+    let validatedNick = null;
+    if (!user) {
+      if (!hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
+        return res.status(400).json({
+          success: false,
+          code: "TERMS_REQUIRED",
+          message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
+        });
+      }
+
+      const nickCheck = validateNickname(cleanNickname);
+      if (!nickCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          code: nickCheck.code,
+          message: nickCheck.message,
+        });
+      }
+
+      if (await isNicknameTaken(nickCheck.nicknameLower)) {
+        return res.status(409).json({
+          success: false,
+          code: "NICKNAME_TAKEN",
+          message: "This nickname is already taken. Please choose another.",
+        });
+      }
+      validatedNick = nickCheck.nickname;
     }
 
     record.isVerified = true;
     await record.save();
 
     if (!user) {
-      user = await User.create({
+      user = await createUserWithUniqueCode({
         email: cleanEmail,
-        nickname: cleanNickname || "RoseSparke Caller",
+        nickname: validatedNick,
+        avatar: DEFAULT_CLIENT_AVATAR,
         authProvider: "email",
         emailVerified: true,
-        is18PlusVerified: Boolean(is18PlusVerified !== undefined ? is18PlusVerified : true),
-        termsAccepted: Boolean(termsAccepted !== undefined ? termsAccepted : true),
+        is18PlusVerified: true,
+        termsAccepted: true,
         termsAcceptedAt: new Date(),
         signupIpAddress: clientIp,
         ipAddress: clientIp,
@@ -512,11 +679,14 @@ export const verifyOtp = async (req, res, next) => {
         action: "USER_REGISTER",
         ipAddress: clientIp,
         userAgent: req.headers["user-agent"] || "Unknown Device",
-        details: { authProvider: "email_otp" },
+        details: { authProvider: "email_otp", userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     } else {
       if (user.emailVerified === false) {
         user.password = undefined;
+      }
+      if (user.role !== "admin") {
+        user.avatar = DEFAULT_CLIENT_AVATAR;
       }
       user.emailVerified = true;
       user.is18PlusVerified = true;
@@ -536,7 +706,7 @@ export const verifyOtp = async (req, res, next) => {
         action: "USER_LOGIN",
         ipAddress: clientIp,
         userAgent: req.headers["user-agent"] || "Unknown Device",
-        details: { authProvider: "email_otp" },
+        details: { authProvider: "email_otp", userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     }
 
@@ -559,51 +729,80 @@ export const resendOtp = async (req, res, next) => {
 
 /**
  * Real Google OAuth 2.0 / Google Identity Services Sign-In
- * Verifies the signed Google ID Token (credential) from the browser/phone account chooser.
+ * Verifies the signed Google ID Token (credential) or short-lived 15-minute `pendingToken`.
+ * Privacy Guarantee: NEVER stores or exposes the user's Google profile picture or Google full name.
  */
 export const googleAuth = async (req, res, next) => {
   try {
-    const { credential, nickname, is18PlusVerified, termsAccepted, mode = "register" } = req.body;
-    const googleClientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
+    const {
+      credential,
+      pendingToken,
+      nickname,
+      is18PlusVerified,
+      termsAccepted,
+      mode = "register",
+    } = req.body;
 
-    if (!googleClientId || googleClientId.includes("your_google_client_id")) {
-      return res.status(503).json({
-        success: false,
-        message: "Google Sign-In is not configured on the server yet. Set GOOGLE_CLIENT_ID in backend/.env.",
-      });
+    const cleanPendingToken = asScalarString(pendingToken).trim();
+    const cleanNickname = asScalarString(nickname).trim();
+    let cleanEmail = "";
+    const isPendingCompletion = Boolean(cleanPendingToken);
+
+    if (isPendingCompletion) {
+      const pendingCheck = verifyPendingGoogleToken(cleanPendingToken);
+      if (!pendingCheck.valid) {
+        return res.status(401).json({
+          success: false,
+          code: pendingCheck.expired ? "PENDING_TOKEN_EXPIRED" : "INVALID_PENDING_TOKEN",
+          message: pendingCheck.expired
+            ? "Your Google verification session expired after 15 minutes. Please continue with Google again."
+            : "Invalid Google verification session. Please continue with Google again.",
+        });
+      }
+      cleanEmail = pendingCheck.payload.email.toLowerCase().trim();
+    } else {
+      const googleClientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
+
+      if (!googleClientId || googleClientId.includes("your_google_client_id")) {
+        return res.status(503).json({
+          success: false,
+          message: "Google Sign-In is not configured on the server yet. Set GOOGLE_CLIENT_ID in backend/.env.",
+        });
+      }
+
+      if (!credential || typeof credential !== "string") {
+        return res.status(400).json({
+          success: false,
+          message: "Google ID credential token is required.",
+        });
+      }
+
+      const oauthClient = new OAuth2Client(googleClientId);
+      let payload;
+      try {
+        const ticket = await oauthClient.verifyIdToken({
+          idToken: credential,
+          audience: googleClientId,
+        });
+        payload = ticket.getPayload();
+      } catch (verifyErr) {
+        console.error("[Google OAuth Verify Error]:", verifyErr.message);
+        return res.status(401).json({
+          success: false,
+          message: "Invalid or expired Google Sign-In token. Please try again.",
+        });
+      }
+
+      if (!payload?.email || payload.email_verified === false) {
+        return res.status(401).json({
+          success: false,
+          message: "Your Google account email is not verified.",
+        });
+      }
+
+      cleanEmail = payload.email.toLowerCase().trim();
     }
 
-    if (!credential || typeof credential !== "string") {
-      return res.status(400).json({
-        success: false,
-        message: "Google ID credential token is required.",
-      });
-    }
-
-    const oauthClient = new OAuth2Client(googleClientId);
-    let payload;
-    try {
-      const ticket = await oauthClient.verifyIdToken({
-        idToken: credential,
-        audience: googleClientId,
-      });
-      payload = ticket.getPayload();
-    } catch (verifyErr) {
-      console.error("[Google OAuth Verify Error]:", verifyErr.message);
-      return res.status(401).json({
-        success: false,
-        message: "Invalid or expired Google Sign-In token. Please try again.",
-      });
-    }
-
-    if (!payload?.email || payload.email_verified === false) {
-      return res.status(401).json({
-        success: false,
-        message: "Your Google account email is not verified.",
-      });
-    }
-
-    const cleanEmail = payload.email.toLowerCase().trim();
     const clientIp = getClientIp(req);
     const userAgent = req.headers["user-agent"] || "Unknown Device";
 
@@ -619,35 +818,69 @@ export const googleAuth = async (req, res, next) => {
     let isNewUser = false;
 
     if (!user) {
-      if (mode === "login") {
-        return res.status(404).json({
+      const consentValid = hasExplicitLegalConsent(is18PlusVerified, termsAccepted);
+      const nickCheck = validateNickname(cleanNickname);
+      const nickTaken = nickCheck.valid ? await isNicknameTaken(nickCheck.nicknameLower) : false;
+
+      // On first Google popup (no pendingToken yet), if user came from Sign In tab or hasn't
+      // provided a valid unique nickname + accepted Terms yet, return a 15-min pendingToken
+      // so they can complete profile setup in-place without a second Google popup!
+      if (!isPendingCompletion && (mode === "login" || !consentValid || !nickCheck.valid || nickTaken)) {
+        const issuedPendingToken = generatePendingGoogleToken({ email: cleanEmail });
+        const promptMessage =
+          mode === "login"
+            ? "No account found yet. Choose your nickname and accept Terms & Conditions to complete registration."
+            : !nickCheck.valid
+            ? nickCheck.message
+            : nickTaken
+            ? "That nickname is already taken. Please choose another."
+            : "Please confirm you are 18 or older and accept the Terms & Conditions to finish creating your account.";
+
+        return res.status(200).json({
           success: false,
-          code: "ACCOUNT_NOT_FOUND",
-          email: cleanEmail,
-          message: `No RoseSparke account found for ${cleanEmail}. Please create your account in Create Account.`,
+          code: "REGISTRATION_REQUIRED",
+          requiresProfileSetup: true,
+          pendingToken: issuedPendingToken,
+          expiresInSeconds: PENDING_GOOGLE_TOKEN_TTL_SECONDS,
+          maskedEmail: maskEmailHint(cleanEmail),
+          needsNickname: !nickCheck.valid || nickTaken,
+          needsTerms: !consentValid,
+          message: promptMessage,
         });
       }
 
-      if (is18PlusVerified === false || termsAccepted === false) {
+      if (!consentValid) {
         return res.status(400).json({
           success: false,
+          code: "TERMS_REQUIRED",
           message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
         });
       }
 
-      const fallbackNick =
-        (nickname && nickname.trim()) ||
-        (payload.name && payload.name.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 20)) ||
-        cleanEmail.split("@")[0];
+      if (!nickCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          code: nickCheck.code,
+          message: nickCheck.message,
+        });
+      }
 
-      user = await User.create({
+      if (nickTaken) {
+        return res.status(409).json({
+          success: false,
+          code: "NICKNAME_TAKEN",
+          message: "This nickname is already taken. Please choose another.",
+        });
+      }
+
+      user = await createUserWithUniqueCode({
         email: cleanEmail,
-        nickname: fallbackNick || "RoseSparke Caller",
-        avatar: payload.picture || undefined,
+        nickname: nickCheck.nickname,
+        avatar: DEFAULT_CLIENT_AVATAR,
         authProvider: "google",
         emailVerified: true,
-        is18PlusVerified: Boolean(is18PlusVerified !== undefined ? is18PlusVerified : true),
-        termsAccepted: Boolean(termsAccepted !== undefined ? termsAccepted : true),
+        is18PlusVerified: true,
+        termsAccepted: true,
         termsAcceptedAt: new Date(),
         signupIpAddress: clientIp,
         ipAddress: clientIp,
@@ -668,9 +901,18 @@ export const googleAuth = async (req, res, next) => {
         action: "USER_REGISTER",
         ipAddress: clientIp,
         userAgent,
-        details: { authProvider: "google", email: cleanEmail },
+        details: { authProvider: "google", email: cleanEmail, userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     } else {
+      if (mode === "register" && !isPendingCompletion) {
+        return res.status(409).json({
+          success: false,
+          code: "ACCOUNT_ALREADY_EXISTS",
+          email: cleanEmail,
+          message: "An account already exists with this Google email. Please sign in instead.",
+        });
+      }
+
       if (user.emailVerified === false) {
         user.password = undefined;
       }
@@ -679,13 +921,9 @@ export const googleAuth = async (req, res, next) => {
       user.termsAccepted = true;
       user.lastActive = new Date();
       user.ipAddress = clientIp;
-      if (
-        payload.picture &&
-        (!user.avatar ||
-          user.avatar.includes("unsplash.com") ||
-          user.avatar === "/rosesparke.logoMain.png")
-      ) {
-        user.avatar = payload.picture;
+      // Privacy enforcement: NEVER adopt Google profile picture; enforce website logo for all clients.
+      if (user.role !== "admin") {
+        user.avatar = DEFAULT_CLIENT_AVATAR;
       }
       user.loginHistory.push({
         ip: clientIp,
@@ -700,7 +938,7 @@ export const googleAuth = async (req, res, next) => {
         action: "USER_LOGIN",
         ipAddress: clientIp,
         userAgent,
-        details: { authProvider: "google", email: cleanEmail },
+        details: { authProvider: "google", email: cleanEmail, userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     }
 
@@ -744,6 +982,9 @@ export const login = async (req, res, next) => {
       });
     }
 
+    if (user.role !== "admin") {
+      user.avatar = DEFAULT_CLIENT_AVATAR;
+    }
     user.lastActive = new Date();
     const clientIp = getClientIp(req);
     user.ipAddress = clientIp;
@@ -787,6 +1028,20 @@ export const logout = async (req, res, next) => {
 
 export const getMe = async (req, res, next) => {
   try {
+    if (req.user && req.userRole !== "host" && req.user.role !== "admin") {
+      let dirty = false;
+      if (req.user.avatar !== DEFAULT_CLIENT_AVATAR) {
+        req.user.avatar = DEFAULT_CLIENT_AVATAR;
+        dirty = true;
+      }
+      if (!req.user.userCode) {
+        req.user.userCode = await User.generateUniqueUserCode();
+        dirty = true;
+      }
+      if (dirty && typeof req.user.save === "function") {
+        await req.user.save().catch(() => {});
+      }
+    }
     return res.json({ success: true, user: req.user });
   } catch (error) {
     next(error);
@@ -887,16 +1142,35 @@ export const getCallHistory = async (req, res, next) => {
 export const updateProfile = async (req, res, next) => {
   try {
     const { nickname, avatar } = req.body;
+    const isHost = req.userRole === "host";
+
     if (nickname !== undefined) {
-      const cleanNick = String(nickname).trim().slice(0, 50);
-      if (cleanNick) {
-        if (req.userRole === "host") {
+      if (isHost) {
+        const cleanNick = asScalarString(nickname).trim().slice(0, 50);
+        if (cleanNick) {
           req.user.name = cleanNick;
-        } else {
-          req.user.nickname = cleanNick;
         }
+      } else {
+        const nickCheck = validateNickname(asScalarString(nickname));
+        if (!nickCheck.valid) {
+          return res.status(400).json({
+            success: false,
+            code: nickCheck.code,
+            message: nickCheck.message,
+          });
+        }
+        if (await isNicknameTaken(nickCheck.nicknameLower, req.user._id)) {
+          return res.status(409).json({
+            success: false,
+            code: "NICKNAME_TAKEN",
+            message: "This nickname is already taken. Please choose another.",
+          });
+        }
+        req.user.nickname = nickCheck.nickname;
+        req.user.nicknameLower = nickCheck.nicknameLower;
       }
     }
+
     if (avatar !== undefined && String(avatar).trim()) {
       const cleanAvatar = String(avatar).trim();
       if (!isSafeImageUrl(cleanAvatar)) {
@@ -905,11 +1179,23 @@ export const updateProfile = async (req, res, next) => {
           message: "Invalid or unsupported avatar image URL.",
         });
       }
-      req.user.avatar = cleanAvatar;
-      if (req.userRole === "host") {
+      if (isHost) {
+        req.user.avatar = cleanAvatar;
         req.user.image = cleanAvatar;
+      } else if (cleanAvatar !== DEFAULT_CLIENT_AVATAR) {
+        return res.status(400).json({
+          success: false,
+          code: "CLIENT_AVATAR_LOCKED",
+          message:
+            "Client display pictures are set to the RoseSparke logo for all users to protect your privacy.",
+        });
       }
     }
+
+    if (!isHost && req.user.role !== "admin") {
+      req.user.avatar = DEFAULT_CLIENT_AVATAR;
+    }
+
     await req.user.save();
 
     return res.json({ success: true, user: req.user });
@@ -920,12 +1206,24 @@ export const updateProfile = async (req, res, next) => {
 
 export const checkNickname = async (req, res, next) => {
   try {
-    const cleanNick = asScalarString(req.body?.nickname).trim();
-    if (!cleanNick) {
-      return res.status(400).json({ success: false, available: false, message: "Nickname is required." });
+    const rawNick = asScalarString(req.body?.nickname);
+    const nickCheck = validateNickname(rawNick);
+    if (!nickCheck.valid) {
+      return res.status(200).json({
+        success: true,
+        available: false,
+        code: nickCheck.code,
+        message: nickCheck.message,
+      });
     }
-    const exists = await User.findOne({ nickname: cleanNick });
-    return res.json({ success: true, available: !exists });
+    const taken = await isNicknameTaken(nickCheck.nicknameLower);
+    return res.json({
+      success: true,
+      available: !taken,
+      ...(taken
+        ? { code: "NICKNAME_TAKEN", message: "This nickname is already taken." }
+        : { message: "Nickname is available." }),
+    });
   } catch (error) {
     next(error);
   }

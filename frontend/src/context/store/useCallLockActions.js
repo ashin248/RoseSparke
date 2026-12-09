@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { callPricing } from "../../config/pricing";
+import { DEFAULT_APP_AVATAR } from "../../utils/imageUpload";
 
 const LEGACY_CALL_LOCK_STORAGE_KEY = "rosesparke_call_locks_v1";
 const CALL_LOCK_TTL_MS = 60 * 1000;
@@ -115,7 +116,7 @@ export function useCallLockActions({
         callId: callerInfo?.callId || `call_${now}_${Math.random().toString(36).slice(2, 8)}`,
         callerId: callerInfo?.callerId || callerInfo?.id || "user",
         callerName: callerInfo?.callerName || callerInfo?.name || "Caller",
-        callerImage: callerInfo?.callerImage || callerInfo?.avatar || "",
+        callerImage: DEFAULT_APP_AVATAR,
         callerVip: callerInfo?.callerVip || "",
         callerVipLevel: callerInfo?.callerVipLevel || "",
         ratePerMin: callerInfo?.ratePerMin || dynamicCoinsRate,

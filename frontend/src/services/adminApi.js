@@ -210,11 +210,25 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async updateClientCoins(userId, coinBalance, adjustment) {
+  async getClientIdentity(userId) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/identity`);
+    return parseAdminResponse(res);
+  },
+
+  async updateClientCoins(userId, coinBalance, adjustment, options = {}) {
+    const body = { coinBalance, adjustment };
+    if (options?.fundingSource) body.fundingSource = options.fundingSource;
+    if (
+      options?.netAmountINR !== undefined &&
+      options?.netAmountINR !== null &&
+      String(options.netAmountINR).trim() !== ""
+    ) {
+      body.netAmountINR = Number(options.netAmountINR);
+    }
     const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/coins`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ coinBalance, adjustment }),
+      body: JSON.stringify(body),
     });
     return parseAdminResponse(res);
   },
@@ -289,11 +303,33 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async updatePayoutStatus(payoutId, status, adminNotes = "") {
+  async updatePayoutStatus(payoutId, status, adminNotes = "", utr = undefined) {
     const res = await apiFetch(`/payouts/${encodeURIComponent(payoutId)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, adminNotes }),
+      body: JSON.stringify({
+        status,
+        adminNotes,
+        ...(utr !== undefined && utr !== null ? { utr } : {}),
+      }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async syncPayoutStatus(payoutId) {
+    const res = await apiFetch(`/payouts/${encodeURIComponent(payoutId)}/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async syncProcessingPayouts(minAgeMs = 0, limit = 30) {
+    const res = await apiFetch("/payouts/sync-processing", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ minAgeMs, limit }),
     });
     return parseAdminResponse(res);
   },

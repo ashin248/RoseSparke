@@ -30,10 +30,7 @@ import {
   Settings,
 } from "lucide-react";
 
-import {
-  DEFAULT_APP_AVATAR,
-  resolveAvatarSrc,
-} from "../../../utils/imageUpload";
+import { DEFAULT_APP_AVATAR } from "../../../utils/imageUpload";
 
 import { triggerHaptic } from "../../../utils/haptics";
 import { callPricing } from "../../../config/pricing";
@@ -113,7 +110,7 @@ export function ActiveCallPanel({
 
   const handleToggleOnline = () => {
     triggerHaptic(15);
-    onToggleOnline?.(!activeHost?.online);
+    onToggleOnline?.(!hostOnline);
   };
 
   const handleWalletClick = () => {
@@ -158,7 +155,7 @@ export function ActiveCallPanel({
 
           <span
             className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border border-[#0e071e] ${
-              activeHost?.online
+              hostOnline
                 ? "bg-emerald-400 shadow-[0_0_6px_#10b981]"
                 : "bg-zinc-500"
             }`}
@@ -202,14 +199,14 @@ export function ActiveCallPanel({
         <div className="flex items-center gap-2.5 text-gray-200">
           <span
             className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-              activeHost?.online
+              hostOnline
                 ? "animate-pulse bg-emerald-400 shadow-[0_0_8px_#10b981]"
                 : "bg-zinc-500"
             }`}
           />
 
           <span className="text-xs font-semibold">
-            {activeHost?.online
+            {hostOnline
               ? "Online status"
               : "Offline status"}
           </span>
@@ -427,7 +424,7 @@ export function ActiveCallPanel({
                     <img
                       src={
                         activeCallEvent
-                          ? resolveAvatarSrc(activeCallEvent.callerImage)
+                          ? DEFAULT_APP_AVATAR
                           : avatarSrc
                       }
                       alt={activeCallEvent ? callerName : hostName}
@@ -540,18 +537,12 @@ export function ActiveCallPanel({
                     <div className="pointer-events-none absolute -inset-6 animate-ping rounded-full border-2 border-emerald-400/40" />
                     <div className="pointer-events-none absolute -inset-3 animate-pulse rounded-full border-2 border-teal-400/60" />
 
-                    {activeCallEvent.callerImage ? (
-                      <img
-                        src={activeCallEvent.callerImage}
-                        alt={callerName}
-                        className="h-32 w-32 rounded-full object-cover shadow-[0_0_40px_rgba(16,185,129,0.7)] ring-4 ring-emerald-400"
-                        onError={handleAvatarError}
-                      />
-                    ) : (
-                      <div className="flex h-32 w-32 items-center justify-center rounded-full bg-slate-900 text-4xl font-black text-white shadow-[0_0_40px_rgba(16,185,129,0.7)] ring-4 ring-emerald-400">
-                        {callerName.charAt(0).toUpperCase()}
-                      </div>
-                    )}
+                    <img
+                      src={DEFAULT_APP_AVATAR}
+                      alt={callerName}
+                      className="h-32 w-32 rounded-full object-cover shadow-[0_0_40px_rgba(16,185,129,0.7)] ring-4 ring-emerald-400"
+                      onError={handleAvatarError}
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -606,18 +597,12 @@ export function ActiveCallPanel({
                       <div className="relative">
                         <div className="absolute -inset-4 animate-ping rounded-full border-2 border-fuchsia-500/40" />
 
-                        {activeCallEvent.callerImage ? (
-                          <img
-                            src={activeCallEvent.callerImage}
-                            alt={callerName}
-                            className="h-28 w-28 rounded-full object-cover shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60"
-                            onError={handleAvatarError}
-                          />
-                        ) : (
-                          <div className="flex h-28 w-28 items-center justify-center rounded-full bg-slate-900 text-3xl font-black text-white shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60">
-                            {callerName.charAt(0).toUpperCase()}
-                          </div>
-                        )}
+                        <img
+                          src={DEFAULT_APP_AVATAR}
+                          alt={callerName}
+                          className="h-28 w-28 rounded-full object-cover shadow-[0_0_30px_rgba(217,70,239,0.5)] ring-4 ring-fuchsia-500/60"
+                          onError={handleAvatarError}
+                        />
                       </div>
 
                       <p className="text-xs font-bold text-fuchsia-300 animate-pulse">

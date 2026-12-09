@@ -97,8 +97,12 @@ export default function AdminIncomePage() {
   const [incomeData, setIncomeData] = useState(null);
   const [payoutSettings, setPayoutSettings] = useState(null);
   const [payoutsList, setPayoutsList] = useState([]);
+  const [payoutPage, setPayoutPage] = useState(1);
+  const [payoutMeta, setPayoutMeta] = useState({ total: 0, page: 1, totalPages: 1, hasMore: false });
+  const [adminHosts, setAdminHosts] = useState([]);
   const [payoutFilter, setPayoutFilter] = useState("all"); // 'all' | 'host' | 'admin'
   const [loading, setLoading] = useState(true);
+  const [liveLiquidityAlert, setLiveLiquidityAlert] = useState(null);
 
   // Toggle inactive hosts view
   const [showInactiveHosts, setShowInactiveHosts] = useState(false);
@@ -126,13 +130,20 @@ export default function AdminIncomePage() {
   const [payoutActionMessage, setPayoutActionMessage] = useState(null);
   const [isTogglingPause, setIsTogglingPause] = useState(false);
   const [isReconcilingFees, setIsReconcilingFees] = useState(false);
+  const [isSyncingProcessing, setIsSyncingProcessing] = useState(false);
 
   const fetchAllFinancialData = useCallback(async () => {
     try {
-      const [incRes, settingsRes, payoutsRes] = await Promise.all([
+      const payoutParams = {
+        page: payoutPage,
+        limit: 25,
+        ...(payoutFilter !== "all" ? { recipientType: payoutFilter } : {}),
+      };
+      const [incRes, settingsRes, payoutsRes, ladiesRes] = await Promise.all([
         adminApi.getIncome(dateFilter, null).catch(() => null),
         adminApi.getPayoutSettings().catch(() => null),
-        adminApi.getPayouts().catch(() => null),
+        adminApi.getPayouts(payoutParams).catch(() => null),
+        adminApi.getLadies().catch(() => null),
       ]);
 
       if (incRes && incRes.success) {
@@ -143,13 +154,22 @@ export default function AdminIncomePage() {
       }
       if (payoutsRes && payoutsRes.success && Array.isArray(payoutsRes.payouts)) {
         setPayoutsList(payoutsRes.payouts);
+        setPayoutMeta({
+          total: Number(payoutsRes.total ?? payoutsRes.payouts.length) || 0,
+          page: Number(payoutsRes.page ?? payoutPage) || 1,
+          totalPages: Number(payoutsRes.totalPages ?? 1) || 1,
+          hasMore: Boolean(payoutsRes.hasMore),
+        });
+      }
+      if (ladiesRes && ladiesRes.success && Array.isArray(ladiesRes.ladies)) {
+        setAdminHosts(ladiesRes.ladies);
       }
     } catch (err) {
       console.error("[AdminIncome] Error fetching financial data:", err);
     } finally {
       setLoading(false);
     }
-  }, [dateFilter]);
+  }, [dateFilter, payoutPage, payoutFilter]);
 
   useEffect(() => {
     fetchAllFinancialData();
@@ -157,14 +177,14 @@ export default function AdminIncomePage() {
     const pollInterval = setInterval(() => {
       if (document.hidden) return;
       fetchAllFinancialData();
-    }, 5000);
+    }, 15000);
 
     return () => {
       clearInterval(pollInterval);
     };
   }, [fetchAllFinancialData]);
 
-  // Real-time Socket.IO subscription for payout:updated events
+  // Real-time Socket.IO subscription for payout:updated & liquidity/financial alerts
   useEffect(() => {
     socketService.connect({
       id: "admin_master",
@@ -176,10 +196,29 @@ export default function AdminIncomePage() {
     const handlePayoutUpdated = () => {
       fetchAllFinancialData();
     };
+    const handleLiquidityAlert = (alertData) => {
+      if (alertData?.active) {
+        setLiveLiquidityAlert(alertData);
+      }
+      fetchAllFinancialData();
+    };
+    const handleFinancialAlert = (alertData) => {
+      if (alertData?.message || alertData?.reason) {
+        setPayoutActionMessage({
+          type: "warning",
+          text: alertData.message || `Financial Alert: ${alertData.reason}`,
+        });
+      }
+      fetchAllFinancialData();
+    };
 
     socketService.on("payout:updated", handlePayoutUpdated);
+    socketService.on("payout:liquidity-alert", handleLiquidityAlert);
+    socketService.on("admin:financial-alert", handleFinancialAlert);
     return () => {
       socketService.off("payout:updated", handlePayoutUpdated);
+      socketService.off("payout:liquidity-alert", handleLiquidityAlert);
+      socketService.off("admin:financial-alert", handleFinancialAlert);
     };
   }, [fetchAllFinancialData]);
 
@@ -205,6 +244,26 @@ export default function AdminIncomePage() {
 
   // Part 3: Authoritative Backend Admin Withdrawal Metrics
   const adminWithdrawableINR = Number(incomeData?.adminWithdrawableINR ?? 0);
+  const adminTransferMode = incomeData?.adminTransferMode || (
+    (payoutSettings?.adminPayoutAccount ?? incomeData?.adminPayoutAccount)?.preferredMethod === "upi"
+      ? "upi"
+      : "imps"
+  );
+  const estimatedAdminTransferFeeINR = Number(
+    incomeData?.estimatedAdminTransferFeeINR ?? (adminTransferMode === "upi" ? 1.18 : 7.08)
+  );
+  const maxSafeAdminWithdrawINR = Number(
+    incomeData?.maxSafeAdminWithdrawINR ??
+      Math.max(0, Math.floor(adminWithdrawableINR - estimatedAdminTransferFeeINR))
+  );
+  const settlementVarianceINR = Number(incomeData?.settlementVarianceINR ?? 0);
+  const unrecoveredRefundsINR = Number(incomeData?.unrecoveredRefundsINR ?? 0);
+  const activeLiquidityAlert = incomeData?.payoutLiquidityAlert?.active
+    ? incomeData.payoutLiquidityAlert
+    : liveLiquidityAlert?.active
+    ? liveLiquidityAlert
+    : null;
+  const hostDirectoryList = adminHosts.length > 0 ? adminHosts : hosts || [];
   const totalAdminEarnedINR = Number(incomeData?.totalAdminEarnedINR ?? 0);
   const totalAdminWithdrawnINR = Number(incomeData?.totalAdminWithdrawnINR ?? 0);
   const totalAdminPendingWithdrawINR = Number(
@@ -259,7 +318,7 @@ export default function AdminIncomePage() {
     setAdminWithdrawSuccess("");
 
     const amt = Number(String(adminWithdrawAmount || "").trim());
-    const maxWithdrawable = Math.floor(adminWithdrawableINR);
+    const maxWithdrawable = maxSafeAdminWithdrawINR;
 
     if (!Number.isFinite(amt) || !Number.isInteger(amt) || amt < payoutMinAmount) {
       setAdminWithdrawError(
@@ -269,7 +328,7 @@ export default function AdminIncomePage() {
     }
     if (amt > maxWithdrawable) {
       setAdminWithdrawError(
-        `Amount exceeds withdrawable balance of ₹${adminWithdrawableINR.toFixed(2)}.`
+        `Maximum safe withdrawal after ~₹${estimatedAdminTransferFeeINR.toFixed(2)} ${adminTransferMode.toUpperCase()} fee is ₹${maxWithdrawable} (Balance: ₹${adminWithdrawableINR.toFixed(2)}).`
       );
       return;
     }
@@ -359,10 +418,12 @@ export default function AdminIncomePage() {
     triggerHaptic(15);
     try {
       const res = await adminApi.reconcileSettlements(50);
+      const syncedCount = res?.reconciledCount ?? res?.reconciled ?? 0;
+      const pendingCount = res?.pendingCount ?? res?.pending ?? 0;
       setPayoutActionMessage({
         type: res?.success ? "success" : "error",
         text: res?.success
-          ? `Cashfree fee sync complete: ${res.reconciled || 0} reconciled, ${res.pending || 0} awaiting settlement.`
+          ? `Cashfree fee sync complete: ${syncedCount} reconciled, ${pendingCount} awaiting settlement.`
           : res?.message || "Failed to sync Cashfree settlement fees.",
       });
       await fetchAllFinancialData();
@@ -452,7 +513,54 @@ export default function AdminIncomePage() {
     }
   };
 
-  const maxAdminWithdrawable = Math.floor(adminWithdrawableINR);
+  const handleSyncSinglePayout = async (payoutId) => {
+    if (payoutActionBusyId) return;
+    setPayoutActionBusyId(payoutId);
+    setPayoutActionMessage(null);
+    try {
+      const res = await adminApi.syncPayoutStatus(payoutId);
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text: res?.message || "Live Cashfree transfer status checked.",
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error syncing payout status with Cashfree.",
+      });
+    } finally {
+      setPayoutActionBusyId(null);
+    }
+  };
+
+  const handleSyncAllProcessingPayouts = async () => {
+    if (isSyncingProcessing) return;
+    setIsSyncingProcessing(true);
+    setPayoutActionMessage(null);
+    triggerHaptic(15);
+    try {
+      const res = await adminApi.syncProcessingPayouts(0, 30);
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text: res?.skipped
+          ? "Cashfree Payouts live credentials are not configured."
+          : res?.success
+          ? `Synced ${res.checked || 0} processing transfer(s): ${res.completed || 0} completed, ${res.refunded || 0} refunded, ${res.stillProcessing || 0} still processing.`
+          : res?.message || "Failed to sync processing payouts.",
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error syncing processing payouts.",
+      });
+    } finally {
+      setIsSyncingProcessing(false);
+    }
+  };
+
+  const maxAdminWithdrawable = maxSafeAdminWithdrawINR;
 
   return (
     <div className="min-h-screen w-full bg-[#03060c] text-white flex flex-col justify-start selection:bg-cyan-500 selection:text-white font-sans relative overflow-x-hidden p-3 sm:p-6 lg:p-8">
@@ -585,6 +693,31 @@ export default function AdminIncomePage() {
             </div>
           </div>
         </div>
+
+        {/* LOW LIQUIDITY ALERT BANNER */}
+        {activeLiquidityAlert && (
+          <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-500/60 text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg shadow-rose-950/50">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5 animate-pulse" />
+              <div className="text-xs space-y-0.5">
+                <span className="font-black uppercase tracking-wider text-rose-300 block">
+                  Cashfree Payouts Low Liquidity Alert
+                </span>
+                <p className="text-rose-100/90">
+                  {activeLiquidityAlert.message ||
+                    "Your Cashfree Payouts recharge account has insufficient balance for instant transfers. Please top up Cashfree Payouts."}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLiveLiquidityAlert(null)}
+              className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-[11px] font-bold text-rose-200 self-end sm:self-center shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* TOP HERO METRIC CARDS + ADMIN INSTANT WITHDRAWAL PANEL */}
         <div className="space-y-3.5">
@@ -773,6 +906,12 @@ export default function AdminIncomePage() {
                   </span>
                   <span className="text-[11px] text-gray-400 block">
                     Admin Pending: ₹{totalAdminPendingWithdrawINR.toFixed(2)}
+                    {settlementVarianceINR !== 0
+                      ? ` • Fee Var: ₹${settlementVarianceINR.toFixed(2)}`
+                      : ""}
+                    {unrecoveredRefundsINR > 0
+                      ? ` • Unrec. Refunds: ₹${unrecoveredRefundsINR.toFixed(2)}`
+                      : ""}
                   </span>
                 </div>
               </div>
@@ -1019,10 +1158,8 @@ export default function AdminIncomePage() {
                             <span>ID: {host.hostId}</span>
                             <span>•</span>
                             <span>
-                              Rate:{" "}
-                              {host.videoRate
-                                ? `₹${Number(host.videoRate)}/min`
-                                : `${callPricing.videoCoinsPerMinute} coins/min`}
+                              Rates: {Number(callPricing?.videoCoinsPerMinute) || 90}c/min Video •{" "}
+                              {Number(callPricing?.audioCoinsPerMinute) || 50}c/min Audio
                             </span>
                             <span>•</span>
                             <span className="text-cyan-400">
@@ -1127,7 +1264,7 @@ export default function AdminIncomePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {!hosts || hosts.length === 0 ? (
+              {!hostDirectoryList || hostDirectoryList.length === 0 ? (
                 <div className="col-span-full rounded-2xl bg-[#050b13] border border-[#14202e] p-12 text-center flex flex-col items-center justify-center min-h-[200px]">
                   <UserX className="w-8 h-8 text-gray-500 mb-2" />
                   <h4 className="text-sm font-bold text-gray-200 mb-1">
@@ -1138,23 +1275,26 @@ export default function AdminIncomePage() {
                   </p>
                 </div>
               ) : (
-                hosts.map((host) => (
+                hostDirectoryList.map((host) => (
                   <div
-                    key={host.id || host.hostId}
+                    key={host._id || host.id || host.hostId}
                     className="p-4 rounded-2xl bg-[#070e17] border border-[#182332] space-y-3"
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
                         <img
-                          src={host.image || host.avatar}
+                          src={host.image || host.avatar || "/rosesparke.logoMain.png"}
                           alt={host.name}
                           className="w-11 h-11 rounded-xl object-cover"
                         />
                         <div>
                           <h4 className="text-sm font-bold text-white">{host.name}</h4>
                           <span className="text-xs text-gray-400 font-mono">
-                            {host.bankDetails?.accountNumber
-                              ? `Bank: ••••${String(host.bankDetails.accountNumber).slice(-4)} (${host.bankDetails.ifsc || ""})`
+                            {!(host.preferredPayoutMethod === "upi" && host.upiId) &&
+                            (host.bankDetails?.accountNumber || host.bankAccount)
+                              ? `Bank: ••••${String(
+                                  host.bankDetails?.accountNumber || host.bankAccount
+                                ).slice(-4)} (${host.bankDetails?.ifsc || host.ifsc || ""})`
                               : host.upiId
                               ? `UPI: ${host.upiId}`
                               : "Payout Method Not Linked"}
@@ -1169,10 +1309,8 @@ export default function AdminIncomePage() {
                     <div className="flex items-center justify-between text-xs text-gray-400 border-t border-white/5 pt-2.5 font-mono">
                       <span>Total Earned: ₹{Number(host.earningsTotal || 0).toFixed(2)}</span>
                       <span>
-                        Rate:{" "}
-                        {host.videoRate
-                          ? `₹${Number(host.videoRate)}/min`
-                          : `${callPricing.videoCoinsPerMinute} coins/min`}
+                        {Number(callPricing?.videoCoinsPerMinute) || 90}c/m Video •{" "}
+                        {Number(callPricing?.audioCoinsPerMinute) || 50}c/m Audio
                       </span>
                       <span className="text-emerald-400 font-semibold font-sans">
                         Auto-Payout Ready
@@ -1345,25 +1483,41 @@ export default function AdminIncomePage() {
                 </p>
               </div>
 
-              <div className="flex items-center bg-[#040911] p-1 rounded-xl border border-[#1b2636] text-xs self-start sm:self-auto">
-                {[
-                  { key: "all", label: "All Transfers" },
-                  { key: "host", label: "Hosts" },
-                  { key: "admin", label: "Admin" },
-                ].map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setPayoutFilter(opt.key)}
-                    className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                      payoutFilter === opt.key
-                        ? "bg-emerald-500 text-slate-950"
-                        : "text-gray-400 hover:text-white"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={handleSyncAllProcessingPayouts}
+                  disabled={isSyncingProcessing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                  title="Check live status of stuck processing payouts with Cashfree Payouts V2"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingProcessing ? "animate-spin" : ""}`} />
+                  <span>{isSyncingProcessing ? "Syncing..." : "Sync Processing"}</span>
+                </button>
+
+                <div className="flex items-center bg-[#040911] p-1 rounded-xl border border-[#1b2636] text-xs">
+                  {[
+                    { key: "all", label: "All Transfers" },
+                    { key: "host", label: "Hosts" },
+                    { key: "admin", label: "Admin" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => {
+                        setPayoutFilter(opt.key);
+                        setPayoutPage(1);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                        payoutFilter === opt.key
+                          ? "bg-emerald-500 text-slate-950"
+                          : "text-gray-400 hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1419,14 +1573,51 @@ export default function AdminIncomePage() {
                               : ""}
                           </span>
                         </div>
-                        <div className="text-right">
-                          <AdminPayoutStatusBadge status={p.status} refundedAt={p.refundedAt} />
+                        <div className="text-right space-y-1">
+                          <div>
+                            <AdminPayoutStatusBadge status={p.status} refundedAt={p.refundedAt} />
+                          </div>
+                          {p.status === "processing" && !p.isDevSandbox && (
+                            <button
+                              type="button"
+                              disabled={payoutActionBusyId === p.payoutId}
+                              onClick={() => handleSyncSinglePayout(p.payoutId)}
+                              className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 cursor-pointer disabled:opacity-50"
+                            >
+                              {payoutActionBusyId === p.payoutId ? "Checking..." : "Check Live Status"}
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))
                   )}
                 </div>
               </div>
+              {payoutMeta.totalPages > 1 && (
+                <div className="p-3.5 border-t border-white/10 flex items-center justify-between text-xs font-mono text-gray-400">
+                  <span>
+                    Page {payoutMeta.page} of {payoutMeta.totalPages} ({payoutMeta.total} total transfers)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={payoutPage <= 1}
+                      onClick={() => setPayoutPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!payoutMeta.hasMore && payoutPage >= payoutMeta.totalPages}
+                      onClick={() => setPayoutPage((p) => p + 1)}
+                      className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1546,14 +1737,23 @@ export default function AdminIncomePage() {
                 </button>
               </div>
 
-              <div className="text-[11px] text-gray-400 flex items-center justify-between">
-                <span>Available Withdrawable (incl. fee buffer):</span>
-                <span className="font-bold text-emerald-400 font-mono">
-                  ₹{adminWithdrawableINR.toFixed(2)}
-                </span>
+              <div className="text-[11px] text-gray-400 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span>Available Ledger Balance:</span>
+                  <span className="font-bold text-emerald-400 font-mono">
+                    ₹{adminWithdrawableINR.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Max Safe Withdraw ({adminTransferMode.toUpperCase()}):</span>
+                  <span className="font-bold text-cyan-300 font-mono">
+                    ₹{maxAdminWithdrawable} (est. fee ₹{estimatedAdminTransferFeeINR.toFixed(2)})
+                  </span>
+                </div>
               </div>
               <p className="text-[10px] text-gray-500">
-                Note: Cashfree transfer fee (IMPS ~₹7.08 / UPI ~₹1.18) is reserved automatically from your available balance.
+                Note: Cashfree {adminTransferMode.toUpperCase()} transfer fee (~₹
+                {estimatedAdminTransferFeeINR.toFixed(2)}) is reserved automatically from your available balance.
               </p>
 
               <button

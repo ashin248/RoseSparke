@@ -1,4 +1,6 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
+import { DEFAULT_CLIENT_AVATAR, USER_CODE_REGEX } from "../utils/validationHelper.js";
 
 const loginHistoryEntrySchema = new mongoose.Schema(
   {
@@ -11,6 +13,14 @@ const loginHistoryEntrySchema = new mongoose.Schema(
 
 const userSchema = new mongoose.Schema(
   {
+    userCode: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+      uppercase: true,
+      index: true,
+    },
     email: {
       type: String,
       required: true,
@@ -28,12 +38,17 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      default: "RoseSparke Caller",
+      index: true,
+    },
+    nicknameLower: {
+      type: String,
+      lowercase: true,
+      trim: true,
       index: true,
     },
     avatar: {
       type: String,
-      default: "/rosesparke.logoMain.png",
+      default: DEFAULT_CLIENT_AVATAR,
     },
     role: {
       type: String,
@@ -115,16 +130,16 @@ const userSchema = new mongoose.Schema(
     is18PlusVerified: {
       type: Boolean,
       required: true,
-      default: true,
+      default: false,
     },
     termsAccepted: {
       type: Boolean,
       required: true,
-      default: true,
+      default: false,
     },
     termsAcceptedAt: {
       type: Date,
-      default: Date.now,
+      default: null,
     },
     signupIpAddress: {
       type: String,
@@ -152,6 +167,33 @@ const userSchema = new mongoose.Schema(
 
 userSchema.index({ isDeleted: 1, role: 1, createdAt: -1 });
 
+/**
+ * Generates a collision-checked random 6-digit User ID (RSU-XXXXXX) so total user count cannot be inferred.
+ */
+userSchema.statics.generateUniqueUserCode = async function generateUniqueUserCode(maxAttempts = 30) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const candidate = `RSU-${crypto.randomInt(100000, 1000000)}`;
+    const exists = await this.exists({ userCode: candidate });
+    if (!exists) {
+      return candidate;
+    }
+  }
+  throw new Error("Failed to generate a unique User ID after maximum attempts.");
+};
+
+userSchema.pre("validate", async function syncDerivedUserFields() {
+  if (typeof this.nickname === "string" && this.nickname.trim()) {
+    this.nickname = this.nickname.trim();
+    this.nicknameLower = this.nickname.toLowerCase();
+  }
+
+  if (!this.userCode || !USER_CODE_REGEX.test(String(this.userCode).trim().toUpperCase())) {
+    this.userCode = await this.constructor.generateUniqueUserCode();
+  } else {
+    this.userCode = String(this.userCode).trim().toUpperCase();
+  }
+});
+
 // Virtual for id mapped to _id
 userSchema.virtual("id").get(function () {
   return this._id.toHexString();
@@ -160,6 +202,7 @@ userSchema.virtual("id").get(function () {
 const stripPasswordTransform = (_doc, ret) => {
   delete ret.password;
   delete ret.tokenVersion;
+  delete ret.nicknameLower;
   return ret;
 };
 

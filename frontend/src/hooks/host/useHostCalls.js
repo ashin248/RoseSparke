@@ -16,6 +16,7 @@ import {
   computeCallBilling,
 } from "../../services/host/hostCallService";
 import hostSocket from "../../services/host/hostSocket";
+import { DEFAULT_APP_AVATAR } from "../../utils/imageUpload";
 
 export function useHostCalls({
   activeHost,
@@ -78,7 +79,7 @@ export function useHostCalls({
       serverStartTimeRef.current = data.serverStartTime;
     }
     if (typeof data.elapsedSeconds === "number" && Number.isFinite(data.elapsedSeconds)) {
-      setCallSeconds((prev) => Math.max(prev, Math.floor(data.elapsedSeconds)));
+      setCallSeconds(Math.max(0, Math.floor(data.elapsedSeconds)));
     }
   }, [activeCallEvent?.callId]);
 
@@ -125,7 +126,7 @@ export function useHostCalls({
 
     const callerId = activeCallEvent?.callerId || null;
     const callerName = activeCallEvent?.callerName || "Caller";
-    const callerImage = activeCallEvent?.callerImage || "";
+    const callerImage = DEFAULT_APP_AVATAR;
     const callType = activeCallEvent?.type || "video";
     const callId = activeCallEvent?.callId || `call_${Date.now()}`;
 
@@ -247,9 +248,13 @@ export function useHostCalls({
       triggerHaptic(20);
       const localStartMs = Date.now();
       callTimerRef.current = setInterval(() => {
-        const baseStart = serverStartTimeRef.current || localStartMs;
-        const elapsed = Math.max(0, Math.floor((Date.now() - baseStart) / 1000));
-        setCallSeconds(elapsed);
+        if (serverStartTimeRef.current) {
+          const elapsed = Math.max(0, Math.floor((Date.now() - serverStartTimeRef.current) / 1000));
+          setCallSeconds(elapsed);
+        } else {
+          const elapsed = Math.max(0, Math.floor((Date.now() - localStartMs) / 1000));
+          setCallSeconds(elapsed);
+        }
       }, 1000);
     } else {
       if (callTimerRef.current) clearInterval(callTimerRef.current);
@@ -301,6 +306,7 @@ export function useHostCalls({
             answer,
             callId: activeCallEvent?.callId,
             callType: activeCallEvent?.type,
+            waitForMediaConnected: true,
           });
         }
       }
@@ -350,7 +356,7 @@ export function useHostCalls({
     }
 
     const callerName = activeCallEvent?.callerName || "Caller";
-    const callerImage = activeCallEvent?.callerImage || "";
+    const callerImage = DEFAULT_APP_AVATAR;
     const callType = activeCallEvent?.type || "video";
     const callId = activeCallEvent?.callId || `call_${Date.now()}`;
 
@@ -399,7 +405,7 @@ export function useHostCalls({
     const durationFormatted = formatTimerDisplay(callSeconds);
     const callId = activeCallEvent?.callId || `call_${Date.now()}`;
     const callerName = activeCallEvent?.callerName || "Caller";
-    const callerAvatar = activeCallEvent?.callerImage || "";
+    const callerAvatar = DEFAULT_APP_AVATAR;
     const callType = activeCallEvent?.type || "video";
 
     const newRecord = {

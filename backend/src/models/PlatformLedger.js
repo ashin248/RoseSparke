@@ -58,6 +58,19 @@ const platformLedgerSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    settlementVarianceINR: {
+      type: Number,
+      default: 0,
+    },
+    unrecoveredRefundsINR: {
+      type: Number,
+      default: 0,
+    },
+    payoutLiquidityAlert: {
+      active: { type: Boolean, default: false },
+      message: { type: String, default: "" },
+      updatedAt: { type: Date, default: null },
+    },
     autoPayoutsPaused: {
       type: Boolean,
       default: false,
@@ -93,7 +106,14 @@ export function computeAdminWithdrawableINR(ledger) {
   const withdrawn = Number(ledger?.totalAdminWithdrawnINR) || 0;
   const pending = Number(ledger?.totalAdminPendingWithdrawINR) || 0;
   const payoutFees = Number(ledger?.totalPayoutFeesINR) || 0;
-  return round2(Math.max(0, earned - withdrawn - pending - payoutFees));
+  const settlementVariance = Number(ledger?.settlementVarianceINR) || 0;
+  const unrecoveredRefunds = Number(ledger?.unrecoveredRefundsINR) || 0;
+  return round2(
+    Math.max(
+      0,
+      earned - withdrawn - pending - payoutFees - settlementVariance - unrecoveredRefunds
+    )
+  );
 }
 
 export async function getMainLedger() {
@@ -348,6 +368,8 @@ export async function reserveAdminWithdrawalINR(amountINR, estimatedFeeINR = 0) 
               { $ifNull: ["$totalAdminWithdrawnINR", 0] },
               { $ifNull: ["$totalAdminPendingWithdrawINR", 0] },
               { $ifNull: ["$totalPayoutFeesINR", 0] },
+              { $ifNull: ["$settlementVarianceINR", 0] },
+              { $ifNull: ["$unrecoveredRefundsINR", 0] },
             ],
           },
         ],
@@ -492,6 +514,126 @@ export async function recordPayoutFeeInLedger(payoutFeeINR = 0) {
       },
     ],
     { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
+ * Records post-spend Cashfree settlement fee variance (when actual fee differed from estimate
+ * after user had already spent some or all coins) so ledger & bank stay reconciled.
+ * Positive varianceDeltaINR = actual fee was higher than estimated (reduces Admin withdrawable).
+ * Negative varianceDeltaINR = actual fee was lower than estimated (increases Admin withdrawable).
+ */
+export async function recordSettlementVarianceInLedger(varianceDeltaINR = 0) {
+  const delta = round2(Number(varianceDeltaINR) || 0);
+  if (delta === 0) return getMainLedger();
+
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    [
+      {
+        $set: {
+          key: "main",
+          settlementVarianceINR: {
+            $round: [{ $add: [{ $ifNull: ["$settlementVarianceINR", 0] }, delta] }, 2],
+          },
+        },
+      },
+    ],
+    { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
+ * Records unrecovered refund loss when a Cashfree refund succeeds after the user already spent coins.
+ */
+export async function recordUnrecoveredRefundInLedger(unrecoveredINR = 0) {
+  const amt = round2(Math.max(0, Number(unrecoveredINR) || 0));
+  if (amt <= 0) return getMainLedger();
+
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    [
+      {
+        $set: {
+          key: "main",
+          unrecoveredRefundsINR: {
+            $round: [{ $add: [{ $ifNull: ["$unrecoveredRefundsINR", 0] }, amt] }, 2],
+          },
+        },
+      },
+    ],
+    { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
+ * Reverses a previously completed Host payout in PlatformLedger when Cashfree sends TRANSFER_REVERSED.
+ */
+export async function reverseCompletedHostPayoutInLedger(amountINR = 0) {
+  const amt = round2(Math.max(0, Number(amountINR) || 0));
+  if (amt <= 0) return getMainLedger();
+
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    [
+      {
+        $set: {
+          key: "main",
+          totalHostWithdrawnINR: {
+            $max: [
+              0,
+              { $round: [{ $subtract: [{ $ifNull: ["$totalHostWithdrawnINR", 0] }, amt] }, 2] },
+            ],
+          },
+        },
+      },
+    ],
+    { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
+ * Reverses a previously completed Admin withdrawal in PlatformLedger when Cashfree sends TRANSFER_REVERSED.
+ */
+export async function reverseCompletedAdminWithdrawalInLedger(amountINR = 0) {
+  const amt = round2(Math.max(0, Number(amountINR) || 0));
+  if (amt <= 0) return getMainLedger();
+
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    [
+      {
+        $set: {
+          key: "main",
+          totalAdminWithdrawnINR: {
+            $max: [
+              0,
+              { $round: [{ $subtract: [{ $ifNull: ["$totalAdminWithdrawnINR", 0] }, amt] }, 2] },
+            ],
+          },
+        },
+      },
+    ],
+    { upsert: true, new: true, updatePipeline: true }
+  );
+}
+
+/**
+ * Updates or clears the Cashfree Payouts low-liquidity alert banner for Admin.
+ */
+export async function setPayoutLiquidityAlert({ active = false, message = "" } = {}) {
+  return PlatformLedger.findOneAndUpdate(
+    { key: "main" },
+    {
+      $set: {
+        payoutLiquidityAlert: {
+          active: Boolean(active),
+          message: active ? String(message || "Cashfree Payouts wallet balance is low.").slice(0, 400) : "",
+          updatedAt: new Date(),
+        },
+      },
+    },
+    { upsert: true, new: true }
   );
 }
 

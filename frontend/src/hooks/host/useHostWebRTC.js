@@ -26,6 +26,7 @@ export function useHostWebRTC({
   const hostWebrtcRef = useRef(null);
   const incomingOfferRef = useRef(null);
   const pendingIceCandidatesRef = useRef([]);
+  const mediaConnectedCallIdRef = useRef(null);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraInUseConflict, setCameraInUseConflict] = useState(false);
@@ -405,10 +406,23 @@ export function useHostWebRTC({
         hostWebrtcRef.current = null;
       }
 
+      const notifyMediaConnected = () => {
+        if (callId && mediaConnectedCallIdRef.current !== String(callId)) {
+          mediaConnectedCallIdRef.current = String(callId);
+          hostSocket.emitMediaConnected({ callId });
+        }
+      };
+
       const webrtc = new WebRTCManager({
         isInitiator: false,
         callId,
+        onConnectionStateChange: (state) => {
+          if (state === "connected") {
+            notifyMediaConnected();
+          }
+        },
         onRemoteStream: (stream, track) => {
+          notifyMediaConnected();
           remoteCallerStreamRef.current = stream;
           const hasLiveVideo = Boolean(
             stream?.getVideoTracks?.().some((t) => t.readyState === "live")
@@ -495,6 +509,7 @@ export function useHostWebRTC({
 
   // Cleanup active WebRTC call and streams
   const cleanupCallWebRTC = useCallback(() => {
+    mediaConnectedCallIdRef.current = null;
     if (hostWebrtcRef.current) {
       hostWebrtcRef.current.close();
       hostWebrtcRef.current = null;

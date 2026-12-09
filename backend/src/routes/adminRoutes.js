@@ -21,11 +21,14 @@ import {
   freezeClientWallet,
   unfreezeClientWallet,
   deleteClient,
+  getClientIdentity,
   getReports,
   resolveReport,
   warnReport,
   getUserAuditTrail,
   getAdminPayouts,
+  syncAdminPayoutStatus,
+  syncAllProcessingPayouts,
   updatePayoutStatus,
   getAdminPayoutSettings,
   updateAdminPayoutSettingsController,
@@ -59,6 +62,8 @@ router.post("/withdraw", requireAdmin, financialActionLimiter, adminWithdraw);
 
 // 4. Host & Admin Payout Moderation & Instant Trigger (Protected by requireAdmin)
 router.get("/payouts", requireAdmin, getAdminPayouts);
+router.post("/payouts/sync-processing", requireAdmin, financialActionLimiter, syncAllProcessingPayouts);
+router.post("/payouts/:payoutId/sync", requireAdmin, financialActionLimiter, syncAdminPayoutStatus);
 router.post("/payouts/:payoutId/trigger", requireAdmin, financialActionLimiter, triggerAdminPayout);
 router.put("/payouts/:payoutId", requireAdmin, updatePayoutStatus);
 
@@ -84,6 +89,8 @@ router.put("/clients/:userId/ban", requireAdmin, banClient);
 router.put("/clients/:userId/freeze", requireAdmin, freezeClientWallet);
 router.put("/clients/:userId/unfreeze", requireAdmin, unfreezeClientWallet);
 router.delete("/clients/:userId", requireAdmin, deleteClient);
+router.get("/clients/:userId/identity", requireAdmin, getClientIdentity);
+router.get("/user-id/:userId/identity", requireAdmin, getClientIdentity);
 router.get("/clients/:userId/audit-trail", requireAdmin, getUserAuditTrail);
 
 // 8. Abuse Reports & Moderation (Protected by requireAdmin)

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import hostApi from "../../services/hostApi";
 import adminApi, { adminTokenStorage } from "../../services/adminApi";
 import socketService from "../../services/socketService";
+import { isCrossOriginApi } from "../../utils/apiClient";
 import { resolveAvatarSrc } from "../../utils/imageUpload";
 import {
   normalizeHostData,
@@ -42,12 +43,13 @@ export function useHostActions({
     const handleHostStatusChanged = (data) => {
       const hid = String(data?.hostId || data?.userId || "");
       if (!hid) return;
+      const hasOnlineField = data.online !== undefined || data.isOnline !== undefined;
       const isOnline =
         data.online !== undefined
           ? Boolean(data.online)
           : data.isOnline !== undefined
           ? Boolean(data.isOnline)
-          : true;
+          : undefined;
       const isBusy = data.isBusy !== undefined ? Boolean(data.isBusy) : undefined;
       const servicePref =
         data.servicePreference ||
@@ -65,8 +67,7 @@ export function useHostActions({
           const updated = [...prev];
           updated[index] = {
             ...updated[index],
-            online: isOnline,
-            isOnline: isOnline,
+            ...(hasOnlineField ? { online: isOnline, isOnline: isOnline } : {}),
             ...(isBusy !== undefined ? { isBusy } : {}),
             ...(servicePref
               ? { servicePreference: servicePref, serviceType: data.serviceType || "both" }
@@ -76,14 +77,15 @@ export function useHostActions({
         }
         if (data.name) {
           const resolvedPhoto = resolveAvatarSrc(data.image || data.avatar);
+          const initialOnline = hasOnlineField ? isOnline : false;
           const newHostEntry = {
             id: hid,
             name: data.name,
             image: resolvedPhoto,
             avatar: resolvedPhoto,
             languages: ["Malayalam", "Tamil", "English"],
-            online: isOnline,
-            isOnline: isOnline,
+            online: initialOnline,
+            isOnline: initialOnline,
             isBusy: isBusy || false,
             servicePreference: servicePref || "Both",
             serviceType: data.serviceType || "both",
@@ -99,8 +101,7 @@ export function useHostActions({
         if (prev && String(prev.id) === hid) {
           return {
             ...prev,
-            online: isOnline,
-            isOnline: isOnline,
+            ...(hasOnlineField ? { online: isOnline, isOnline: isOnline } : {}),
             ...(isBusy !== undefined ? { isBusy } : {}),
             ...(servicePref
               ? { servicePreference: servicePref, serviceType: data.serviceType || "both" }
@@ -121,26 +122,41 @@ export function useHostActions({
   useEffect(() => {
     let isMounted = true;
     async function syncBackendData() {
+      const pathname =
+        typeof window !== "undefined" ? window.location.pathname : "";
+      const hasHostToken = (() => {
+        try {
+          return Boolean(localStorage.getItem("rosesparke_host_token"));
+        } catch {
+          return false;
+        }
+      })();
+      const isProtectedHostRoute =
+        pathname.startsWith("/host") &&
+        !["/host/login", "/host/join"].includes(pathname);
       const hasHostSession =
         typeof window !== "undefined" &&
         !adminTokenStorage.get() &&
-        (window.location.pathname.startsWith("/host") ||
-          Boolean(localStorage.getItem("rosesparke_host_token")));
+        (hasHostToken || (!isCrossOriginApi() && isProtectedHostRoute));
 
       const restoreHostSession = async () => {
         if (!hasHostSession) {
           if (isMounted) setIsHostAuthLoading(false);
-          return;
+          return null;
         }
         try {
-          const dashRes = await hostApi.getHostDashboard();
+          // Always start in Offline status when opening/reloading the website
+          const dashRes = await hostApi.getHostDashboard("", { resetPresence: true });
           if (isMounted && dashRes?.success && dashRes?.host) {
-            setCurrentHost(
-              normalizeHostData({
-                ...dashRes.host,
-                ...dashRes.stats,
-              })
-            );
+            const restoredHost = normalizeHostData({
+              ...dashRes.host,
+              ...dashRes.stats,
+              online: false,
+              isOnline: false,
+              isBusy: false,
+            });
+            setCurrentHost(restoredHost);
+            return restoredHost?.id ? String(restoredHost.id) : null;
           } else if (isMounted && dashRes?.status === 401) {
             setCurrentHost(null);
           }
@@ -149,6 +165,7 @@ export function useHostActions({
         } finally {
           if (isMounted) setIsHostAuthLoading(false);
         }
+        return null;
       };
 
       const fetchPublicHosts = async () => {
@@ -167,7 +184,13 @@ export function useHostActions({
         }
       };
 
-      await Promise.all([restoreHostSession(), fetchPublicHosts()]);
+      if (hasHostSession) {
+        // Reset host presence to offline on server first so public hosts list reflects it immediately
+        await restoreHostSession();
+        await fetchPublicHosts();
+      } else {
+        await Promise.all([restoreHostSession(), fetchPublicHosts()]);
+      }
     }
     syncBackendData();
     return () => {
@@ -260,8 +283,8 @@ export function useHostActions({
         res = await hostApi.registerHost({
           ...hostData,
           isApproved: true,
-          online: true,
-          isOnline: true,
+          online: false,
+          isOnline: false,
         });
       } catch (err) {
         console.warn("[addHostDirectly] Backend error:", err);
@@ -296,8 +319,8 @@ export function useHostActions({
           Array.isArray(hostData.languages) && hostData.languages.length > 0
             ? hostData.languages
             : ["Hindi", "English"],
-        online: true,
-        isOnline: true,
+        online: Boolean(createdDoc?.isOnline ?? createdDoc?.online ?? false),
+        isOnline: Boolean(createdDoc?.isOnline ?? createdDoc?.online ?? false),
         isBusy: false,
         servicePreference: normPref,
         serviceType: servicePreferenceToType(normPref),
@@ -575,13 +598,22 @@ export function useHostActions({
               ? Boolean(res.host.isOnline)
               : res.host.online !== undefined
               ? Boolean(res.host.online)
-              : true;
+              : false;
           const hostData = stripHostSecrets({
             ...res.host,
             online: resolvedOnline,
             isOnline: resolvedOnline,
           });
           setCurrentHost(hostData);
+          if (hostData.id) {
+            setHosts((prev) =>
+              prev.map((h) =>
+                String(h.id) === String(hostData.id)
+                  ? { ...h, online: resolvedOnline, isOnline: resolvedOnline, isBusy: false }
+                  : h
+              )
+            );
+          }
           if (res.token) {
             try {
               localStorage.setItem("rosesparke_host_token", res.token);
@@ -622,6 +654,7 @@ export function useHostActions({
 
   const logoutHost = useCallback(() => {
     setCurrentHost(null);
+    socketService.resetSession();
     hostApi.logout?.().catch(() => {});
   }, [setCurrentHost]);
 

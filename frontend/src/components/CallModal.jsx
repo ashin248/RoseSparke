@@ -63,6 +63,10 @@ export default function CallModal({
   const [isCameraOff, setIsCameraOff] = useState(false); // camera on/off toggle
 
   const [isExhausted, setIsExhausted] = useState(false);
+  const [liveCoins, setLiveCoins] = useState(() =>
+    Number.isFinite(Number(customerBalance)) ? Number(customerBalance) : null
+  );
+  const [remainingSeconds, setRemainingSeconds] = useState(null);
 
   // Safety / Report Modal state
 
@@ -173,6 +177,10 @@ export default function CallModal({
 
   const isFlippingCameraRef = useRef(false);
 
+  const awaitingMediaRef = useRef(false);
+
+  const mediaConnectedSentRef = useRef(false);
+
   useEffect(() => {
     isMutedRef.current = isMuted;
   }, [isMuted]);
@@ -203,6 +211,10 @@ export default function CallModal({
   // Privacy-Safe System-Generated Unique ID for Dynamic Watermark (Strictly NO Email, NO IP)
 
   const systemUniqueId = useMemo(() => {
+    const code = String(
+      currentUser?.userCode || store?.authUser?.userCode || ""
+    ).trim();
+    if (code) return code;
     const raw = String(
       currentUser?.id ||
       currentUser?._id ||
@@ -490,7 +502,7 @@ export default function CallModal({
             toHostId: hostId,
             callerId,
             callerName: activeUser?.nickname || activeUser?.name || "",
-            callerAvatar: activeUser?.avatar || activeUser?.image || null,
+            callerAvatar: DEFAULT_APP_AVATAR,
             callType: activeCallData.type,
             offer,
             callId: resolvedCallIdRef.current,
@@ -512,6 +524,15 @@ export default function CallModal({
     endedRef.current = false;
     hasSentEndCallRef.current = false;
     hasInitiatedCallRef.current = false;
+    awaitingMediaRef.current = false;
+    mediaConnectedSentRef.current = false;
+    const signalMediaConnectedOnce = () => {
+      if (mediaConnectedSentRef.current || endedRef.current) return;
+      const cid = resolvedCallIdRef.current || callSessionRef.current;
+      if (!cid) return;
+      mediaConnectedSentRef.current = true;
+      socketService.emitMediaConnected({ callId: cid });
+    };
     // Connect only an authenticated caller.
     const activeUser = currentUserRef.current;
     const activeCallerId = activeUser?.id || activeUser?._id || callerId;
@@ -527,6 +548,9 @@ export default function CallModal({
       callId: resolvedCallIdRef.current,
       onRemoteStream: (stream, track) => {
         console.log("[WebRTC] Attached live remote stream from peer!");
+        if (awaitingMediaRef.current && !endedRef.current) {
+          signalMediaConnectedOnce();
+        }
         remoteStreamRef.current = stream;
         const hasLiveVideo = Boolean(
           stream?.getVideoTracks?.().some((t) => t.readyState === "live")
@@ -566,8 +590,14 @@ export default function CallModal({
       },
       onConnectionStateChange: (state) => {
         if (state === "connected" && !endedRef.current) {
+          signalMediaConnectedOnce();
           setCallState("connected");
           setIsReconnecting(false);
+          if (!soundPlayedRef.current) {
+            soundPlayedRef.current = true;
+            playConnectedSound();
+            triggerHaptic([15, 60, 20]);
+          }
         }
       },
       onReconnectingChange: (reconnecting) => {
@@ -587,6 +617,27 @@ export default function CallModal({
       console.log("[Signaling] Host accepted call via WebRTC:", data);
       if (data.answer && webrtcManagerRef.current) {
         webrtcManagerRef.current.handleAnswer(data.answer);
+      }
+      if (data.awaitingMedia === true) {
+        awaitingMediaRef.current = true;
+        const alreadyLive =
+          webrtcManagerRef.current?.pc?.connectionState === "connected" ||
+          Boolean(remoteStreamRef.current);
+        if (alreadyLive) {
+          signalMediaConnectedOnce();
+          setCallState("connected");
+          if (!soundPlayedRef.current) {
+            soundPlayedRef.current = true;
+            playConnectedSound();
+            triggerHaptic([15, 60, 20]);
+          }
+        } else {
+          setCallState("connecting");
+        }
+        return;
+      }
+      if (typeof data.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
+        serverStartTimeRef.current = data.serverStartTime;
       }
       setCallState("connected");
       if (!soundPlayedRef.current) {
@@ -672,11 +723,25 @@ export default function CallModal({
       if (typeof data?.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
         serverStartTimeRef.current = data.serverStartTime;
       }
-      if (typeof data?.elapsedSeconds === "number" && Number.isFinite(data.elapsedSeconds)) {
-        setDuration((prev) => Math.max(prev, Math.floor(data.elapsedSeconds)));
+      if (callStateRef.current !== "connected" && !endedRef.current) {
+        setCallState("connected");
+        if (!soundPlayedRef.current) {
+          soundPlayedRef.current = true;
+          playConnectedSound();
+          triggerHaptic([15, 60, 20]);
+        }
       }
-      if (typeof data?.currentBalance === "number" && storeRef.current?.setUserBalance) {
-        storeRef.current.setUserBalance(data.currentBalance);
+      if (typeof data?.elapsedSeconds === "number" && Number.isFinite(data.elapsedSeconds)) {
+        setDuration(Math.max(0, Math.floor(data.elapsedSeconds)));
+      }
+      if (typeof data?.remainingSeconds === "number" && Number.isFinite(data.remainingSeconds)) {
+        setRemainingSeconds(Math.max(0, Math.floor(data.remainingSeconds)));
+      }
+      if (typeof data?.currentBalance === "number") {
+        setLiveCoins(data.currentBalance);
+        if (storeRef.current?.setUserBalance) {
+          storeRef.current.setUserBalance(data.currentBalance);
+        }
       }
     };
     const handleCallSettled = (data) => {
@@ -1084,7 +1149,7 @@ export default function CallModal({
       setIsExhausted(true);
       return;
     }
-    if (!hasStartedServerSessionRef.current) {
+    if (!hasStartedServerSessionRef.current && !awaitingMediaRef.current) {
       hasStartedServerSessionRef.current = true;
       callSessionRef.current = callId;
       socketService.startCallSession({
@@ -1107,7 +1172,7 @@ export default function CallModal({
       interval = setInterval(() => {
         const baseStart = serverStartTimeRef.current || localStartMs;
         const elapsed = Math.max(0, Math.floor((Date.now() - baseStart) / 1000));
-        setDuration((prev) => Math.max(prev + 1, elapsed));
+        setDuration(elapsed);
       }, 1000);
     }
     return () => clearInterval(interval);
@@ -1303,11 +1368,34 @@ export default function CallModal({
                   ? "Calling..."
                   : callState === "ringing"
                   ? "Ringing..."
+                  : callState === "connecting"
+                  ? "Connecting Media..."
                   : "Audio Call"}
               </span>
               <div className="text-3xl font-mono font-bold tracking-widest text-white drop-shadow-md">
                 {formatTime(duration)}
               </div>
+              {isConnected && liveCoins !== null && (
+                <div className="mt-1 flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-amber-300">
+                  <span>🪙 {liveCoins}</span>
+                  {remainingSeconds !== null && (
+                    <span className="text-gray-300 font-mono">
+                      • ~{formatTime(remainingSeconds)} left
+                    </span>
+                  )}
+                </div>
+              )}
+              {isConnected && remainingSeconds !== null && remainingSeconds <= 30 && (
+                <div
+                  className={`mt-1.5 px-3 py-0.5 rounded-full text-[11px] font-bold animate-pulse border ${
+                    remainingSeconds <= 15
+                      ? "bg-rose-600/30 border-rose-400/60 text-rose-200"
+                      : "bg-amber-500/25 border-amber-400/50 text-amber-200"
+                  }`}
+                >
+                  Low Balance • ~{remainingSeconds}s left
+                </div>
+              )}
             </div>
             {/* Muted Badge / Spacer */}
             <div className="w-16 flex justify-end">
@@ -1472,7 +1560,7 @@ export default function CallModal({
             </div>
           )}
           {/* RoseSparke Emblem watermark during calling / ringing for Video Call */}
-          {(callState === "calling" || callState === "ringing") && (
+          {(callState === "calling" || callState === "ringing" || callState === "connecting") && (
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-20 animate-pulse">
               <img
                 src="/rosesparke.logoMain.png"
@@ -1480,7 +1568,11 @@ export default function CallModal({
                 className="w-20 h-20 object-contain drop-shadow-[0_0_30px_rgba(244,63,94,0.7)]"
               />
               <span className="mt-3 px-3 py-1 rounded-full bg-black/60 border border-cyan-400/40 text-xs font-semibold text-cyan-300 shadow-md">
-                {callState === "calling" ? "Calling Host..." : "Ringing..."}
+                {callState === "calling"
+                  ? "Calling Host..."
+                  : callState === "ringing"
+                  ? "Ringing..."
+                  : "Connecting Media (0 coins charged)..."}
               </span>
             </div>
           )}
@@ -1503,6 +1595,27 @@ export default function CallModal({
               <div className="px-3 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-xl font-mono font-bold tracking-widest text-white shadow-lg">
                 {formatTime(duration)}
               </div>
+              {isConnected && liveCoins !== null && (
+                <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-semibold text-amber-300 shadow">
+                  <span>🪙 {liveCoins}</span>
+                  {remainingSeconds !== null && (
+                    <span className="text-gray-200 font-mono">
+                      • ~{formatTime(remainingSeconds)} left
+                    </span>
+                  )}
+                </div>
+              )}
+              {isConnected && remainingSeconds !== null && remainingSeconds <= 30 && (
+                <div
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse border backdrop-blur-md ${
+                    remainingSeconds <= 15
+                      ? "bg-rose-600/45 border-rose-400/70 text-rose-100"
+                      : "bg-amber-500/35 border-amber-400/60 text-amber-100"
+                  }`}
+                >
+                  Low Balance • ~{remainingSeconds}s left
+                </div>
+              )}
             </div>
             {/* Muted indicator / Reconnecting / Live Stream Tag */}
             <div className="w-24 flex justify-end">

@@ -11,6 +11,10 @@ import {
 
 import { triggerHaptic } from "../utils/haptics";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
+import {
+  sanitizeNicknameInput,
+  validateNicknameClient,
+} from "../utils/nicknameValidation";
 
 export default function EditNicknameModal({ onClose, onSuccess }) {
   const {
@@ -39,9 +43,7 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
   }, []);
 
   const handleNicknameChange = (value) => {
-    const cleanNickname = value
-      .replace(/[^a-zA-Z0-9_]/g, "")
-      .slice(0, 20);
+    const cleanNickname = sanitizeNicknameInput(value);
 
     setNickname(cleanNickname);
     setError("");
@@ -65,8 +67,15 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
       return;
     }
 
-    if (cleanNickname.length < 3) {
+    const localCheck = validateNicknameClient(cleanNickname);
+    if (!localCheck.valid) {
       setIsChecking(false);
+      if (cleanNickname.length > 0) {
+        setStatus({
+          available: false,
+          message: localCheck.message,
+        });
+      }
       return;
     }
 
@@ -98,8 +107,9 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
     event.preventDefault();
     setError("");
 
-    if (nickname.length < 3) {
-      setError("Nickname must be at least 3 characters.");
+    const localCheck = validateNicknameClient(nickname);
+    if (!localCheck.valid) {
+      setError(localCheck.message);
       return;
     }
 

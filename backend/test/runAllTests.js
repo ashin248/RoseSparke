@@ -3,6 +3,7 @@ import crypto from "crypto";
 import fs from "fs";
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -22,7 +23,9 @@ import Payout from "../src/models/Payout.js";
 import AuditLog from "../src/models/AuditLog.js";
 import OtpVerification from "../src/models/OtpVerification.js";
 import Reward from "../src/models/Reward.js";
-import PlatformLedger from "../src/models/PlatformLedger.js";
+import PlatformLedger, {
+  computeAdminWithdrawableINR,
+} from "../src/models/PlatformLedger.js";
 import Report from "../src/models/Report.js";
 
 import * as adminController from "../src/controllers/adminController.js";
@@ -36,6 +39,8 @@ import { CASHFREE_API_VERSION, getCashfreeConfig } from "../src/config/cashfree.
 import {
   CASHFREE_PAYOUT_API_VERSION,
   getCashfreePayoutConfig,
+  estimateCashfreePayoutFeeINR,
+  computeMaxAdminWithdrawableAfterFee,
 } from "../src/config/cashfreePayout.js";
 import { clearTurnCache } from "../src/config/turnConfig.js";
 import {
@@ -63,9 +68,18 @@ import { authenticateSocket, parseCookieHeader } from "../src/sockets/socketAuth
 import {
   generateToken,
   verifyToken,
+  generatePendingGoogleToken,
+  verifyPendingGoogleToken,
+  PENDING_GOOGLE_TOKEN_TTL_SECONDS,
   getJwtSecret,
   validateProductionSecurityConfig,
 } from "../src/utils/tokenGenerator.js";
+import {
+  DEFAULT_CLIENT_AVATAR,
+  USER_CODE_REGEX,
+  validateNickname,
+} from "../src/utils/validationHelper.js";
+import { runUserPrivacyAndIdMigration } from "../src/scripts/migrateUsersPrivacyAndIds.js";
 import {
   generateEncryptedInviteToken,
   decryptInviteToken,
@@ -420,11 +434,13 @@ async function runSuite() {
 
       const testPayer = await User.create({
         name: "Test Payer",
+        nickname: `TestPayer_${String(Date.now()).slice(-6)}`,
         email: `testpayer_${Date.now()}@example.com`,
         coinBalance: 100,
       });
       const otherUser = await User.create({
         name: "Other User",
+        nickname: `OtherPay_${String(Date.now()).slice(-6)}`,
         email: `otherpayer_${Date.now()}@example.com`,
         coinBalance: 50,
       });
@@ -915,7 +931,7 @@ async function runSuite() {
         assert(payout.amount === 600, "Payout amount is ₹600");
         assert(payout.status === "completed", "Dev sandbox instant withdrawal completes with status 'completed'");
         assert(String(payout.utr || "").startsWith("DEVUTR"), "Dev sandbox payout generates DEVUTR reference");
-        assert(payout.payoutFeeINR === 7.08, "Cashfree payout fee (₹7.08) recorded for Admin absorption");
+        assert(payout.payoutFeeINR === 1.18, "Mode-aware Cashfree UPI payout fee (₹1.18) recorded for Admin absorption");
 
         // 5b. Overdraft withdrawal attempt of 500 (exceeds 400 balance)
         const overReq = createMockReqRes({
@@ -3176,7 +3192,7 @@ async function runSuite() {
         const noDestCheck = await Host.findById(noDestHost._id);
         assert(noDestCheck.earningsPending === 1000, "Balance untouched when destination missing");
 
-        // 12c. Host instant dev-sandbox withdrawal of ₹300 (zero fee deducted from Host, ₹7.08 absorbed by Admin)
+        // 12c. Host instant dev-sandbox UPI withdrawal of ₹300 (zero fee deducted from Host, ₹1.18 UPI fee absorbed by Admin)
         const devHostRes = await requestHttpT12("/api/hosts/withdraw", {
           method: "POST",
           headers: { Authorization: `Bearer ${hostTokenT12}` },
@@ -3188,8 +3204,8 @@ async function runSuite() {
             devHostRes.json?.payout?.amount === 300 &&
             devHostRes.json?.payout?.status === "completed" &&
             String(devHostRes.json?.payout?.utr || "").startsWith("DEVUTR") &&
-            devHostRes.json?.payout?.payoutFeeINR === 7.08,
-          "Host ₹300 dev-sandbox withdrawal completes immediately with 0 fee deducted and ₹7.08 Admin fee"
+            devHostRes.json?.payout?.payoutFeeINR === 1.18,
+          "Host ₹300 dev-sandbox UPI withdrawal completes immediately with 0 fee deducted and ₹1.18 Admin fee"
         );
         createdPayoutIdsT12.push(devHostRes.json.payout.payoutId);
 
@@ -3198,8 +3214,8 @@ async function runSuite() {
 
         const ledgerAfterDev = await PlatformLedger.findOne({ key: "main" });
         assert(
-          ledgerAfterDev.totalPayoutFeesINR === 7.08 && ledgerAfterDev.totalHostWithdrawnINR === 300,
-          "PlatformLedger absorbed ₹7.08 payout fee and recorded ₹300 host withdrawn"
+          ledgerAfterDev.totalPayoutFeesINR === 1.18 && ledgerAfterDev.totalHostWithdrawnINR === 300,
+          "PlatformLedger absorbed ₹1.18 UPI payout fee and recorded ₹300 host withdrawn"
         );
 
         // 12d. Mocked live Cashfree Payouts V2 (Beneficiary + Transfer headers, 100% transfer_amount, PENDING + 409 lock)
@@ -4158,7 +4174,13 @@ async function runSuite() {
           isVerified: false,
         }).sort({ createdAt: -1 });
         const validVerifyReq = createMockReqRes({
-          body: { email: otpEmail, otp: freshOtpDoc.otp },
+          body: {
+            email: otpEmail,
+            otp: freshOtpDoc.otp,
+            nickname: `OtpUser_${String(ts14).slice(-5)}`,
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
         });
         await authController.verifyOtp(validVerifyReq.req, validVerifyReq.res, validVerifyReq.next);
         assert(
@@ -4212,7 +4234,12 @@ async function runSuite() {
 
         process.env.NODE_ENV = "development";
         const devQcReq = createMockReqRes({
-          body: { email: qcEmail, nickname: "DevAllowed" },
+          body: {
+            email: qcEmail,
+            nickname: "DevAllowed",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
         });
         await authController.browserQuickConnect(devQcReq.req, devQcReq.res, devQcReq.next);
         assert(
@@ -5716,6 +5743,8 @@ async function runSuite() {
             password: "Password123!",
             otp: "654321",
             nickname: "VerifiedRegUser",
+            is18PlusVerified: true,
+            termsAccepted: true,
           },
         });
         if (validRegRes.json?.user?.id) createdUserIds17.push(validRegRes.json.user.id);
@@ -6656,10 +6685,13 @@ async function runSuite() {
           foundClient?.totalCalls === 1 &&
             foundClient?.totalSpentCoins === 180 &&
             foundClient?.totalPurchasedCoins === 580 &&
+            foundClient?.email === undefined &&
+            foundClient?.avatar === DEFAULT_CLIENT_AVATAR &&
+            USER_CODE_REGEX.test(foundClient?.userCode || "") &&
             Array.isArray(foundClient?.sessions) &&
             foundClient.sessions.length >= 1 &&
             foundClient.sessions[0].events.length === 2,
-          "getClients aggregates totalCalls, totalSpentCoins, totalPurchasedCoins, and session events"
+          "getClients aggregates history, omits email, enforces website logo avatar, and returns RSU-XXXXXX userCode"
         );
 
         const ladiesReq = createMockReqRes({ query: {} });
@@ -7520,6 +7552,1835 @@ async function runSuite() {
           await User.deleteMany({ _id: { $in: createdUserIds20 } });
         }
         await restoreLedger20();
+      }
+    }
+
+    // ----------------------------------------------------
+    // TEST 21: Registration Privacy, Mandatory Nickname/Terms, Random RSU IDs,
+    //          15-Min Google pendingToken, Audit-Logged Admin Email Access,
+    //          Socket Caller DP Lock & Idempotent Migration
+    // ----------------------------------------------------
+    console.log(
+      "\n[TEST 21] Registration Privacy, Reserved Nicknames, Random RSU IDs, Pending Token, AuditLog & Idempotent Migration"
+    );
+    {
+      const ts21 = Date.now();
+      const shortTs21 = String(ts21).slice(-5);
+      const createdUserIds21 = [];
+      const createdEmails21 = [];
+      const createdAdminIds21 = [];
+      const createdHostIds21 = [];
+
+      const httpServer21 = http.createServer(app);
+      await new Promise((resolve) => httpServer21.listen(0, "127.0.0.1", resolve));
+      const { port: port21 } = httpServer21.address();
+
+      const requestHttpT21 = (reqPath, { method = "GET", headers = {}, body = null } = {}) =>
+        new Promise((resolve, reject) => {
+          const payload = body !== null ? JSON.stringify(body) : null;
+          const req = http.request(
+            {
+              hostname: "127.0.0.1",
+              port: port21,
+              path: reqPath,
+              method,
+              headers: {
+                ...(payload !== null
+                  ? {
+                      "Content-Type": "application/json",
+                      "Content-Length": Buffer.byteLength(payload),
+                    }
+                  : {}),
+                ...headers,
+              },
+            },
+            (res) => {
+              let data = "";
+              res.on("data", (chunk) => (data += chunk));
+              res.on("end", () => {
+                let parsed = null;
+                try {
+                  parsed = JSON.parse(data);
+                } catch {
+                  parsed = data;
+                }
+                resolve({ status: res.statusCode, headers: res.headers, raw: data, json: parsed });
+              });
+            }
+          );
+          req.on("error", reject);
+          if (payload !== null) req.write(payload);
+          req.end();
+        });
+
+      let signaling21 = null;
+
+      try {
+        await resetAllRateLimiters();
+
+        // 21.1 Reserved nickname security & format rules
+        const blockedNames = [
+          "admin",
+          "Admin_01",
+          "support",
+          "rosesparke",
+          "Rose_Sparke",
+          "host",
+          "host_99",
+          "moderator",
+          "superadmin",
+          "OfficialTeam",
+        ];
+        const allBlocked = blockedNames.every((name) => {
+          const res = validateNickname(name);
+          return !res.valid && res.code === "NICKNAME_RESERVED";
+        });
+        assert(
+          allBlocked,
+          "validateNickname blocks reserved words (admin, support, rosesparke, host, moderator, variants)"
+        );
+
+        assert(
+          validateNickname("ghost_99").valid === true &&
+            validateNickname("Kiran_24").valid === true &&
+            validateNickname("ab").code === "NICKNAME_INVALID" &&
+            validateNickname("bad name!").code === "NICKNAME_INVALID",
+          "validateNickname allows safe nicknames (including 'ghost_99') and rejects short/invalid-char nicknames"
+        );
+
+        // 21.2 check-nickname API blocks reserved words and applies dedicated rate limit
+        const reservedCheckRes = await requestHttpT21("/api/auth/check-nickname", {
+          method: "POST",
+          body: { nickname: "admin" },
+        });
+        assert(
+          reservedCheckRes.status === 200 &&
+            reservedCheckRes.json?.available === false &&
+            reservedCheckRes.json?.code === "NICKNAME_RESERVED",
+          "POST /api/auth/check-nickname rejects reserved nickname 'admin' with NICKNAME_RESERVED"
+        );
+
+        // 21.3 OTP Registration: strict Terms + mandatory Nickname without consuming OTP,
+        //      random 6-digit RSU-XXXXXX User ID, forced website logo DP, and ACCOUNT_ALREADY_EXISTS
+        const regEmail1 = `priv_reg1_${ts21}@example.com`;
+        const regEmail2 = `priv_reg2_${ts21}@example.com`;
+        createdEmails21.push(regEmail1, regEmail2);
+
+        const nick1 = `Star_${shortTs21}`;
+        const nick2 = `Moon_${shortTs21}`;
+
+        await OtpVerification.create({
+          email: regEmail1,
+          otp: "739154",
+          purpose: "verification",
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+          isVerified: false,
+        });
+
+        // Missing terms must fail with TERMS_REQUIRED and NOT consume the OTP
+        const noTermsRes = await requestHttpT21("/api/auth/verify-otp", {
+          method: "POST",
+          body: {
+            email: regEmail1,
+            otp: "739154",
+            nickname: nick1,
+            mode: "register",
+            is18PlusVerified: false,
+            termsAccepted: false,
+          },
+        });
+        assert(
+          noTermsRes.status === 400 && noTermsRes.json?.code === "TERMS_REQUIRED",
+          "verify-otp rejects new registration without explicit 18+ & Terms acceptance (TERMS_REQUIRED)"
+        );
+
+        // Reserved nickname must fail with NICKNAME_RESERVED and NOT consume the OTP
+        const reservedRegRes = await requestHttpT21("/api/auth/verify-otp", {
+          method: "POST",
+          body: {
+            email: regEmail1,
+            otp: "739154",
+            nickname: "support",
+            mode: "register",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        assert(
+          reservedRegRes.status === 400 && reservedRegRes.json?.code === "NICKNAME_RESERVED",
+          "verify-otp rejects reserved nickname 'support' before consuming OTP"
+        );
+
+        // Valid registration using the SAME OTP (confirming earlier validation errors did not burn OTP)
+        const okRegRes1 = await requestHttpT21("/api/auth/verify-otp", {
+          method: "POST",
+          body: {
+            email: regEmail1,
+            otp: "739154",
+            nickname: nick1,
+            mode: "register",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        const regUser1 = okRegRes1.json?.user;
+        const regToken1 = okRegRes1.json?.token;
+        if (regUser1?.id) createdUserIds21.push(regUser1.id);
+
+        assert(
+          okRegRes1.status === 200 &&
+            Boolean(regToken1) &&
+            regUser1?.nickname === nick1 &&
+            regUser1?.avatar === DEFAULT_CLIENT_AVATAR &&
+            USER_CODE_REGEX.test(regUser1?.userCode || ""),
+          "verify-otp creates user with mandatory nickname, website logo DP, and random 6-digit RSU-XXXXXX userCode"
+        );
+
+        // Register mode on already-existing email returns 409 ACCOUNT_ALREADY_EXISTS in send-otp & verify-otp
+        const dupSendOtpRes = await requestHttpT21("/api/auth/send-otp", {
+          method: "POST",
+          body: { email: regEmail1, mode: "register", purpose: "verification" },
+        });
+        assert(
+          dupSendOtpRes.status === 409 && dupSendOtpRes.json?.code === "ACCOUNT_ALREADY_EXISTS",
+          "POST /api/auth/send-otp returns 409 ACCOUNT_ALREADY_EXISTS when mode='register' for existing email"
+        );
+
+        await OtpVerification.create({
+          email: regEmail1,
+          otp: "884422",
+          purpose: "verification",
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+          isVerified: false,
+        });
+        const dupVerifyRes = await requestHttpT21("/api/auth/verify-otp", {
+          method: "POST",
+          body: {
+            email: regEmail1,
+            otp: "884422",
+            nickname: nick2,
+            mode: "register",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        assert(
+          dupVerifyRes.status === 409 && dupVerifyRes.json?.code === "ACCOUNT_ALREADY_EXISTS",
+          "POST /api/auth/verify-otp returns 409 ACCOUNT_ALREADY_EXISTS when mode='register' for existing email"
+        );
+
+        // Case-insensitive nickname collision check for second user
+        await OtpVerification.create({
+          email: regEmail2,
+          otp: "551199",
+          purpose: "verification",
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+          isVerified: false,
+        });
+        const dupNickRes = await requestHttpT21("/api/auth/verify-otp", {
+          method: "POST",
+          body: {
+            email: regEmail2,
+            otp: "551199",
+            nickname: nick1.toLowerCase(),
+            mode: "register",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        assert(
+          dupNickRes.status === 409 && dupNickRes.json?.code === "NICKNAME_TAKEN",
+          "verify-otp enforces case-insensitive nickname uniqueness (409 NICKNAME_TAKEN)"
+        );
+
+        // Second user registration succeeds with a distinct random RSU-XXXXXX userCode
+        const okRegRes2 = await requestHttpT21("/api/auth/verify-otp", {
+          method: "POST",
+          body: {
+            email: regEmail2,
+            otp: "551199",
+            nickname: nick2,
+            mode: "register",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        const regUser2 = okRegRes2.json?.user;
+        if (regUser2?.id) createdUserIds21.push(regUser2.id);
+        assert(
+          okRegRes2.status === 200 &&
+            USER_CODE_REGEX.test(regUser2?.userCode || "") &&
+            regUser2.userCode !== regUser1.userCode &&
+            regUser1.userCode !== "RSU-10001" &&
+            regUser2.userCode !== "RSU-10001",
+          "Second user receives a distinct non-sequential 6-digit RSU-XXXXXX userCode"
+        );
+
+        // 21.4 Client DP Privacy Lock on PUT /api/auth/profile and Socket call:incoming
+        const gmailAvatarAttempt = await requestHttpT21("/api/auth/profile", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${regToken1}` },
+          body: { avatar: "https://lh3.googleusercontent.com/a/fake-gmail-dp=s96-c" },
+        });
+        assert(
+          gmailAvatarAttempt.status === 400 &&
+            gmailAvatarAttempt.json?.code === "CLIENT_AVATAR_LOCKED",
+          "PUT /api/auth/profile blocks clients from overriding website logo DP with a custom/Google URL"
+        );
+
+        const reservedRenameAttempt = await requestHttpT21("/api/auth/profile", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${regToken1}` },
+          body: { nickname: "RoseSparke_Mod" },
+        });
+        assert(
+          reservedRenameAttempt.status === 400 &&
+            reservedRenameAttempt.json?.code === "NICKNAME_RESERVED",
+          "PUT /api/auth/profile blocks renaming to a reserved nickname"
+        );
+
+        // Socket call:incoming must ignore spoofed callerAvatar and always deliver website logo DP to Host
+        const hostPinHash21 = await bcrypt.hash("1234", 10);
+        const host21 = await Host.create({
+          name: `PrivacyHost_${shortTs21}`,
+          phone: `+9191${String(ts21).slice(-8)}`,
+          pin: hostPinHash21,
+          status: "active",
+          isOnline: true,
+          online: true,
+          isBusy: false,
+        });
+        createdHostIds21.push(host21._id);
+
+        const socketHandlers21 = {};
+        const emittedEvents21 = [];
+        let connHandler21 = null;
+        const mockIo21 = {
+          on(event, fn) {
+            if (event === "connection") connHandler21 = fn;
+          },
+          emit(event, data) {
+            emittedEvents21.push({ target: "broadcast", event, data });
+          },
+          to(target) {
+            return {
+              emit(event, data) {
+                emittedEvents21.push({ target, event, data });
+              },
+            };
+          },
+        };
+        const mockCallerSock21 = {
+          id: `sock_priv_caller_${ts21}`,
+          data: {
+            auth: {
+              authenticated: true,
+              userId: String(regUser1.id),
+              role: "client",
+              email: regEmail1,
+            },
+          },
+          on(event, fn) {
+            socketHandlers21[event] = fn;
+          },
+          join() {},
+          emit(event, data) {
+            emittedEvents21.push({ target: "caller", event, data });
+          },
+        };
+        const hostSocketHandlers21 = {};
+        const mockHostSock21 = {
+          id: `sock_priv_host_${ts21}`,
+          data: {
+            auth: {
+              authenticated: true,
+              userId: String(host21._id),
+              role: "host",
+            },
+          },
+          on(event, fn) {
+            hostSocketHandlers21[event] = fn;
+          },
+          join() {},
+          emit(event, data) {
+            emittedEvents21.push({ target: "host", event, data });
+          },
+        };
+        signaling21 = initSignalingSocket(mockIo21);
+        connHandler21(mockHostSock21);
+        connHandler21(mockCallerSock21);
+        await hostSocketHandlers21["register"]({ userId: String(host21._id), role: "host" });
+        await socketHandlers21["register"]({
+          userId: String(regUser1.id),
+          role: "client",
+          avatar: "https://lh3.googleusercontent.com/spoofed-register-dp.jpg",
+        });
+
+        // Give caller enough coins so call:initiate reaches call:incoming
+        await User.findByIdAndUpdate(regUser1.id, { $set: { coinBalance: 500 } });
+        await socketHandlers21["call:initiate"]({
+          toHostId: String(host21._id),
+          callId: `call_dp_priv_${ts21}`,
+          callType: "video",
+          callerName: regUser1.nickname,
+          callerAvatar: "https://lh3.googleusercontent.com/spoofed-gmail-dp.jpg",
+          offer: { type: "offer", sdp: "v=0\r\n" },
+        });
+        const incomingEvt = emittedEvents21.find((e) => e.event === "call:incoming");
+        assert(
+          Boolean(incomingEvt) && incomingEvt.data?.callerAvatar === DEFAULT_CLIENT_AVATAR,
+          "Socket call:incoming strips spoofed callerAvatar and always delivers website logo DP to Host"
+        );
+        // Clean up active ringing lock on host
+        await socketHandlers21["call:end"]({
+          to: String(host21._id),
+          callId: `call_dp_priv_${ts21}`,
+        });
+
+        // 21.5 Google pendingToken: 15-minute expiry, non-session enforcement, & registration completion
+        const googleEmail21 = `priv_google_${ts21}@example.com`;
+        createdEmails21.push(googleEmail21);
+        const pendingTok = generatePendingGoogleToken({
+          email: googleEmail21,
+          googleId: `gid_${ts21}`,
+        });
+        const decodedPending = jwt.decode(pendingTok);
+        assert(
+          PENDING_GOOGLE_TOKEN_TTL_SECONDS === 900 &&
+            decodedPending?.purpose === "google_registration_pending" &&
+            decodedPending?.exp - decodedPending?.iat === 900,
+          "Google pendingToken has exact 15-minute (900s) TTL and dedicated purpose claim"
+        );
+
+        assert(
+          verifyToken(pendingTok) === null,
+          "verifyToken strictly rejects Google pendingToken so it can never be used as a session JWT"
+        );
+
+        const meWithPending = await requestHttpT21("/api/auth/me", {
+          headers: { Authorization: `Bearer ${pendingTok}` },
+        });
+        assert(
+          meWithPending.status === 401,
+          "GET /api/auth/me rejects Google pendingToken with HTTP 401"
+        );
+
+        const expiredPendingTok = jwt.sign(
+          {
+            purpose: "google_registration_pending",
+            email: googleEmail21,
+            googleId: `gid_${ts21}`,
+          },
+          getJwtSecret(),
+          { expiresIn: -10 }
+        );
+        const expiredVerify = verifyPendingGoogleToken(expiredPendingTok);
+        const expiredGoogleRes = await requestHttpT21("/api/auth/google", {
+          method: "POST",
+          body: {
+            pendingToken: expiredPendingTok,
+            nickname: `Goog_${shortTs21}`,
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        assert(
+          expiredVerify.valid === false &&
+            expiredVerify.expired === true &&
+            expiredGoogleRes.status === 401 &&
+            expiredGoogleRes.json?.code === "PENDING_TOKEN_EXPIRED",
+          "Expired Google pendingToken is rejected with HTTP 401 PENDING_TOKEN_EXPIRED"
+        );
+
+        const googleNoTerms = await requestHttpT21("/api/auth/google", {
+          method: "POST",
+          body: {
+            pendingToken: pendingTok,
+            nickname: `Goog_${shortTs21}`,
+            is18PlusVerified: false,
+            termsAccepted: false,
+          },
+        });
+        assert(
+          googleNoTerms.status === 400 && googleNoTerms.json?.code === "TERMS_REQUIRED",
+          "Google pendingToken completion rejects missing Terms & Conditions (TERMS_REQUIRED)"
+        );
+
+        const googleReservedNick = await requestHttpT21("/api/auth/google", {
+          method: "POST",
+          body: {
+            pendingToken: pendingTok,
+            nickname: "host_vip",
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        assert(
+          googleReservedNick.status === 400 &&
+            googleReservedNick.json?.code === "NICKNAME_RESERVED",
+          "Google pendingToken completion rejects reserved nickname ('host_vip')"
+        );
+
+        const googleCompleteRes = await requestHttpT21("/api/auth/google", {
+          method: "POST",
+          body: {
+            pendingToken: pendingTok,
+            nickname: `Goog_${shortTs21}`,
+            is18PlusVerified: true,
+            termsAccepted: true,
+          },
+        });
+        const googleUser21 = googleCompleteRes.json?.user;
+        if (googleUser21?.id) createdUserIds21.push(googleUser21.id);
+        assert(
+          googleCompleteRes.status === 200 &&
+            Boolean(googleCompleteRes.json?.token) &&
+            googleUser21?.authProvider === "google" &&
+            googleUser21?.avatar === DEFAULT_CLIENT_AVATAR &&
+            USER_CODE_REGEX.test(googleUser21?.userCode || ""),
+          "Google pendingToken completion creates user with website logo DP and random RSU-XXXXXX userCode"
+        );
+
+        // 21.6 Admin Email Privacy: hidden in standard lists, visible ONLY in User ID section & LE Dossier (both AuditLogged)
+        const adminPass21 = "AdminPriv#2026";
+        const adminHash21 = await bcrypt.hash(adminPass21, 10);
+        const admin21 = await Admin.create({
+          username: `priv_admin_${ts21}`,
+          password: adminHash21,
+          role: "admin",
+        });
+        createdAdminIds21.push(admin21._id);
+
+        const adminLoginRes21 = await requestHttpT21("/api/admin/login", {
+          method: "POST",
+          body: { username: admin21.username, password: adminPass21 },
+        });
+        const adminToken21 = adminLoginRes21.json?.token;
+
+        const adminClientsRes = await requestHttpT21("/api/admin/clients", {
+          headers: { Authorization: `Bearer ${adminToken21}` },
+        });
+        const listMatch = (adminClientsRes.json?.clients || []).find(
+          (c) => String(c.id || c._id) === String(regUser1.id)
+        );
+        assert(
+          adminClientsRes.status === 200 &&
+            Boolean(listMatch) &&
+            listMatch.email === undefined &&
+            listMatch.userCode === regUser1.userCode &&
+            listMatch.avatar === DEFAULT_CLIENT_AVATAR,
+          "GET /api/admin/clients hides client email, returns RSU-XXXXXX userCode, and forces website logo avatar"
+        );
+
+        // Dedicated User ID Identity Lookup reveals email and records ADMIN_VIEW_USER_EMAIL in AuditLog
+        const identityRes = await requestHttpT21(
+          `/api/admin/clients/${encodeURIComponent(regUser1.userCode)}/identity`,
+          { headers: { Authorization: `Bearer ${adminToken21}` } }
+        );
+        const emailViewLog = await AuditLog.findOne({
+          userId: String(regUser1.id),
+          action: "ADMIN_VIEW_USER_EMAIL",
+        }).sort({ createdAt: -1 });
+        assert(
+          identityRes.status === 200 &&
+            identityRes.json?.identity?.email === regEmail1 &&
+            identityRes.json?.identity?.userCode === regUser1.userCode &&
+            Boolean(emailViewLog),
+          "GET /api/admin/clients/:userCode/identity reveals email by User ID and writes ADMIN_VIEW_USER_EMAIL to AuditLog"
+        );
+
+        // Law Enforcement Dossier includes email & userCode and records ADMIN_VIEW_LE_DOSSIER in AuditLog
+        const dossierRes21 = await requestHttpT21(
+          `/api/admin/clients/${encodeURIComponent(regUser1.userCode)}/audit-trail`,
+          { headers: { Authorization: `Bearer ${adminToken21}` } }
+        );
+        const dossierViewLog = await AuditLog.findOne({
+          userId: String(regUser1.id),
+          action: "ADMIN_VIEW_LE_DOSSIER",
+        }).sort({ createdAt: -1 });
+        assert(
+          dossierRes21.status === 200 &&
+            dossierRes21.json?.dossier?.userRegistration?.email === regEmail1 &&
+            dossierRes21.json?.dossier?.userRegistration?.userCode === regUser1.userCode &&
+            Boolean(dossierViewLog),
+          "Law Enforcement Dossier includes email + userCode and writes ADMIN_VIEW_LE_DOSSIER to AuditLog"
+        );
+
+        // 21.7 Idempotent User Migration Script (updates legacy Google DP & missing userCode once, 0 writes on re-run)
+        const legacyMigEmail = `priv_mig_${ts21}@example.com`;
+        createdEmails21.push(legacyMigEmail);
+        const legacyInsert = await User.collection.insertOne({
+          email: legacyMigEmail,
+          nickname: `LegacyMig_${shortTs21}`,
+          avatar: "https://lh3.googleusercontent.com/legacy_dp_photo.png",
+          role: "client",
+          authProvider: "google",
+          coinBalance: 0,
+          isBanned: false,
+          isDeleted: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        createdUserIds21.push(legacyInsert.insertedId);
+
+        const silentLogger = { log: () => {} };
+        const migRun1 = await runUserPrivacyAndIdMigration({
+          dryRun: false,
+          logger: silentLogger,
+        });
+        const migratedDoc = await User.findById(legacyInsert.insertedId).lean();
+        const assignedCodeRun1 = migratedDoc?.userCode;
+
+        const migRun2 = await runUserPrivacyAndIdMigration({
+          dryRun: false,
+          logger: silentLogger,
+        });
+        const migratedDocAfterRun2 = await User.findById(legacyInsert.insertedId).lean();
+
+        assert(
+          migRun1.updated >= 1 &&
+            migratedDoc?.avatar === DEFAULT_CLIENT_AVATAR &&
+            USER_CODE_REGEX.test(assignedCodeRun1 || "") &&
+            migratedDoc?.nicknameLower === `legacymig_${shortTs21}` &&
+            migRun2.updated === 0 &&
+            migratedDocAfterRun2?.userCode === assignedCodeRun1,
+          "Migration script updates legacy Google avatar + assigns RSU-XXXXXX userCode and is strictly idempotent (0 writes on Run 2)"
+        );
+
+        // 21.8 check-nickname rate limiter enforces HTTP 429 after burst (>30 req/min)
+        await resetAllRateLimiters();
+        let got429OnNicknameCheck = false;
+        for (let i = 1; i <= 32; i += 1) {
+          const r = await requestHttpT21("/api/auth/check-nickname", {
+            method: "POST",
+            body: { nickname: `BurstNick_${i}` },
+          });
+          if (r.status === 429 && r.json?.code === "RATE_LIMITED") {
+            got429OnNicknameCheck = true;
+            break;
+          }
+        }
+        assert(
+          got429OnNicknameCheck,
+          "POST /api/auth/check-nickname enforces rate limiting with HTTP 429 RATE_LIMITED"
+        );
+      } finally {
+        if (signaling21) signaling21.cleanup();
+        await resetAllRateLimiters();
+        await new Promise((resolve) => httpServer21.close(resolve));
+        if (createdEmails21.length > 0) {
+          await OtpVerification.deleteMany({ email: { $in: createdEmails21 } });
+        }
+        if (createdUserIds21.length > 0) {
+          await AuditLog.deleteMany({ userId: { $in: createdUserIds21.map(String) } });
+          await User.deleteMany({ _id: { $in: createdUserIds21 } });
+        }
+        if (createdHostIds21.length > 0) {
+          await Host.deleteMany({ _id: { $in: createdHostIds21 } });
+        }
+        if (createdAdminIds21.length > 0) {
+          await AuditLog.deleteMany({ userId: { $in: createdAdminIds21.map(String) } });
+          await Admin.deleteMany({ _id: { $in: createdAdminIds21 } });
+        }
+      }
+    }
+
+    // ----------------------------------------------------
+    // TEST 22: All 17 Financial, 1-Second Billing/Timing & Cashfree Payouts V2 Fixes
+    // ----------------------------------------------------
+    console.log(
+      "\n[TEST 22] 1-Second Billing, Media-Connected Start, Audio 6th-Sec, Settlement Variance, Reversals & Payout V2 Hardening"
+    );
+    {
+      const ts22 = Date.now();
+      const savedEnv22 = snapshotEnv();
+      const originalFetch22 = global.fetch;
+      const savedLedger22 = await PlatformLedger.findOne({ key: "main" }).lean();
+      const restoreLedger22 = async () => {
+        if (savedLedger22) {
+          const { _id, __v, createdAt, updatedAt, ...fields } = savedLedger22;
+          await PlatformLedger.findOneAndUpdate(
+            { key: "main" },
+            { $set: fields },
+            { upsert: true }
+          );
+        } else {
+          await PlatformLedger.deleteOne({ key: "main" });
+        }
+      };
+
+      const createdUserIds22 = [];
+      const createdHostIds22 = [];
+      const createdAdminIds22 = [];
+      const createdOrderIds22 = [];
+      const createdPayoutIds22 = [];
+      const createdCallIds22 = [];
+
+      const httpServer22 = http.createServer(app);
+      await new Promise((resolve) => httpServer22.listen(0, "127.0.0.1", resolve));
+      const { port: port22 } = httpServer22.address();
+
+      const requestHttpT22 = (reqPath, { method = "GET", headers = {}, body = null } = {}) =>
+        new Promise((resolve, reject) => {
+          const payload =
+            typeof body === "string" ? body : body !== null ? JSON.stringify(body) : null;
+          const req = http.request(
+            {
+              hostname: "127.0.0.1",
+              port: port22,
+              path: reqPath,
+              method,
+              headers: {
+                ...(payload !== null
+                  ? {
+                      "Content-Type": "application/json",
+                      "Content-Length": Buffer.byteLength(payload),
+                    }
+                  : {}),
+                ...headers,
+              },
+            },
+            (res) => {
+              let data = "";
+              res.on("data", (chunk) => (data += chunk));
+              res.on("end", () => {
+                let parsed = null;
+                try {
+                  parsed = JSON.parse(data);
+                } catch {}
+                resolve({ status: res.statusCode, json: parsed, raw: data });
+              });
+            }
+          );
+          req.on("error", reject);
+          if (payload !== null) req.write(payload);
+          req.end();
+        });
+
+      let signaling22 = null;
+      const prevAppSignaling = app.get("signaling");
+
+      try {
+        await resetAllRateLimiters();
+        process.env.NODE_ENV = "test";
+        process.env.CASHFREE_ENV = "sandbox";
+        process.env.CASHFREE_PAYOUT_ENV = "sandbox";
+        process.env.PAYOUT_MIN_AMOUNT_INR = "300";
+        process.env.PAYOUT_DAILY_AUTO_LIMIT_INR = "50000";
+
+        await PlatformLedger.findOneAndUpdate(
+          { key: "main" },
+          {
+            $set: {
+              totalHostEarnedINR: 0,
+              totalAdminEarnedINR: 2000,
+              totalRewardsAllocatedINR: 100,
+              rewardFundAvailableINR: 100,
+              totalHostWithdrawnINR: 0,
+              totalAdminWithdrawnINR: 0,
+              totalAdminPendingWithdrawINR: 0,
+              totalPayoutFeesINR: 0,
+              settlementVarianceINR: 0,
+              unrecoveredRefundsINR: 0,
+              autoPayoutsPaused: false,
+              autoPayoutsPausedReason: "",
+              payoutLiquidityAlert: { active: false, message: "", payoutId: null, amountINR: 0, triggeredAt: null },
+              adminPayoutAccount: {
+                accountName: "RoseSparke Admin",
+                bankAccount: "670302010002000",
+                ifsc: "UBIN0567035",
+                upiId: "admin@okaxis",
+                preferredMethod: "bank",
+                cashfreeBeneficiaryId: "",
+                cashfreeBeneficiaryHash: "",
+                updatedAt: new Date(),
+              },
+            },
+          },
+          { upsert: true }
+        );
+
+        const admin22 = await Admin.create({
+          username: `t22_admin_${ts22}`,
+          password: await bcrypt.hash("T22AdminPass#2026", 10),
+          role: "admin",
+        });
+        createdAdminIds22.push(admin22._id);
+        const adminToken22 = generateToken({
+          id: admin22._id,
+          role: "admin",
+          username: admin22.username,
+        });
+
+        // 22.1 Mode-aware Cashfree payout fees & max safe Admin withdraw
+        assert(
+          estimateCashfreePayoutFeeINR(500, "upi") === 1.18 &&
+            estimateCashfreePayoutFeeINR(500, "imps") === 7.08 &&
+            estimateCashfreePayoutFeeINR(5000, "imps") === 9.44 &&
+            estimateCashfreePayoutFeeINR(30000, "imps") === 17.7,
+          "estimateCashfreePayoutFeeINR returns mode-aware fees (UPI ₹1.18 vs IMPS ₹7.08/₹9.44/₹17.70)"
+        );
+        assert(
+          computeMaxAdminWithdrawableAfterFee(500, "imps") === 492 &&
+            computeMaxAdminWithdrawableAfterFee(500, "upi") === 498,
+          "computeMaxAdminWithdrawableAfterFee reserves exact IMPS/UPI fee buffer"
+        );
+
+        // 22.2 Destination-hashed beneficiary_id rotation when Host changes UPI/Bank
+        const host22 = await Host.create({
+          name: "Host T22",
+          phone: `+9192${String(ts22).slice(-8)}`,
+          pin: "1234",
+          status: "active",
+          isOnline: true,
+          online: true,
+          upiId: "host22a@okicici",
+          earningsPending: 3000,
+          earningsTotal: 3000,
+        });
+        createdHostIds22.push(host22._id);
+        const hostToken22 = generateToken({
+          id: host22._id,
+          role: "host",
+          phone: host22.phone,
+        });
+
+        process.env.CASHFREE_PAYOUT_CLIENT_ID = "cf_t22_id";
+        process.env.CASHFREE_PAYOUT_SECRET_KEY = "cf_t22_secret";
+        const capturedBeneficiaryIds22 = [];
+        const capturedTransferBeneIds22 = [];
+
+        global.fetch = async (url, opts = {}) => {
+          const urlStr = String(url);
+          if (urlStr.includes("/beneficiary")) {
+            const parsed = JSON.parse(opts.body);
+            capturedBeneficiaryIds22.push(parsed.beneficiary_id);
+            return new Response(
+              JSON.stringify({ beneficiary_id: parsed.beneficiary_id, beneficiary_status: "VERIFIED" }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (urlStr.includes("/transfers") && opts.method === "POST") {
+            const parsed = JSON.parse(opts.body);
+            capturedTransferBeneIds22.push(parsed.beneficiary_details?.beneficiary_id);
+            return new Response(
+              JSON.stringify({
+                transfer_id: parsed.transfer_id,
+                cf_transfer_id: `cf_t22_${Date.now()}`,
+                status: "SUCCESS",
+                transfer_utr: `UTR22_${Date.now()}`,
+                transfer_service_charge: 1,
+                transfer_service_tax: 0.18,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response("{}", { status: 404 });
+        };
+
+        const w1 = await requestHttpT22("/api/hosts/withdraw", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: { amount: 400 },
+        });
+        if (w1.json?.payout?.payoutId) createdPayoutIds22.push(w1.json.payout.payoutId);
+
+        // Update UPI to a brand-new VPA and withdraw again -> MUST rotate beneficiary_id!
+        await requestHttpT22(`/api/hosts/${host22._id}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: { upiId: "host22b@okaxis", preferredPayoutMethod: "upi" },
+        });
+
+        const w2 = await requestHttpT22("/api/hosts/withdraw", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: { amount: 400 },
+        });
+        if (w2.json?.payout?.payoutId) createdPayoutIds22.push(w2.json.payout.payoutId);
+
+        assert(
+          w1.status === 201 &&
+            w2.status === 201 &&
+            capturedBeneficiaryIds22.length === 2 &&
+            capturedTransferBeneIds22[0] !== capturedTransferBeneIds22[1] &&
+            capturedTransferBeneIds22[0].includes("_") &&
+            capturedTransferBeneIds22[1].includes("_"),
+          `Destination-hashed beneficiary_id rotated on UPI update (${capturedTransferBeneIds22[0]} -> ${capturedTransferBeneIds22[1]})`
+        );
+
+        // 22.3 Post-completion TRANSFER_REVERSED webhook refunds Host AND rolls back PlatformLedger
+        const balBeforePostRev = (await Host.findById(host22._id)).earningsPending;
+        const ledgerBeforePostRev = await PlatformLedger.findOne({ key: "main" });
+        const postRevBody = JSON.stringify({
+          type: "TRANSFER_REVERSED",
+          data: {
+            transfer: {
+              transfer_id: w1.json.payout.transferId,
+              status: "REVERSED",
+              status_description: "Beneficiary account closed after credit",
+            },
+          },
+        });
+        const tsRev22 = String(Date.now());
+        const sigRev22 = crypto
+          .createHmac("sha256", "cf_t22_secret")
+          .update(`${tsRev22}${postRevBody}`)
+          .digest("base64");
+
+        const postRevRes = await requestHttpT22("/api/payments/payout-webhook", {
+          method: "POST",
+          headers: { "x-webhook-timestamp": tsRev22, "x-webhook-signature": sigRev22 },
+          body: postRevBody,
+        });
+        const hostAfterPostRev = await Host.findById(host22._id);
+        const ledgerAfterPostRev = await PlatformLedger.findOne({ key: "main" });
+        const revAudit = await AuditLog.findOne({
+          action: "PAYOUT_POST_COMPLETION_REVERSED",
+          "details.payoutId": w1.json.payout.payoutId,
+        });
+
+        assert(
+          postRevRes.status === 200 &&
+            postRevRes.json?.refunded === true &&
+            hostAfterPostRev.earningsPending === round2(balBeforePostRev + 400) &&
+            ledgerAfterPostRev.totalHostWithdrawnINR ===
+              round2(ledgerBeforePostRev.totalHostWithdrawnINR - 400) &&
+            Boolean(revAudit),
+          "Post-completion TRANSFER_REVERSED refunds completed Host payout, reverses PlatformLedger, and logs AuditLog"
+        );
+
+        // Replay post-completion TRANSFER_REVERSED -> strictly idempotent (zero double-refund)
+        const postRevReplay = await requestHttpT22("/api/payments/payout-webhook", {
+          method: "POST",
+          headers: { "x-webhook-timestamp": tsRev22, "x-webhook-signature": sigRev22 },
+          body: postRevBody,
+        });
+        assert(
+          postRevReplay.status === 200 &&
+            postRevReplay.json?.refunded === false &&
+            (await Host.findById(host22._id)).earningsPending === hostAfterPostRev.earningsPending,
+          "Post-completion TRANSFER_REVERSED replay is idempotent"
+        );
+
+        // Signed Cashfree Test Webhook Ping -> 200 OK
+        const testPingBody = JSON.stringify({ type: "TEST_WEBHOOK", data: {} });
+        const tsPing = String(Date.now());
+        const sigPing = crypto
+          .createHmac("sha256", "cf_t22_secret")
+          .update(`${tsPing}${testPingBody}`)
+          .digest("base64");
+        const pingRes = await requestHttpT22("/api/payments/payout-webhook", {
+          method: "POST",
+          headers: { "x-webhook-timestamp": tsPing, "x-webhook-signature": sigPing },
+          body: testPingBody,
+        });
+        assert(
+          pingRes.status === 200 && pingRes.json?.test === true,
+          "Signed Cashfree Payouts test webhook ping returns 200 OK"
+        );
+
+        // 22.4 Stuck "processing" payout live sync via Admin /sync endpoint
+        const stuckTransferId = `rs_tr_stuck_${ts22}`;
+        const stuckPayout = await Payout.create({
+          payoutId: `payout_stuck_${ts22}`,
+          transferId: stuckTransferId,
+          recipientType: "host",
+          hostId: host22._id,
+          hostName: host22.name,
+          amount: 350,
+          payoutFeeINR: 1.18,
+          paymentMethod: "UPI (host22b@okaxis)",
+          transferMode: "upi",
+          status: "processing",
+          isDevSandbox: false,
+          initiatedAt: new Date(Date.now() - 5 * 60 * 1000),
+        });
+        createdPayoutIds22.push(stuckPayout.payoutId);
+
+        global.fetch = async (url, opts = {}) => {
+          const urlStr = String(url);
+          if (urlStr.includes("/transfers") && (!opts.method || opts.method === "GET")) {
+            return new Response(
+              JSON.stringify({
+                transfer_id: stuckTransferId,
+                cf_transfer_id: "cf_tr_synced_22",
+                status: "SUCCESS",
+                transfer_utr: "SYNCUTR998877",
+                transfer_service_charge: 1,
+                transfer_service_tax: 0.18,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response("{}", { status: 404 });
+        };
+
+        const syncRes = await requestHttpT22(
+          `/api/admin/payouts/${encodeURIComponent(stuckPayout.payoutId)}/sync`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${adminToken22}` },
+            body: {},
+          }
+        );
+        const syncedDoc = await Payout.findOne({ payoutId: stuckPayout.payoutId });
+        assert(
+          syncRes.status === 200 &&
+            syncRes.json?.transitioned === true &&
+            syncedDoc.status === "completed" &&
+            syncedDoc.utr === "SYNCUTR998877",
+          "POST /api/admin/payouts/:payoutId/sync resolves stuck processing payout to completed with UTR"
+        );
+
+        // 22.5 Low-liquidity alert + Manual Complete UTR Guard + Payout Pagination
+        global.fetch = async (url, opts = {}) => {
+          if (String(url).includes("/transfers") && opts.method === "POST") {
+            return new Response(
+              JSON.stringify({ message: "Insufficient payout account balance", code: "insufficient_balance" }),
+              { status: 400, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response(JSON.stringify({ beneficiary_id: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        };
+        const lowLiqRes = await requestHttpT22("/api/hosts/withdraw", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: { amount: 300 },
+        });
+        if (lowLiqRes.json?.payout?.payoutId) createdPayoutIds22.push(lowLiqRes.json.payout.payoutId);
+        const ledgerLowLiq = await PlatformLedger.findOne({ key: "main" });
+        const lowLiqAudit = await AuditLog.findOne({ action: "PAYOUT_WALLET_LOW_LIQUIDITY" }).sort({
+          createdAt: -1,
+        });
+        assert(
+          lowLiqRes.status === 502 &&
+            lowLiqRes.json?.refunded === true &&
+            lowLiqRes.json?.isLiquidityShortfall === true &&
+            ledgerLowLiq.payoutLiquidityAlert?.active === true &&
+            Boolean(lowLiqAudit),
+          "Cashfree insufficient_balance refunds Host, sets payoutLiquidityAlert, and logs PAYOUT_WALLET_LOW_LIQUIDITY"
+        );
+
+        // Manual complete without UTR -> 400; with UTR -> 200
+        const manualPending = await Payout.create({
+          payoutId: `payout_manual_${ts22}`,
+          transferId: `rs_tr_manual_${ts22}`,
+          recipientType: "host",
+          hostId: host22._id,
+          hostName: host22.name,
+          amount: 300,
+          payoutFeeINR: 7.08,
+          paymentMethod: "Bank Account",
+          transferMode: "imps",
+          status: "pending",
+          requiresAdminReview: true,
+        });
+        createdPayoutIds22.push(manualPending.payoutId);
+
+        const noUtrRes = await requestHttpT22(
+          `/api/admin/payouts/${encodeURIComponent(manualPending.payoutId)}`,
+          {
+            method: "PUT",
+            headers: { Authorization: `Bearer ${adminToken22}` },
+            body: { status: "completed", adminNotes: "Manual" },
+          }
+        );
+        const withUtrRes = await requestHttpT22(
+          `/api/admin/payouts/${encodeURIComponent(manualPending.payoutId)}`,
+          {
+            method: "PUT",
+            headers: { Authorization: `Bearer ${adminToken22}` },
+            body: { status: "completed", adminNotes: "NEFT done", utr: "NEFT22998877" },
+          }
+        );
+        assert(
+          noUtrRes.status === 400 &&
+            withUtrRes.status === 200 &&
+            withUtrRes.json?.payout?.status === "completed" &&
+            withUtrRes.json?.payout?.utr === "NEFT22998877",
+          "Manual PUT /api/admin/payouts/:id requires valid UTR (rejects missing with 400, accepts valid UTR)"
+        );
+
+        // Payout pagination check
+        const pagedRes = await requestHttpT22("/api/admin/payouts?page=1&limit=2", {
+          headers: { Authorization: `Bearer ${adminToken22}` },
+        });
+        assert(
+          pagedRes.status === 200 &&
+            Array.isArray(pagedRes.json?.payouts) &&
+            pagedRes.json.payouts.length === 2 &&
+            pagedRes.json.page === 1 &&
+            pagedRes.json.total >= 3 &&
+            pagedRes.json.hasMore === true,
+          "GET /api/admin/payouts supports page/limit pagination with total & hasMore metadata"
+        );
+
+        // 22.6 Host Dual Bank + UPI preservation & preferredPayoutMethod
+        await requestHttpT22(`/api/hosts/${host22._id}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: {
+            bankAccount: "123456789012",
+            ifsc: "SBIN0001234",
+            bankAccountName: "Host T22",
+            preferredPayoutMethod: "bank",
+          },
+        });
+        await requestHttpT22(`/api/hosts/${host22._id}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: { upiId: "host22dual@okaxis", preferredPayoutMethod: "upi" },
+        });
+        // Update holder name using masked account -> preserves real account number
+        const maskedEditRes = await requestHttpT22(`/api/hosts/${host22._id}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${hostToken22}` },
+          body: {
+            bankAccount: "••••••••9012",
+            ifsc: "SBIN0001234",
+            bankAccountName: "Host T22 Renamed",
+            preferredPayoutMethod: "bank",
+          },
+        });
+        const hostDualDb = await Host.findById(host22._id);
+        assert(
+          maskedEditRes.status === 200 &&
+            hostDualDb.bankDetails?.accountNumber === "123456789012" &&
+            hostDualDb.bankDetails?.accountName === "Host T22 Renamed" &&
+            hostDualDb.upiId === "host22dual@okaxis" &&
+            hostDualDb.preferredPayoutMethod === "bank",
+          "Host preserves BOTH Bank and UPI independently and edits Bank holder name without re-typing masked account"
+        );
+
+        // 22.7 Post-spend Settlement Fee Variance & Unrecovered Refund Loss in PlatformLedger
+        global.fetch = originalFetch22;
+        process.env.CASHFREE_PAYOUT_CLIENT_ID = "";
+        process.env.CASHFREE_PAYOUT_SECRET_KEY = "";
+        process.env.CASHFREE_APP_ID = "cf_pg_t22_id";
+        process.env.CASHFREE_SECRET_KEY = "cf_pg_t22_secret";
+
+        const varUser22 = await User.create({
+          email: `var_user_${ts22}@example.com`,
+          nickname: `VarUser${String(ts22).slice(-4)}`,
+          coinBalance: 0, // Already spent all purchased coins!
+          walletNetValueINR: 0,
+        });
+        createdUserIds22.push(varUser22._id);
+
+        const varOrderId = `order_var_${ts22}`;
+        createdOrderIds22.push(varOrderId);
+        const varOrder = await PaymentOrder.create({
+          orderId: varOrderId,
+          userId: String(varUser22._id),
+          packId: "3",
+          amount: 100,
+          coins: 580,
+          gatewayFeeINR: 2.5,
+          netAmountINR: 97.5,
+          feeSource: "estimated_pending_settlement",
+          feeReconciled: false,
+          status: "paid",
+          paidAt: new Date(),
+        });
+
+        const ledgerBeforeVar = await PlatformLedger.findOne({ key: "main" });
+        const withdrawableBeforeVar = computeAdminWithdrawableINR(ledgerBeforeVar);
+
+        await paymentController.applyExactSettlementFeeToOrder(varOrderId, {
+          hasExactFee: true,
+          totalFeeINR: 3.5, // ₹1.00 higher fee than estimated, after user spent all coins!
+          serviceChargeINR: 2.97,
+          serviceTaxINR: 0.53,
+          feeSource: "cashfree_settlement_api",
+        });
+
+        const ledgerAfterVar = await PlatformLedger.findOne({ key: "main" });
+        assert(
+          ledgerAfterVar.settlementVarianceINR === 1 &&
+            computeAdminWithdrawableINR(ledgerAfterVar) === round2(withdrawableBeforeVar - 1),
+          "Post-spend settlement fee variance (+₹1.00) recorded in PlatformLedger and subtracted from Admin withdrawable"
+        );
+
+        // Post-spend Cashfree Refund -> records unrecovered loss in PlatformLedger.unrecoveredRefundsINR
+        const refundWebhookBody = JSON.stringify({
+          type: "REFUND_STATUS_WEBHOOK",
+          data: {
+            refund: {
+              order_id: varOrderId,
+              refund_id: `ref_t22_${ts22}`,
+              refund_status: "SUCCESS",
+              refund_amount: 100,
+            },
+          },
+        });
+        const tsRef22 = String(Date.now());
+        const sigRef22 = crypto
+          .createHmac("sha256", "cf_pg_t22_secret")
+          .update(`${tsRef22}${refundWebhookBody}`)
+          .digest("base64");
+
+        const refundWhRes = await requestHttpT22("/api/payments/webhook", {
+          method: "POST",
+          headers: { "x-webhook-timestamp": tsRef22, "x-webhook-signature": sigRef22 },
+          body: refundWebhookBody,
+        });
+        const ledgerAfterUnrecRef = await PlatformLedger.findOne({ key: "main" });
+        assert(
+          refundWhRes.status === 200 &&
+            ledgerAfterUnrecRef.unrecoveredRefundsINR === 96.5 &&
+            computeAdminWithdrawableINR(ledgerAfterUnrecRef) ===
+              round2(withdrawableBeforeVar - 1 - 96.5),
+          "Post-spend Cashfree refund tracks unrecovered loss (₹96.50) in PlatformLedger.unrecoveredRefundsINR"
+        );
+
+        // 22.8 Admin Manual Coin Credit fundingSource ('reward' & 'paid')
+        const creditUser22 = await User.create({
+          email: `credit_user_${ts22}@example.com`,
+          nickname: `CredU${String(ts22).slice(-4)}`,
+          coinBalance: 0,
+          walletNetValueINR: 0,
+          rewardCoinBalance: 0,
+          rewardNetValueINR: 0,
+        });
+        createdUserIds22.push(creditUser22._id);
+
+        const rewardFundBefore = (await PlatformLedger.findOne({ key: "main" })).rewardFundAvailableINR;
+        const rewardCreditRes = await requestHttpT22(
+          `/api/admin/clients/${creditUser22._id}/coins`,
+          {
+            method: "PUT",
+            headers: { Authorization: `Bearer ${adminToken22}` },
+            body: { coinBalance: 100, fundingSource: "reward", netAmountINR: 15 },
+          }
+        );
+        const rewardFundAfter = (await PlatformLedger.findOne({ key: "main" })).rewardFundAvailableINR;
+        const paidCreditRes = await requestHttpT22(
+          `/api/admin/clients/${creditUser22._id}/coins`,
+          {
+            method: "PUT",
+            headers: { Authorization: `Bearer ${adminToken22}` },
+            body: { coinBalance: 200, fundingSource: "paid", netAmountINR: 20 },
+          }
+        );
+        const creditUserDb = await User.findById(creditUser22._id);
+        assert(
+          rewardCreditRes.status === 200 &&
+            paidCreditRes.status === 200 &&
+            rewardFundAfter === round2(rewardFundBefore - 15) &&
+            creditUserDb.coinBalance === 200 &&
+            creditUserDb.rewardCoinBalance === 100 &&
+            creditUserDb.rewardNetValueINR === 15 &&
+            creditUserDb.walletNetValueINR === 35,
+          "Admin updateClientCoins supports fundingSource 'reward' (reserves Reward Fund) and 'paid' (backs net INR)"
+        );
+
+        // 22.9 Socket 1-Second Billing: waitForMediaConnected timeout (0 coins), exact 1-coin 1s cutoff,
+        //      Audio 6th-second completion without premature 5s cutoff, & REST recordCallEnd billedSeconds/timer stop
+        const sockets22 = new Map();
+        const mws22 = [];
+        let conn22 = null;
+        const dispatch22 = (target, ev, data, ex = null) => {
+          if (sockets22.has(target)) {
+            if (target !== ex) sockets22.get(target).received.push({ ev, data });
+            return;
+          }
+          for (const s of sockets22.values()) {
+            if (s.id !== ex && s.rooms.has(target)) s.received.push({ ev, data });
+          }
+        };
+        const mockIo22 = {
+          use(fn) {
+            mws22.push(fn);
+          },
+          on(ev, fn) {
+            if (ev === "connection") conn22 = fn;
+          },
+          emit() {},
+          to(target) {
+            const tsArr = [target];
+            const chain = {
+              to(nt) {
+                tsArr.push(nt);
+                return chain;
+              },
+              emit(ev, data) {
+                for (const t of tsArr) dispatch22(t, ev, data);
+              },
+            };
+            return chain;
+          },
+        };
+        signaling22 = initSignalingSocket(mockIo22);
+        app.set("signaling", signaling22);
+
+        const mkSock22 = async (id, token, role) => {
+          const s = {
+            id,
+            handshake: { auth: { token, role }, headers: {} },
+            data: {},
+            rooms: new Set([id]),
+            handlers: {},
+            received: [],
+            on(ev, fn) {
+              this.handlers[ev] = fn;
+            },
+            join(room) {
+              this.rooms.add(room);
+            },
+            emit(ev, data) {
+              this.received.push({ ev, data });
+            },
+            to(target) {
+              return { emit: (ev, data) => dispatch22(target, ev, data, this.id) };
+            },
+          };
+          for (const mw of mws22) await new Promise((r) => mw(s, r));
+          sockets22.set(id, s);
+          conn22(s);
+          return s;
+        };
+
+        const callHost22 = await Host.create({
+          name: "BillingHost22",
+          phone: `+9191${String(ts22).slice(-8)}`,
+          pin: "1234",
+          status: "active",
+          isOnline: true,
+          online: true,
+          isBusy: false,
+          servicePreference: "Both",
+          serviceType: "both",
+        });
+        createdHostIds22.push(callHost22._id);
+        const callHostTok22 = generateToken({
+          id: callHost22._id,
+          role: "host",
+          phone: callHost22.phone,
+        });
+        const hSock22 = await mkSock22(`h22_${ts22}`, callHostTok22, "host");
+        await hSock22.handlers.register({ name: callHost22.name, online: true });
+
+        // 22.9a waitForMediaConnected timeout -> ZERO coins charged & Host freed
+        process.env.WEBRTC_MEDIA_CONNECT_TIMEOUT_MS = "250";
+        const timeoutUser22 = await User.create({
+          email: `timeout_u_${ts22}@example.com`,
+          nickname: `TimeU${String(ts22).slice(-4)}`,
+          coinBalance: 50,
+          walletNetValueINR: 10,
+        });
+        createdUserIds22.push(timeoutUser22._id);
+        const timeoutTok22 = generateToken({
+          id: timeoutUser22._id,
+          email: timeoutUser22.email,
+          role: "client",
+        });
+        const timeoutSock22 = await mkSock22(`tu22_${ts22}`, timeoutTok22, "client");
+        await timeoutSock22.handlers.register({ name: timeoutUser22.nickname });
+
+        const timeoutCallId = `call_t22_timeout_${ts22}`;
+        createdCallIds22.push(timeoutCallId);
+        await timeoutSock22.handlers["call:initiate"]({
+          toHostId: String(callHost22._id),
+          callType: "audio",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: timeoutCallId,
+        });
+        await hSock22.handlers["call:accept"]({
+          toCallerId: String(timeoutUser22._id),
+          hostId: String(callHost22._id),
+          answer: { type: "answer", sdp: "v=0" },
+          callId: timeoutCallId,
+          callType: "audio",
+          waitForMediaConnected: true,
+        });
+        const acceptedEvt22 = timeoutSock22.received.find((e) => e.ev === "call:accepted");
+        const balRightAfterAccept = (await User.findById(timeoutUser22._id)).coinBalance;
+        await new Promise((r) => setTimeout(r, 400));
+        const unavailEvt22 = timeoutSock22.received.find(
+          (e) => e.ev === "call:unavailable" && e.data?.code === "MEDIA_CONNECT_TIMEOUT"
+        );
+        const balAfterTimeout = (await User.findById(timeoutUser22._id)).coinBalance;
+        const hostAfterTimeout = await Host.findById(callHost22._id);
+        assert(
+          acceptedEvt22?.data?.awaitingMedia === true &&
+            balRightAfterAccept === 50 &&
+            Boolean(unavailEvt22) &&
+            balAfterTimeout === 50 &&
+            hostAfterTimeout.isBusy === false,
+          "waitForMediaConnected defers deduction and auto-cancels with 0 coins charged if media never connects"
+        );
+
+        // 22.9b call:media-connected + 1 Audio coin -> exact 1s cutoff (no 2nd free second) + Host serverStartTime
+        process.env.WEBRTC_MEDIA_CONNECT_TIMEOUT_MS = "15000";
+        const oneCoinUser22 = await User.create({
+          email: `onecoin_u_${ts22}@example.com`,
+          nickname: `OneC${String(ts22).slice(-4)}`,
+          coinBalance: 1,
+          walletNetValueINR: 0.2,
+        });
+        createdUserIds22.push(oneCoinUser22._id);
+        const oneCoinTok22 = generateToken({
+          id: oneCoinUser22._id,
+          email: oneCoinUser22.email,
+          role: "client",
+        });
+        const oneCoinSock22 = await mkSock22(`oc22_${ts22}`, oneCoinTok22, "client");
+        await oneCoinSock22.handlers.register({ name: oneCoinUser22.nickname });
+
+        const oneCoinCallId = `call_t22_1coin_${ts22}`;
+        createdCallIds22.push(oneCoinCallId);
+        await oneCoinSock22.handlers["call:initiate"]({
+          toHostId: String(callHost22._id),
+          callType: "audio",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: oneCoinCallId,
+        });
+        await hSock22.handlers["call:accept"]({
+          toCallerId: String(oneCoinUser22._id),
+          hostId: String(callHost22._id),
+          answer: { type: "answer", sdp: "v=0" },
+          callId: oneCoinCallId,
+          callType: "audio",
+          waitForMediaConnected: true,
+        });
+        await oneCoinSock22.handlers["call:media-connected"]({ callId: oneCoinCallId });
+        const hostEarnEvt22 = hSock22.received.find(
+          (e) => e.ev === "call:earnings-updated" && e.data?.callId === oneCoinCallId
+        );
+        await new Promise((r) => setTimeout(r, 1700));
+        const oneCoinTx = await CallTransaction.findOne({ callId: oneCoinCallId });
+        const oneCoinDisc = oneCoinSock22.received.find((e) => e.ev === "call:force-disconnect");
+        assert(
+          typeof hostEarnEvt22?.data?.serverStartTime === "number" &&
+            Boolean(oneCoinDisc) &&
+            oneCoinTx?.status === "completed" &&
+            oneCoinTx?.billedSeconds === 1 &&
+            oneCoinTx?.coinsDeducted === 1,
+          `1-coin Audio call disconnects at exact 1s (billedSeconds=${oneCoinTx?.billedSeconds}, coins=${oneCoinTx?.coinsDeducted}) and syncs Host serverStartTime`
+        );
+
+        // 22.9c Audio 5 coins (exact 6s paid) -> NOT cut off early at 5s; completes exact 6th second!
+        const fiveCoinUser22 = await User.create({
+          email: `fivecoin_u_${ts22}@example.com`,
+          nickname: `FiveC${String(ts22).slice(-4)}`,
+          coinBalance: 5,
+          walletNetValueINR: 1.0,
+        });
+        createdUserIds22.push(fiveCoinUser22._id);
+        const fiveCoinTok22 = generateToken({
+          id: fiveCoinUser22._id,
+          email: fiveCoinUser22.email,
+          role: "client",
+        });
+        const fiveCoinSock22 = await mkSock22(`fc22_${ts22}`, fiveCoinTok22, "client");
+        await fiveCoinSock22.handlers.register({ name: fiveCoinUser22.nickname });
+
+        const sixSecCallId = `call_t22_6sec_${ts22}`;
+        createdCallIds22.push(sixSecCallId);
+        await fiveCoinSock22.handlers["call:initiate"]({
+          toHostId: String(callHost22._id),
+          callType: "audio",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: sixSecCallId,
+        });
+        await hSock22.handlers["call:accept"]({
+          toCallerId: String(fiveCoinUser22._id),
+          hostId: String(callHost22._id),
+          answer: { type: "answer", sdp: "v=0" },
+          callId: sixSecCallId,
+          callType: "audio",
+        });
+        // Fast-forward startTime so elapsed hits 5s first, then 6s!
+        const sixSess = signaling22.activeCallSessions.get(sixSecCallId);
+        if (sixSess) {
+          sixSess.startTime = Date.now() - 4800;
+        }
+        await new Promise((r) => setTimeout(r, 700)); // now ~5.5s -> 5 coins deducted, bal 0, MUST STILL BE ACTIVE!
+        const stillActiveAt5s = signaling22.activeCallSessions.has(sixSecCallId);
+        await new Promise((r) => setTimeout(r, 1100)); // now ~6.6s -> 6th paid second completed, disconnects at 6s!
+        const sixSecTx = await CallTransaction.findOne({ callId: sixSecCallId });
+        assert(
+          stillActiveAt5s === true &&
+            sixSecTx?.status === "completed" &&
+            sixSecTx?.billedSeconds === 6 &&
+            sixSecTx?.coinsDeducted === 5,
+          `Audio 5-coin call stays active through 5s (${stillActiveAt5s}) and completes exact 6th second (billedSeconds=${sixSecTx?.billedSeconds}, coins=${sixSecTx?.coinsDeducted})`
+        );
+
+        // 22.9d REST recordCallEnd fixes billedSeconds truncation & immediately stops active socket timer
+        const restEndUser22 = await User.create({
+          email: `restend_u_${ts22}@example.com`,
+          nickname: `RestE${String(ts22).slice(-4)}`,
+          coinBalance: 200,
+          walletNetValueINR: 40,
+        });
+        createdUserIds22.push(restEndUser22._id);
+        const restEndTok22 = generateToken({
+          id: restEndUser22._id,
+          email: restEndUser22.email,
+          role: "client",
+        });
+        const restEndSock22 = await mkSock22(`re22_${ts22}`, restEndTok22, "client");
+        await restEndSock22.handlers.register({ name: restEndUser22.nickname });
+
+        const restCallId = `call_t22_rest_${ts22}`;
+        createdCallIds22.push(restCallId);
+        await restEndSock22.handlers["call:initiate"]({
+          toHostId: String(callHost22._id),
+          callType: "video",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: restCallId,
+        });
+        await hSock22.handlers["call:accept"]({
+          toCallerId: String(restEndUser22._id),
+          hostId: String(callHost22._id),
+          answer: { type: "answer", sdp: "v=0" },
+          callId: restCallId,
+          callType: "video",
+        });
+        // Backdate CallTransaction.startTime by 12s while preLockDoc.billedSeconds is still 1
+        await CallTransaction.updateOne(
+          { callId: restCallId },
+          { $set: { startTime: new Date(Date.now() - 12000), billedSeconds: 1 } }
+        );
+        const restEndRes = await requestHttpT22(`/api/hosts/${callHost22._id}/call-end`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${restEndTok22}` },
+          body: {
+            callId: restCallId,
+            hostId: String(callHost22._id),
+            callerId: String(restEndUser22._id),
+            callType: "video",
+            durationSeconds: 12,
+          },
+        });
+        const restTx = await CallTransaction.findOne({ callId: restCallId });
+        assert(
+          restEndRes.status === 200 &&
+            restTx?.billedSeconds >= 12 &&
+            signaling22.activeCallSessions.has(restCallId) === false,
+          `REST recordCallEnd sets full billedSeconds (${restTx?.billedSeconds} >= 12) and immediately stops active socket timer`
+        );
+      } finally {
+        global.fetch = originalFetch22;
+        restoreEnv(savedEnv22);
+        app.set("signaling", prevAppSignaling);
+        signaling22?.cleanup?.();
+        await resetAllRateLimiters();
+        await new Promise((resolve) => httpServer22.close(resolve));
+        if (createdPayoutIds22.length > 0) {
+          await Payout.deleteMany({ payoutId: { $in: createdPayoutIds22 } });
+          await AuditLog.deleteMany({ "details.payoutId": { $in: createdPayoutIds22 } });
+        }
+        if (createdOrderIds22.length > 0) {
+          await PaymentOrder.deleteMany({ orderId: { $in: createdOrderIds22 } });
+          await AuditLog.deleteMany({ "details.orderId": { $in: createdOrderIds22 } });
+        }
+        if (createdCallIds22.length > 0) {
+          await CallTransaction.deleteMany({ callId: { $in: createdCallIds22 } });
+          await Reward.deleteMany({ callId: { $in: createdCallIds22 } });
+        }
+        if (createdHostIds22.length > 0) {
+          await Host.deleteMany({ _id: { $in: createdHostIds22 } });
+        }
+        if (createdAdminIds22.length > 0) {
+          await AuditLog.deleteMany({ userId: { $in: createdAdminIds22.map(String) } });
+          await Admin.deleteMany({ _id: { $in: createdAdminIds22 } });
+        }
+        if (createdUserIds22.length > 0) {
+          await User.deleteMany({ _id: { $in: createdUserIds22 } });
+        }
+        await restoreLedger22();
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 23. HOST MANUAL ONLINE PRESENCE (OFFLINE BY DEFAULT ON OPEN/LOGIN/REGISTER)
+    // ---------------------------------------------------------
+    console.log("\n🧪 Running Test 23: Host Offline-by-Default & Explicit Manual Online Toggle...");
+    {
+      const ts23 = Date.now();
+      const suffix23 = String(ts23).slice(-8);
+      const createdHostIds23 = [];
+      const createdInviteIds23 = [];
+      const createdUserIds23 = [];
+      let signaling23 = null;
+
+      try {
+        // 23.1 Admin registerHost creates host Offline by default
+        const regPhone23 = `+9188${suffix23}`;
+        const regReq23 = createMockReqRes({
+          body: { name: `OfflineRegHost_${suffix23}`, phone: regPhone23, pin: "4455" },
+          user: { id: "admin_test_23", role: "admin" },
+          admin: { id: "admin_test_23", username: "admin", role: "admin" },
+        });
+        regReq23.req.userRole = "admin";
+        await hostController.registerHost(regReq23.req, regReq23.res, regReq23.next);
+        const regResp23 = regReq23.res.getResponse();
+        const regHostId23 = regResp23?.host?._id || regResp23?.host?.id;
+        if (regHostId23) createdHostIds23.push(regHostId23);
+        const regHostDb23 = await Host.findById(regHostId23);
+        assert(
+          regReq23.res.getStatusCode() === 201 &&
+            regHostDb23?.isOnline === false &&
+            regHostDb23?.online === false,
+          "registerHost creates host in Offline status by default"
+        );
+
+        // 23.2 Host joinHostWithInvite creates host Offline by default
+        const invPhone23 = `+9189${suffix23}`;
+        const invReq23 = createMockReqRes({
+          body: { name: `OfflineInvHost_${suffix23}`, phone: invPhone23, pin: "6677", validity: "24h" },
+        });
+        await adminController.registerLady(invReq23.req, invReq23.res, invReq23.next);
+        const invResp23 = invReq23.res.getResponse();
+        if (invResp23?.invite?._id) createdInviteIds23.push(invResp23.invite._id);
+
+        const joinReq23 = createMockReqRes({
+          body: {
+            token: invResp23.invite.token,
+            name: `OfflineJoinedHost_${suffix23}`,
+            phone: invPhone23,
+            pin: "6677",
+          },
+        });
+        await hostController.joinHostWithInvite(joinReq23.req, joinReq23.res, joinReq23.next);
+        const joinResp23 = joinReq23.res.getResponse();
+        const joinHostId23 = joinResp23?.host?.id;
+        if (joinHostId23) createdHostIds23.push(joinHostId23);
+        const joinHostDb23 = await Host.findById(joinHostId23);
+        assert(
+          joinReq23.res.getStatusCode() === 201 &&
+            joinResp23?.host?.isOnline === false &&
+            joinResp23?.host?.online === false &&
+            joinHostDb23?.isOnline === false &&
+            joinHostDb23?.online === false,
+          "joinHostWithInvite creates host in Offline status by default"
+        );
+
+        // 23.3 Host login ALWAYS starts Offline even if DB had stale isOnline: true
+        await Host.findByIdAndUpdate(regHostId23, { isOnline: true, online: true });
+        const loginBroadcasts23 = [];
+        const loginReq23 = createMockReqRes({
+          body: { identifier: regPhone23, password: "4455" },
+        });
+        loginReq23.req.app = {
+          get(key) {
+            if (key === "io") {
+              return { emit: (ev, payload) => loginBroadcasts23.push({ ev, payload }) };
+            }
+            return undefined;
+          },
+        };
+        await hostController.login(loginReq23.req, loginReq23.res, loginReq23.next);
+        const loginResp23 = loginReq23.res.getResponse();
+        const hostAfterLogin23 = await Host.findById(regHostId23);
+        assert(
+          loginReq23.res.getStatusCode() === 200 &&
+            loginResp23?.host?.isOnline === false &&
+            loginResp23?.host?.online === false &&
+            hostAfterLogin23?.isOnline === false &&
+            hostAfterLogin23?.online === false &&
+            loginBroadcasts23.some(
+              (b) =>
+                b.ev === "host:status-changed" &&
+                String(b.payload?.hostId) === String(regHostId23) &&
+                b.payload?.isOnline === false
+            ),
+          "Host login starts in Offline status and clears any stale online flag"
+        );
+
+        // 23.4 getHostDashboard(?resetPresence=1) resets stale online state for host page open,
+        //      while standard getHostDashboard preserves explicit online state (and admin cannot reset via query)
+        await Host.findByIdAndUpdate(regHostId23, { isOnline: true, online: true });
+        const adminDashReq23 = createMockReqRes({
+          params: { hostId: String(regHostId23) },
+          query: { resetPresence: "1" },
+          user: { id: "admin_test_23", role: "admin" },
+        });
+        adminDashReq23.req.userRole = "admin";
+        await hostController.getHostDashboard(adminDashReq23.req, adminDashReq23.res, adminDashReq23.next);
+        const hostAfterAdminDash23 = await Host.findById(regHostId23);
+        assert(
+          hostAfterAdminDash23?.isOnline === true,
+          "Admin dashboard view with resetPresence does NOT alter host online state"
+        );
+
+        const hostDashPreserveReq23 = createMockReqRes({
+          query: {},
+          user: { _id: regHostId23, id: String(regHostId23), role: "host" },
+        });
+        hostDashPreserveReq23.req.userRole = "host";
+        hostDashPreserveReq23.req.hostUser = hostAfterAdminDash23;
+        await hostController.getHostDashboard(
+          hostDashPreserveReq23.req,
+          hostDashPreserveReq23.res,
+          hostDashPreserveReq23.next
+        );
+        assert(
+          hostDashPreserveReq23.res.getResponse()?.host?.isOnline === true,
+          "Normal getHostDashboard preserves host online state during active session"
+        );
+
+        const hostDashResetReq23 = createMockReqRes({
+          query: { resetPresence: "1" },
+          user: { _id: regHostId23, id: String(regHostId23), role: "host" },
+        });
+        hostDashResetReq23.req.userRole = "host";
+        hostDashResetReq23.req.hostUser = hostAfterAdminDash23;
+        await hostController.getHostDashboard(
+          hostDashResetReq23.req,
+          hostDashResetReq23.res,
+          hostDashResetReq23.next
+        );
+        const hostAfterReset23 = await Host.findById(regHostId23);
+        assert(
+          hostDashResetReq23.res.getResponse()?.host?.isOnline === false &&
+            hostAfterReset23?.isOnline === false &&
+            hostAfterReset23?.online === false,
+          "getHostDashboard(?resetPresence=1) forces Offline status when host opens website"
+        );
+
+        // 23.5 Socket register does NOT auto-online an offline host; only explicit host:status-update does
+        const caller23 = await User.create({
+          email: `caller23_${ts23}@example.com`,
+          nickname: `Call23_${suffix23.slice(-4)}`,
+          coinBalance: 300,
+          walletNetValueINR: 60,
+        });
+        createdUserIds23.push(caller23._id);
+
+        const sockMap23 = new Map();
+        const mws23 = [];
+        let onConn23 = null;
+        const broadcasts23 = [];
+        const dispatch23 = (target, ev, data) => {
+          if (sockMap23.has(target)) {
+            sockMap23.get(target).received.push({ ev, data });
+            return;
+          }
+          for (const s of sockMap23.values()) {
+            if (s.rooms.has(target)) s.received.push({ ev, data });
+          }
+        };
+        const mockIo23 = {
+          use(fn) {
+            mws23.push(fn);
+          },
+          on(ev, fn) {
+            if (ev === "connection") onConn23 = fn;
+          },
+          emit(ev, data) {
+            broadcasts23.push({ ev, data });
+          },
+          to(target) {
+            return { emit: (ev, data) => dispatch23(target, ev, data) };
+          },
+        };
+        signaling23 = initSignalingSocket(mockIo23);
+        const mkSock23 = async (id, token, role) => {
+          const s = {
+            id,
+            handshake: { auth: { token, role }, headers: {} },
+            data: {},
+            rooms: new Set([id]),
+            handlers: {},
+            received: [],
+            on(ev, fn) {
+              this.handlers[ev] = fn;
+            },
+            join(room) {
+              this.rooms.add(room);
+            },
+            emit(ev, data) {
+              this.received.push({ ev, data });
+            },
+          };
+          for (const mw of mws23) await new Promise((r) => mw(s, r));
+          sockMap23.set(id, s);
+          onConn23(s);
+          return s;
+        };
+
+        const hostTok23 = generateToken({ id: regHostId23, role: "host", phone: regPhone23 });
+        const callerTok23 = generateToken({ id: caller23._id, email: caller23.email, role: "client" });
+        const hostSock23 = await mkSock23(`h23_${ts23}`, hostTok23, "host");
+        const callerSock23 = await mkSock23(`c23_${ts23}`, callerTok23, "client");
+
+        // Register host without explicit online flag -> MUST stay Offline!
+        await hostSock23.handlers.register({ name: hostAfterReset23.name });
+        await callerSock23.handlers.register({ name: caller23.nickname });
+        const hostAfterReg23 = await Host.findById(regHostId23);
+        assert(
+          hostAfterReg23?.isOnline === false && hostAfterReg23?.online === false,
+          "Socket register without online flag keeps offline host Offline"
+        );
+
+        // Caller cannot ring offline host
+        await callerSock23.handlers["call:initiate"]({
+          toHostId: String(regHostId23),
+          callType: "video",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: `call_off_23_${ts23}`,
+        });
+        assert(
+          callerSock23.received.some(
+            (e) => e.ev === "call:unavailable" && /offline|dnd/i.test(String(e.data?.reason || ""))
+          ) && !hostSock23.received.some((e) => e.ev === "call:incoming"),
+          "Incoming call is blocked while host has not explicitly gone Online"
+        );
+
+        // Host explicitly toggles Online -> DB becomes true & calls now ring!
+        await hostSock23.handlers["host:status-update"]({
+          hostId: String(regHostId23),
+          online: true,
+          isOnline: true,
+        });
+        const hostAfterManualOnline23 = await Host.findById(regHostId23);
+        await callerSock23.handlers["call:initiate"]({
+          toHostId: String(regHostId23),
+          callType: "video",
+          offer: { type: "offer", sdp: "v=0" },
+          callId: `call_on_23_${ts23}`,
+        });
+        assert(
+          hostAfterManualOnline23?.isOnline === true &&
+            hostAfterManualOnline23?.online === true &&
+            hostSock23.received.some((e) => e.ev === "call:incoming"),
+          "Host becomes Online and receives calls ONLY after explicit host:status-update(online: true)"
+        );
+
+        // Clean up pending call and toggle back Offline
+        await callerSock23.handlers["call:end"]({
+          to: String(regHostId23),
+          callId: `call_on_23_${ts23}`,
+        });
+        await hostSock23.handlers["host:status-update"]({
+          hostId: String(regHostId23),
+          online: false,
+          isOnline: false,
+        });
+        const hostAfterManualOffline23 = await Host.findById(regHostId23);
+        assert(
+          hostAfterManualOffline23?.isOnline === false &&
+            hostAfterManualOffline23?.online === false,
+          "Host returns to Offline when explicitly toggled off"
+        );
+      } finally {
+        signaling23?.cleanup?.();
+        if (createdInviteIds23.length > 0) {
+          await HostInvite.deleteMany({ _id: { $in: createdInviteIds23 } });
+        }
+        if (createdHostIds23.length > 0) {
+          await Host.deleteMany({ _id: { $in: createdHostIds23 } });
+        }
+        if (createdUserIds23.length > 0) {
+          await User.deleteMany({ _id: { $in: createdUserIds23 } });
+        }
       }
     }
 

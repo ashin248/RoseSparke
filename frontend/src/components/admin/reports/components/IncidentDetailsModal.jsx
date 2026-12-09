@@ -60,33 +60,23 @@ export default function IncidentDetailsModal({
             Offending Caller Profile
           </div>
           <div className="flex items-center gap-3">
-            {(inspectIncident.userAvatar || client?.avatar) ? (
-              <img
-                src={inspectIncident.userAvatar || client?.avatar}
-                onError={(e) => {
-                  e.currentTarget.onerror = null;
-                  e.currentTarget.src = DEFAULT_APP_AVATAR;
-                }}
-                alt={inspectIncident.userName}
-                className="w-14 h-14 rounded-2xl object-cover border border-white/20"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-cyan-600 to-blue-600 border border-white/20 flex items-center justify-center font-bold text-white text-lg shrink-0">
-                {(inspectIncident.userName || "U").charAt(0).toUpperCase()}
-              </div>
-            )}
+            <img
+              src={DEFAULT_APP_AVATAR}
+              alt={inspectIncident.userName}
+              className="w-14 h-14 rounded-2xl object-cover border border-white/20 shrink-0"
+            />
             <div className="space-y-0.5">
               <div className="text-base font-black text-white">
                 {inspectIncident.userName}
               </div>
-              <div className="text-xs text-gray-400 font-mono">
-                User ID: {inspectIncident.userId}
+              <div className="text-xs text-teal-400 font-mono">
+                User ID: {client?.userCode || inspectIncident.userCode || inspectIncident.userId}
               </div>
               <div className="text-xs text-gray-300">
                 Phone: {inspectIncident.userPhone || client?.phone || "N/A"}
               </div>
-              <div className="text-xs text-gray-300">
-                Email: {inspectIncident.userEmail || client?.email || "N/A"}
+              <div className="text-[11px] text-violet-300/80">
+                Email protected — open Law Enforcement Dossier (audit-logged) if legally required.
               </div>
             </div>
           </div>

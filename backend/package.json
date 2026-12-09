@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test": "node test/runAllTests.js",
+    "migrate:users": "node src/scripts/migrateUsersPrivacyAndIds.js",
     "build:frontend": "npm run build --prefix ../frontend",
     "lint": "npx oxlint src"
   },

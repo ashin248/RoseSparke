@@ -164,23 +164,35 @@ class SocketService {
    */
   register(user) {
     if (!this.socket || !user) return;
-    this.currentUser = user;
+    const isHostRole = user.role === "host";
+    const resolvedOnline =
+      user.online !== undefined
+        ? Boolean(user.online)
+        : user.isOnline !== undefined
+        ? Boolean(user.isOnline)
+        : isHostRole
+        ? false
+        : undefined;
+    const normalizedUser = isHostRole
+      ? { ...user, online: resolvedOnline, isOnline: resolvedOnline }
+      : user;
+    this.currentUser = normalizedUser;
 
-    const registrationKey = `${user.id || user.userId}_${user.role}_${user.online}_${user.servicePreference}`;
+    const registrationKey = `${normalizedUser.id || normalizedUser.userId}_${normalizedUser.role}_${resolvedOnline}_${normalizedUser.servicePreference}`;
     if (this.lastRegisteredKey === registrationKey && this.socket.connected) {
       return;
     }
     this.lastRegisteredKey = registrationKey;
 
     this.socket.emit("register", {
-      userId: String(user.id || user.userId),
-      role: user.role || "client",
-      name: user.name || user.nickname || "RoseSparke User",
-      avatar: user.avatar || user.image,
-      online: user.online !== undefined ? user.online : user.isOnline,
-      isOnline: user.online !== undefined ? user.online : user.isOnline,
-      servicePreference: user.servicePreference || "Both",
-      serviceType: user.serviceType || "both",
+      userId: String(normalizedUser.id || normalizedUser.userId),
+      role: normalizedUser.role || "client",
+      name: normalizedUser.name || normalizedUser.nickname || "RoseSparke User",
+      avatar: normalizedUser.avatar || normalizedUser.image,
+      online: resolvedOnline,
+      isOnline: resolvedOnline,
+      servicePreference: normalizedUser.servicePreference || "Both",
+      serviceType: normalizedUser.serviceType || "both",
     });
   }
 
@@ -203,7 +215,16 @@ class SocketService {
   /**
    * Host: Accept Incoming Call with SDP Answer
    */
-  acceptCall({ toCallerId, hostId, hostName, hostAvatar, answer, callId, callType }) {
+  acceptCall({
+    toCallerId,
+    hostId,
+    hostName,
+    hostAvatar,
+    answer,
+    callId,
+    callType,
+    waitForMediaConnected = false,
+  }) {
     if (!this.socket) this.connect();
     this.socket.emit("call:accept", {
       toCallerId: String(toCallerId),
@@ -213,6 +234,17 @@ class SocketService {
       answer,
       callId,
       callType,
+      waitForMediaConnected: Boolean(waitForMediaConnected),
+    });
+  }
+
+  /**
+   * Signal that WebRTC media/ICE has actually connected so per-second billing starts now
+   */
+  emitMediaConnected({ callId } = {}) {
+    if (!this.socket || !callId) return;
+    this.socket.emit("call:media-connected", {
+      callId: String(callId),
     });
   }
 
@@ -232,6 +264,24 @@ class SocketService {
    * Host: Broadcast status and service mode updates to signaling server
    */
   updateHostStatus(data) {
+    if (data && this.currentUser?.role === "host") {
+      const hasOnline = data.online !== undefined || data.isOnline !== undefined;
+      const nextOnline =
+        data.isOnline !== undefined
+          ? Boolean(data.isOnline)
+          : data.online !== undefined
+          ? Boolean(data.online)
+          : this.currentUser.online;
+      this.currentUser = {
+        ...this.currentUser,
+        ...(hasOnline ? { online: nextOnline, isOnline: nextOnline } : {}),
+        ...(data.servicePreference !== undefined
+          ? { servicePreference: data.servicePreference }
+          : {}),
+        ...(data.serviceType !== undefined ? { serviceType: data.serviceType } : {}),
+      };
+      this.lastRegisteredKey = null;
+    }
     if (!this.socket) this.connect();
     this.socket.emit("host:status-update", data);
   }
@@ -316,6 +366,19 @@ class SocketService {
   off(event, callback) {
     if (!this.socket) return;
     this.socket.off(event, callback);
+  }
+
+  /**
+   * Disconnect current authenticated session without dropping persistent event listeners
+   */
+  resetSession() {
+    this.currentUser = null;
+    this.lastRegisteredKey = null;
+    this.lastAuthFingerprint = null;
+    this.isConnected = false;
+    if (this.socket) {
+      this.socket.disconnect();
+    }
   }
 
   /**

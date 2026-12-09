@@ -11,6 +11,17 @@ const TOKEN_KEY = "rosesparke_auth_token";
 
 // Local storage helper for token
 export const tokenStorage = {
+  isAvailable: () => {
+    try {
+      if (typeof localStorage === "undefined") return false;
+      const probeKey = "__rosesparke_storage_probe__";
+      localStorage.setItem(probeKey, "1");
+      localStorage.removeItem(probeKey);
+      return true;
+    } catch {
+      return false;
+    }
+  },
   get: () => {
     try {
       return localStorage.getItem(TOKEN_KEY);
@@ -67,6 +78,9 @@ async function request(endpoint, options = {}) {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && token) {
+      tokenStorage.clear();
+    }
     throw buildApiError(
       response,
       data,
@@ -84,19 +98,19 @@ async function request(endpoint, options = {}) {
 
 export const authApi = {
   /**
-   * Register with Email & Password (+ optional Nickname & 18+ terms acceptance)
+   * Register with Email & Password (+ mandatory Nickname & explicit 18+ terms acceptance)
    */
-  async register({ email, password, nickname, is18PlusVerified = true, termsAccepted = true }) {
+  async register({ email, password, nickname, otp, is18PlusVerified = false, termsAccepted = false }) {
     return request("/register", {
       method: "POST",
-      body: JSON.stringify({ email, password, nickname, is18PlusVerified, termsAccepted }),
+      body: JSON.stringify({ email, password, nickname, otp, is18PlusVerified, termsAccepted }),
     });
   },
 
   /**
    * 1-Click Connect with Detected Browser / Google Account
    */
-  async browserQuickConnect({ email, nickname, is18PlusVerified = true, termsAccepted = true }) {
+  async browserQuickConnect({ email, nickname, is18PlusVerified = false, termsAccepted = false }) {
     const res = await request("/browser-quick-connect", {
       method: "POST",
       body: JSON.stringify({ email, nickname, is18PlusVerified, termsAccepted }),
@@ -128,9 +142,9 @@ export const authApi = {
   },
 
   /**
-   * Verify Email OTP (+ 18+ terms acceptance)
+   * Verify Email OTP (+ explicit 18+ terms acceptance & mandatory nickname on registration)
    */
-  async verifyOtp({ email, otp, nickname, is18PlusVerified = true, termsAccepted = true, mode }) {
+  async verifyOtp({ email, otp, nickname, is18PlusVerified = false, termsAccepted = false, mode }) {
     const res = await request("/verify-otp", {
       method: "POST",
       body: JSON.stringify({ email, otp, nickname, is18PlusVerified, termsAccepted, mode }),
@@ -152,12 +166,26 @@ export const authApi = {
   },
 
   /**
-   * Real Google OAuth Sign-In (verifies Google ID Token on backend)
+   * Real Google OAuth Sign-In (verifies Google ID Token or 15-min pendingToken on backend)
    */
-  async googleLogin({ credential, nickname, is18PlusVerified = true, termsAccepted = true, mode = "register" }) {
+  async googleLogin({
+    credential,
+    pendingToken,
+    nickname,
+    is18PlusVerified = false,
+    termsAccepted = false,
+    mode = "register",
+  }) {
     const res = await request("/google", {
       method: "POST",
-      body: JSON.stringify({ credential, nickname, is18PlusVerified, termsAccepted, mode }),
+      body: JSON.stringify({
+        credential,
+        pendingToken,
+        nickname,
+        is18PlusVerified,
+        termsAccepted,
+        mode,
+      }),
     });
     if (res.token) {
       tokenStorage.set(res.token);

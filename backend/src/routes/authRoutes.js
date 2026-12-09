@@ -30,6 +30,7 @@ import {
   financialActionLimiter,
   publicReadLimiter,
   grievanceLimiter,
+  nicknameCheckLimiter,
 } from "../middlewares/rateLimiter.js";
 import { getRewards, claimReward } from "../controllers/rewardController.js";
 
@@ -50,7 +51,7 @@ router.post("/logout", logout);
 router.get("/me", requireAuth, getMe);
 router.get("/call-history", publicReadLimiter, requireAuth, getCallHistory);
 router.put("/profile", requireAuth, updateProfile);
-router.post("/check-nickname", publicReadLimiter, checkNickname);
+router.post("/check-nickname", nicknameCheckLimiter, checkNickname);
 router.post("/forgot-password", otpIpBurstLimiter, otpSendLimiter, forgotPassword);
 router.post("/reset-password", otpVerifyLimiter, resetPassword);
 router.post("/block-user", requireHostOrAdmin, blockUser);

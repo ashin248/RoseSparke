@@ -27,6 +27,10 @@ export function PayoutHistory({
   setWithdrawError,
   isSubmittingPayout = false,
   payoutMinAmount = DEFAULT_MIN_WITHDRAWAL_AMOUNT,
+  dailyAutoLimitINR = 0,
+  todayWithdrawnINR = 0,
+  autoPayoutsPaused = false,
+  autoPayoutsPausedReason = "",
   onRequestPayoutSubmit,
   showEditPayoutModal,
   setShowEditPayoutModal,
@@ -71,8 +75,16 @@ export function PayoutHistory({
         : "")
   ).trim();
   const resolvedBank = String(activeHost?.bankAccount || "").trim();
+  const preferUpi = activeHost?.preferredPayoutMethod === "upi" && Boolean(resolvedUpi);
 
   const hasPayoutDestination = Boolean(resolvedBank) || Boolean(resolvedUpi);
+  const parsedRequested = Number(withdrawAmount) || 0;
+  const exceedsDailyAutoLimit =
+    !autoPayoutsPaused &&
+    Number(dailyAutoLimitINR) > 0 &&
+    (Number(todayWithdrawnINR) >= Number(dailyAutoLimitINR) ||
+      (parsedRequested > 0 &&
+        Number(todayWithdrawnINR) + parsedRequested > Number(dailyAutoLimitINR)));
 
   const closeWithdrawModal = () => {
     if (isSubmittingPayout) return;
@@ -181,6 +193,29 @@ export function PayoutHistory({
               <span>Zero transfer fee — 100% of your requested amount is credited.</span>
             </div>
 
+            {/* Auto-Payout Pause / Daily Cap Review Notice */}
+            {autoPayoutsPaused && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px] flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Automatic instant payouts are temporarily paused
+                  {autoPayoutsPausedReason ? ` (${autoPayoutsPausedReason})` : ""}. Your withdrawal
+                  request will be safely queued for Admin review.
+                </span>
+              </div>
+            )}
+
+            {exceedsDailyAutoLimit && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px] flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Daily instant payout cap: ₹{Number(todayWithdrawnINR || 0).toFixed(0)} / ₹
+                  {Number(dailyAutoLimitINR).toFixed(0)} used today. This request will be queued for
+                  Admin approval.
+                </span>
+              </div>
+            )}
+
             {/* Payout Destination */}
             <div className="p-3 rounded-2xl bg-[#090b1c] border border-white/10 space-y-1">
               <span className="text-[10px] text-gray-400 uppercase tracking-wider font-bold block">
@@ -189,7 +224,7 @@ export function PayoutHistory({
 
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-white font-bold truncate">
-                  {resolvedBank
+                  {!preferUpi && resolvedBank
                     ? `Bank Account: ••••${resolvedBank.slice(-4)}${
                         activeHost?.ifsc ? ` (${activeHost.ifsc})` : ""
                       }`
@@ -440,20 +475,29 @@ export function PayoutHistory({
                       htmlFor="payout-bank-account"
                       className="text-[11px] font-semibold text-gray-300 block mb-1"
                     >
-                      Bank Account Number *
+                      Bank Account Number {resolvedBank ? "(optional to keep existing)" : "*"}
                     </label>
 
                     <input
                       id="payout-bank-account"
                       type="text"
                       inputMode="numeric"
-                      placeholder="Enter 9-18 digit account number"
+                      placeholder={
+                        resolvedBank
+                          ? `Keep saved (${resolvedBank}) or enter new 9-18 digits`
+                          : "Enter 9-18 digit account number"
+                      }
                       value={editBankAccount ?? ""}
                       onChange={(event) => setEditBankAccount?.(event.target.value)}
-                      required
+                      required={!resolvedBank}
                       autoComplete="off"
                       className="w-full bg-[#0a0a1a] border border-white/15 focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none transition-colors font-mono"
                     />
+                    {resolvedBank && (
+                      <span className="text-[10px] text-gray-400 mt-1 block">
+                        Saved: {resolvedBank} — leave blank to keep this account number when editing Name or IFSC.
+                      </span>
+                    )}
                   </div>
 
                   <div>
@@ -478,6 +522,10 @@ export function PayoutHistory({
                   </div>
                 </>
               )}
+
+              <p className="text-[10px] text-gray-500 text-center">
+                Bank and UPI details are saved separately. Saving sets this method as your default payout destination.
+              </p>
 
               <button
                 type="submit"

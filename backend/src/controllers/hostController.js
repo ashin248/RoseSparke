@@ -370,8 +370,8 @@ export const joinHostWithInvite = async (req, res, next) => {
           accountName: cleanName,
         },
         status: "active",
-        isOnline: true,
-        online: true,
+        isOnline: false,
+        online: false,
       });
     } catch (createErr) {
       if (invite && consumedInviteDoc) {
@@ -422,8 +422,8 @@ export const joinHostWithInvite = async (req, res, next) => {
         servicePreference: host.servicePreference,
         serviceType: host.serviceType,
         ratePerMinute: host.ratePerMinute,
-        isOnline: true,
-        online: true,
+        isOnline: false,
+        online: false,
         earningsTotal: host.earningsTotal,
         totalEarned: host.earningsTotal,
         walletBalance: host.walletBalance,
@@ -458,6 +458,31 @@ export const getHostDashboard = async (req, res, next) => {
 
     if (!host) {
       return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
+    const shouldResetPresence =
+      (req.query?.resetPresence === "1" || req.query?.resetPresence === "true") &&
+      req.userRole === "host" &&
+      String(req.hostUser?._id || req.user?._id || "") === String(host._id);
+
+    if (shouldResetPresence) {
+      const wasOnlineOrBusy = Boolean(host.isOnline || host.online || host.isBusy);
+      if (wasOnlineOrBusy) {
+        host.isOnline = false;
+        host.online = false;
+        host.isBusy = false;
+        host.currentCallWith = null;
+        await host.save();
+
+        const io = req.app?.get?.("io");
+        io?.emit?.("host:status-changed", {
+          userId: String(host._id),
+          hostId: String(host._id),
+          online: false,
+          isOnline: false,
+          isBusy: false,
+        });
+      }
     }
 
     const startOfToday = getIstStartOfToday();
@@ -520,6 +545,9 @@ export const getHostDashboard = async (req, res, next) => {
           : "",
         bankAccountName: host.bankDetails?.accountName || host.name || "",
         ifsc: host.bankDetails?.ifsc || "",
+        preferredPayoutMethod:
+          host.preferredPayoutMethod ||
+          (host.bankDetails?.accountNumber ? "bank" : host.upiId ? "upi" : ""),
       },
       stats: {
         todayEarnings: Number(todayEarnings.toFixed(2)),
@@ -664,11 +692,24 @@ export const login = async (req, res, next) => {
       });
     }
 
-    // Mark online upon successful login
-    host.isOnline = true;
-    host.online = true;
-    host.lastOnlineAt = new Date();
+    // Always start in Offline status upon login; host must explicitly turn Online when ready
+    const wasOnlineOrBusy = Boolean(host.isOnline || host.online || host.isBusy);
+    host.isOnline = false;
+    host.online = false;
+    host.isBusy = false;
+    host.currentCallWith = null;
     await host.save();
+
+    if (wasOnlineOrBusy) {
+      const io = req.app?.get?.("io");
+      io?.emit?.("host:status-changed", {
+        userId: String(host._id),
+        hostId: String(host._id),
+        online: false,
+        isOnline: false,
+        isBusy: false,
+      });
+    }
 
     const token = generateToken({
       id: host._id,
@@ -698,8 +739,8 @@ export const login = async (req, res, next) => {
         image: host.image || host.avatar,
         servicePreference: host.servicePreference,
         serviceType: host.serviceType,
-        isOnline: true,
-        online: true,
+        isOnline: false,
+        online: false,
         earningsTotal: host.earningsTotal,
         walletBalance: host.walletBalance,
       },
@@ -726,7 +767,16 @@ export const logout = async (req, res, next) => {
             isOnline: false,
             online: false,
             isBusy: false,
+            currentCallWith: null,
             lastOnlineAt: new Date(),
+          });
+          const io = req.app?.get?.("io");
+          io?.emit?.("host:status-changed", {
+            userId: String(decoded.id),
+            hostId: String(decoded.id),
+            online: false,
+            isOnline: false,
+            isBusy: false,
           });
         }
       } catch {
@@ -813,8 +863,8 @@ export const registerHost = async (req, res, next) => {
         accountName: String(name).trim(),
       },
       status: "active",
-      isOnline: true,
-      online: true,
+      isOnline: false,
+      online: false,
     });
 
     const token = generateToken({
@@ -860,6 +910,7 @@ export const updateHostProfile = async (req, res, next) => {
       bankDetails,
       bankAccount,
       ifsc,
+      preferredPayoutMethod,
     } = req.body;
 
     let host = null;
@@ -951,7 +1002,8 @@ export const updateHostProfile = async (req, res, next) => {
           : String(host.bankDetails.accountNumber || "").trim();
       const maskedCurrent = maskBankAccount(host.bankDetails.accountNumber);
       const nextAccount =
-        maskedCurrent && rawAccountInput === maskedCurrent
+        host.bankDetails.accountNumber &&
+        (rawAccountInput === maskedCurrent || rawAccountInput.includes("•"))
           ? String(host.bankDetails.accountNumber || "").trim()
           : rawAccountInput;
 
@@ -999,6 +1051,16 @@ export const updateHostProfile = async (req, res, next) => {
       }
       if (bankDetails?.bankName !== undefined) {
         host.bankDetails.bankName = String(bankDetails.bankName).trim();
+      }
+    }
+
+    if (preferredPayoutMethod !== undefined) {
+      const cleanPref = String(preferredPayoutMethod || "").trim().toLowerCase();
+      if (["", "bank", "upi"].includes(cleanPref)) {
+        if (cleanPref !== String(host.preferredPayoutMethod || "")) {
+          payoutDetailsChanged = true;
+        }
+        host.preferredPayoutMethod = cleanPref;
       }
     }
 
@@ -1080,6 +1142,25 @@ export const updateStatus = async (req, res, next) => {
     }
 
     await host.save();
+
+    if (
+      online !== undefined ||
+      isOnline !== undefined ||
+      isBusy !== undefined ||
+      servicePreference !== undefined ||
+      serviceType !== undefined
+    ) {
+      const io = req.app?.get?.("io");
+      io?.emit?.("host:status-changed", {
+        userId: String(host._id),
+        hostId: String(host._id),
+        online: Boolean(host.isOnline || host.online),
+        isOnline: Boolean(host.isOnline || host.online),
+        isBusy: Boolean(host.isBusy),
+        servicePreference: host.servicePreference,
+        serviceType: host.serviceType,
+      });
+    }
 
     return res.json({ success: true, host });
   } catch (error) {
@@ -1357,7 +1438,9 @@ export const recordCallEnd = async (req, res, next) => {
       }
     }
 
-    // Exclusive lock holder from this point onward
+    // Exclusive lock holder from this point onward — immediately stop any active socket heartbeat timer
+    req.app?.get?.("signaling")?.stopActiveCallSession?.(effectiveCallId);
+
     const alreadyDeducted = preLockDoc ? Number(preLockDoc.coinsDeducted) || 0 : 0;
     const alreadyRewardCoins = preLockDoc ? Number(preLockDoc.rewardCoinsDeducted) || 0 : 0;
     const alreadyPaidCoins =
@@ -1384,7 +1467,7 @@ export const recordCallEnd = async (req, res, next) => {
       const rawStart = preLockDoc.startTime || preLockDoc.createdAt;
       const startMs = rawStart ? new Date(rawStart).getTime() : now.getTime();
       serverElapsedSeconds = Number.isFinite(startMs)
-        ? Math.max(1, Math.round((now.getTime() - startMs) / 1000))
+        ? Math.max(1, Math.floor((now.getTime() - startMs) / 1000))
         : 1;
       authoritativeDurationSeconds = Math.min(
         Math.max(1, parsedDuration || serverElapsedSeconds),
@@ -1432,7 +1515,9 @@ export const recordCallEnd = async (req, res, next) => {
     const finalRewardNetINR = round2(alreadyRewardNetINR + extraRewardNetINR);
 
     const finalBilledSeconds =
-      finalCoins > 0 ? Math.max(1, Number(preLockDoc?.billedSeconds) || billableSeconds) : 0;
+      finalCoins > 0
+        ? Math.max(1, Number(preLockDoc?.billedSeconds) || 0, billableSeconds)
+        : 0;
     const finalBilledMinutes = Number((finalBilledSeconds / 60).toFixed(2));
 
     const split = calculateCombinedCallSplit({
@@ -1661,6 +1746,10 @@ export const getPayouts = async (req, res, next) => {
       dailyAutoLimitINR: getPayoutDailyAutoLimit(),
       todayWithdrawnINR: round2(Number(todayAgg?.[0]?.totalToday) || 0),
       autoPayoutsPaused: Boolean(ledger?.autoPayoutsPaused),
+      autoPayoutsPausedReason: ledger?.autoPayoutsPausedReason || "",
+      preferredPayoutMethod:
+        host.preferredPayoutMethod ||
+        (host.bankDetails?.accountNumber ? "bank" : host.upiId ? "upi" : ""),
     });
   } catch (error) {
     next(error);

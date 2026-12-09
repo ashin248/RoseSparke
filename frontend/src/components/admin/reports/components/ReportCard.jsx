@@ -77,25 +77,15 @@ export default function ReportCard({
         {/* Offending Caller Card */}
         <div className="p-3 rounded-2xl bg-white/5 border border-white/5 flex items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            {(report.userAvatar || client?.avatar) ? (
-              <img
-                src={report.userAvatar || client?.avatar}
-                onError={(e) => {
-                  e.currentTarget.onerror = null;
-                  e.currentTarget.src = DEFAULT_APP_AVATAR;
-                }}
-                alt={report.userName}
-                className="w-10 h-10 rounded-xl object-cover border border-white/20 shrink-0"
-              />
-            ) : (
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-600 border border-white/20 flex items-center justify-center font-bold text-white text-sm shrink-0">
-                {(report.userName || "U").charAt(0).toUpperCase()}
-              </div>
-            )}
+            <img
+              src={DEFAULT_APP_AVATAR}
+              alt={report.userName}
+              className="w-10 h-10 rounded-xl object-cover border border-white/20 shrink-0"
+            />
             <div className="min-w-0">
               <div className="font-black text-white text-sm truncate">{report.userName}</div>
-              <div className="text-[10px] text-gray-400 font-mono">
-                ID: {report.userId}
+              <div className="text-[10px] text-teal-400 font-mono">
+                ID: {client?.userCode || report.userCode || report.userId}
               </div>
             </div>
           </div>

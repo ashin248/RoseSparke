@@ -60,6 +60,7 @@ export function useHostPayouts({
   const [dailyAutoLimitINR, setDailyAutoLimitINR] = useState(() => Number(storeConfig?.dailyAutoLimitINR) || 0);
   const [todayWithdrawnINR, setTodayWithdrawnINR] = useState(0);
   const [autoPayoutsPaused, setAutoPayoutsPaused] = useState(false);
+  const [autoPayoutsPausedReason, setAutoPayoutsPausedReason] = useState("");
   const [isLoadingPayouts, setIsLoadingPayouts] = useState(false);
 
   const [showEditPayoutModal, setShowEditPayoutModal] = useState(false);
@@ -127,6 +128,7 @@ export function useHostPayouts({
           setTodayWithdrawnINR(Number(payoutsRes.todayWithdrawnINR));
         }
         setAutoPayoutsPaused(Boolean(payoutsRes.autoPayoutsPaused));
+        setAutoPayoutsPausedReason(String(payoutsRes.autoPayoutsPausedReason || ""));
       }
 
       if (dashRes?.success && dashRes.host) {
@@ -144,6 +146,11 @@ export function useHostPayouts({
                 bankAccountLast4: dashRes.host.bankAccountLast4 ?? prev.bankAccountLast4,
                 bankAccountName: dashRes.host.bankAccountName ?? prev.bankAccountName,
                 ifsc: dashRes.host.ifsc ?? prev.ifsc,
+                preferredPayoutMethod:
+                  dashRes.host.preferredPayoutMethod ??
+                  payoutsRes?.preferredPayoutMethod ??
+                  prev.preferredPayoutMethod ??
+                  "",
               }
             : prev
         );
@@ -209,7 +216,13 @@ export function useHostPayouts({
       setEditBankAccount(unmaskedBank);
       setEditIfsc(host.ifsc || "");
       setEditAccountName(host.bankAccountName || host.bankDetails?.accountName || host.name || "");
-      setPayoutFormMethod(String(host.bankAccount || "").trim() ? "bank" : "upi");
+      const prefMethod =
+        host.preferredPayoutMethod === "upi" || host.preferredPayoutMethod === "bank"
+          ? host.preferredPayoutMethod
+          : String(host.bankAccount || "").trim()
+          ? "bank"
+          : "upi";
+      setPayoutFormMethod(prefMethod);
       setPayoutSaveError("");
       setPayoutSaveSuccess(false);
     }
@@ -277,9 +290,12 @@ export function useHostPayouts({
       }
 
       triggerHaptic([20, 40]);
-      const methodDesc = bankAccount
-        ? `Bank Account: ••••${bankAccount.slice(-4)}${ifsc ? ` (${ifsc})` : ""}`
-        : `UPI: ${upiVpa}`;
+      const preferUpi =
+        activeHost?.preferredPayoutMethod === "upi" && Boolean(upiVpa);
+      const methodDesc =
+        !preferUpi && bankAccount
+          ? `Bank Account: ••••${bankAccount.slice(-4)}${ifsc ? ` (${ifsc})` : ""}`
+          : `UPI: ${upiVpa}`;
 
       isSubmittingPayoutRef.current = true;
       setIsSubmittingPayout(true);
@@ -339,18 +355,25 @@ export function useHostPayouts({
           triggerHaptic(20);
           return;
         }
+        // Preserve any saved bank account while setting UPI as the preferred destination
         payload = {
           upiId: cleanUpi,
           gpayNumber: cleanUpi,
-          bankAccount: "",
-          ifsc: "",
+          preferredPayoutMethod: "upi",
         };
       } else {
         const cleanAccount = editBankAccount.trim();
+        const hasSavedBankAccount = Boolean(String(activeHost?.bankAccount || "").trim());
         const cleanIfsc = editIfsc.trim().toUpperCase();
         const cleanAccountName = editAccountName.trim() || activeHost?.name || "Host";
 
-        if (!BANK_ACCOUNT_REGEX.test(cleanAccount)) {
+        if (cleanAccount) {
+          if (!BANK_ACCOUNT_REGEX.test(cleanAccount)) {
+            setPayoutSaveError("Bank account number must be 9 to 18 digits.");
+            triggerHaptic(20);
+            return;
+          }
+        } else if (!hasSavedBankAccount) {
           setPayoutSaveError("Bank account number must be 9 to 18 digits.");
           triggerHaptic(20);
           return;
@@ -360,12 +383,12 @@ export function useHostPayouts({
           triggerHaptic(20);
           return;
         }
+        // Preserve any saved UPI ID and allow editing holder name / IFSC without re-entering masked account number
         payload = {
-          bankAccount: cleanAccount,
+          ...(cleanAccount ? { bankAccount: cleanAccount } : {}),
           ifsc: cleanIfsc,
           bankAccountName: cleanAccountName,
-          upiId: "",
-          gpayNumber: "",
+          preferredPayoutMethod: "bank",
         };
       }
 
@@ -403,6 +426,7 @@ export function useHostPayouts({
       editAccountName,
       activeHost?.id,
       activeHost?.name,
+      activeHost?.bankAccount,
       updateHostProfile,
     ]
   );
@@ -422,6 +446,7 @@ export function useHostPayouts({
     dailyAutoLimitINR,
     todayWithdrawnINR,
     autoPayoutsPaused,
+    autoPayoutsPausedReason,
     isLoadingPayouts,
     refreshHostPayouts,
     showEditPayoutModal,

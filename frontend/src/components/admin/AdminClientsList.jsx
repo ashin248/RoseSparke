@@ -19,8 +19,15 @@ import {
   Clock,
   Calendar,
   Flag,
+  KeyRound,
+  ShieldCheck,
+  Copy,
+  Check,
+  AlertCircle,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
+import adminApi from "../../services/adminApi";
+import { DEFAULT_APP_AVATAR } from "../../utils/imageUpload";
 import { triggerHaptic } from "../../utils/haptics";
 import {
   playAdminSuccessSound,
@@ -49,15 +56,10 @@ const getInitial = (name) => {
   return String(name || "U").charAt(0).toUpperCase();
 };
 
-function ClientAvatar({ src, name, sizeClass, borderClass, textClass }) {
-  const normalizedSrc = typeof src === "string" ? src.trim() : "";
+function ClientAvatar({ name, sizeClass, borderClass, textClass }) {
   const [hasError, setHasError] = useState(false);
 
-  useEffect(() => {
-    setHasError(false);
-  }, [normalizedSrc]);
-
-  if (!normalizedSrc || hasError) {
+  if (hasError) {
     return (
       <div
         className={`${sizeClass} rounded-full bg-gradient-to-tr from-cyan-600 to-blue-600 ${borderClass} flex items-center justify-center font-bold text-white ${textClass} shrink-0`}
@@ -69,7 +71,7 @@ function ClientAvatar({ src, name, sizeClass, borderClass, textClass }) {
 
   return (
     <img
-      src={normalizedSrc}
+      src={DEFAULT_APP_AVATAR}
       alt={name}
       onError={() => setHasError(true)}
       className={`${sizeClass} rounded-full object-cover ${borderClass} shrink-0`}
@@ -89,10 +91,20 @@ export default function AdminClientsList() {
   const [adjustingClient, setAdjustingClient] = useState(null);
   const [coinInput, setCoinInput] = useState("500");
   const [coinMode, setCoinMode] = useState("add");
+  const [coinFundingSource, setCoinFundingSource] = useState("paid");
+  const [coinNetAmountINR, setCoinNetAmountINR] = useState("");
   const [isSavingCoins, setIsSavingCoins] = useState(false);
   const [togglingBanId, setTogglingBanId] = useState(null);
 
   const [historyClient, setHistoryClient] = useState(null);
+
+  // Dedicated User ID Section (Only standard Admin place where Email is revealed, strictly audit-logged)
+  const [userIdModalOpen, setUserIdModalOpen] = useState(false);
+  const [userIdLookupInput, setUserIdLookupInput] = useState("");
+  const [userIdLoading, setUserIdLoading] = useState(false);
+  const [userIdIdentity, setUserIdIdentity] = useState(null);
+  const [userIdError, setUserIdError] = useState("");
+  const [copiedField, setCopiedField] = useState("");
 
   const noticeTimerRef = useRef(null);
 
@@ -141,6 +153,8 @@ export default function AdminClientsList() {
     setAdjustingClient(client);
     setCoinInput("500");
     setCoinMode("add");
+    setCoinFundingSource("paid");
+    setCoinNetAmountINR("");
   };
 
   const handleSaveCoins = async (event) => {
@@ -186,12 +200,23 @@ export default function AdminClientsList() {
         ? amount
         : Math.max(0, amount - currentBalance);
 
+    const coinOptions =
+      addedDelta > 0
+        ? {
+            fundingSource: coinFundingSource,
+            ...(coinFundingSource !== "promotional" && String(coinNetAmountINR).trim() !== ""
+              ? { netAmountINR: Number(coinNetAmountINR) }
+              : {}),
+          }
+        : {};
+
     setIsSavingCoins(true);
     try {
       const res = await updateClientCoins(
         adjustingClient.id,
         newTotal,
-        addedDelta
+        addedDelta,
+        coinOptions
       );
 
       if (res?.success === false) {
@@ -284,18 +309,92 @@ export default function AdminClientsList() {
     setHistoryClient(client);
   };
 
+  const fetchUserIdentityById = async (targetLookupId) => {
+    const cleanTarget = String(targetLookupId || "").trim();
+    if (!cleanTarget) {
+      setUserIdError("Please enter a valid User ID (e.g. RSU-849201).");
+      setUserIdIdentity(null);
+      return;
+    }
+
+    setUserIdLoading(true);
+    setUserIdError("");
+    setUserIdIdentity(null);
+    setCopiedField("");
+
+    try {
+      const res = await adminApi.getClientIdentity(cleanTarget);
+      if (res?.success && res?.identity) {
+        setUserIdIdentity(res.identity);
+        playAdminSuccessSound();
+      } else {
+        setUserIdError(res?.message || "No user record found for this User ID.");
+        playAdminErrorSound();
+      }
+    } catch (err) {
+      setUserIdError(err?.message || "Unable to fetch User ID identity.");
+      playAdminErrorSound();
+    } finally {
+      setUserIdLoading(false);
+    }
+  };
+
+  const handleOpenUserIdSection = (clientOrCode = null) => {
+    triggerHaptic(10);
+    playAdminStepSound();
+    setUserIdModalOpen(true);
+    setUserIdError("");
+    setUserIdIdentity(null);
+    setCopiedField("");
+
+    const initialCode =
+      typeof clientOrCode === "string"
+        ? clientOrCode
+        : clientOrCode?.userCode || clientOrCode?.displayId || clientOrCode?.id || "";
+
+    setUserIdLookupInput(initialCode);
+
+    if (initialCode && initialCode !== "Pending ID") {
+      fetchUserIdentityById(initialCode);
+    }
+  };
+
+  const handleUserIdLookupSubmit = (event) => {
+    event.preventDefault();
+    if (userIdLoading) return;
+    fetchUserIdentityById(userIdLookupInput);
+  };
+
+  const closeUserIdModal = () => {
+    if (userIdLoading) return;
+    setUserIdModalOpen(false);
+    setUserIdIdentity(null);
+    setUserIdError("");
+    setCopiedField("");
+  };
+
+  const handleCopyIdentityValue = async (field, value) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(String(value));
+      setCopiedField(field);
+      triggerHaptic(10);
+      setTimeout(() => setCopiedField(""), 2000);
+    } catch {}
+  };
+
   const processedClients = useMemo(() => {
     const clientList = Array.isArray(clients) ? clients : EMPTY_CLIENTS;
 
     return clientList.map((client, index) => {
       const rawId =
         typeof client?.id === "string" ? client.id : "";
+      const userCode =
+        typeof client?.userCode === "string" && client.userCode.trim()
+          ? client.userCode.trim().toUpperCase()
+          : "";
 
-      const displayId = rawId
-        ? rawId.startsWith("user_")
-          ? `RSU-${10000 + index + 1}`
-          : rawId
-        : `RSU-${10000 + index + 1}`;
+      const displayId = userCode || rawId || "Pending ID";
 
       const nickname = getClientName(client);
       const coinBalance = Number(client?.coinBalance) || 0;
@@ -317,11 +416,11 @@ export default function AdminClientsList() {
 
       return {
         ...client,
+        userCode,
         displayId,
         nickname,
-        email: client?.email || "No email",
         phone: client?.phone || "No phone",
-        avatar: client?.avatar || "",
+        avatar: DEFAULT_APP_AVATAR,
         coinBalance,
         totalPurchasedCoins,
         totalCalls: Number(client?.totalCalls) || 0,
@@ -348,7 +447,6 @@ export default function AdminClientsList() {
       const matchesSearch =
         !term ||
         client.nickname.toLowerCase().includes(term) ||
-        client.email.toLowerCase().includes(term) ||
         client.phone.toLowerCase().includes(term) ||
         client.displayId.toLowerCase().includes(term) ||
         String(client.id || "").toLowerCase().includes(term);
@@ -435,7 +533,16 @@ export default function AdminClientsList() {
             <span>Back to Dashboard</span>
           </Link>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => handleOpenUserIdSection()}
+              className="px-4 py-1.5 rounded-full border border-violet-500/40 bg-violet-950/30 hover:bg-violet-950/50 text-violet-200 text-xs font-bold flex items-center gap-2 transition-all shadow-sm cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+              <span>User ID Lookup</span>
+            </button>
+
             <Link
               to="/admin/reports"
               className="px-4 py-1.5 rounded-full border border-pink-500/40 bg-pink-950/20 hover:bg-pink-950/40 text-pink-300 text-xs font-bold flex items-center gap-2 transition-all shadow-sm"
@@ -513,7 +620,7 @@ export default function AdminClientsList() {
 
             <input
               type="search"
-              placeholder="Search clients by name, ID, email..."
+              placeholder="Search clients by nickname or User ID (RSU-...)..."
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
               aria-label="Search clients"
@@ -669,9 +776,15 @@ export default function AdminClientsList() {
                         </span>
                       </div>
 
-                      <div className="text-teal-400 text-xs font-mono font-semibold mt-0.5">
-                        ID: {client.displayId}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenUserIdSection(client)}
+                        title="Open User ID section (audit-logged email lookup)"
+                        className="text-teal-400 hover:text-teal-300 text-xs font-mono font-semibold mt-0.5 inline-flex items-center gap-1 underline decoration-teal-500/40 underline-offset-2 cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3 shrink-0" />
+                        <span>ID: {client.displayId}</span>
+                      </button>
                     </div>
                   </div>
 
@@ -679,12 +792,17 @@ export default function AdminClientsList() {
                     <div className="space-y-3">
                       <div>
                         <div className="flex items-center gap-1.5 text-gray-400 font-medium">
-                          <Mail className="w-3.5 h-3.5 shrink-0" />
-                          <span>Email</span>
+                          <KeyRound className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <span>User ID Section</span>
                         </div>
-                        <div className="font-mono text-white truncate mt-0.5">
-                          {client.email}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenUserIdSection(client)}
+                          className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-950/40 hover:bg-violet-900/50 border border-violet-500/30 text-[11px] font-semibold text-violet-200 transition-colors cursor-pointer"
+                        >
+                          <ShieldCheck className="w-3 h-3 text-violet-400 shrink-0" />
+                          <span>Inspect User ID</span>
+                        </button>
                       </div>
 
                       <div>
@@ -785,7 +903,7 @@ export default function AdminClientsList() {
                 <thead className="bg-[#0b0b17] border-b border-[#23233b] text-gray-400 font-semibold uppercase tracking-wider text-[11px]">
                   <tr>
                     <th className="py-3.5 px-4">Client User</th>
-                    <th className="py-3.5 px-4">Contact Info</th>
+                    <th className="py-3.5 px-4">User ID / Phone</th>
                     <th className="py-3.5 px-4">Coin Balance</th>
                     <th className="py-3.5 px-4">Total Purchase COIN</th>
                     <th className="py-3.5 px-4">Total Calls &amp; Spent</th>
@@ -818,16 +936,29 @@ export default function AdminClientsList() {
                               <div className="font-bold text-white text-sm">
                                 {client.nickname}
                               </div>
-                              <div className="text-[11px] text-teal-400 font-mono font-semibold">
-                                ID: {client.displayId}
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenUserIdSection(client)}
+                                title="Open User ID section (audit-logged email lookup)"
+                                className="text-[11px] text-teal-400 hover:text-teal-300 font-mono font-semibold inline-flex items-center gap-1 underline decoration-teal-500/40 underline-offset-2 cursor-pointer"
+                              >
+                                <KeyRound className="w-3 h-3 shrink-0" />
+                                <span>ID: {client.displayId}</span>
+                              </button>
                             </div>
                           </div>
                         </td>
 
                         <td className="py-3.5 px-4 font-mono text-gray-300">
-                          <div>{client.email}</div>
-                          <div className="text-gray-500 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenUserIdSection(client)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-violet-950/40 hover:bg-violet-900/50 border border-violet-500/30 text-[11px] font-sans font-semibold text-violet-200 transition-colors cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3 text-violet-400" />
+                            <span>Inspect User ID</span>
+                          </button>
+                          <div className="text-gray-500 text-[11px] mt-1">
                             {client.phone}
                           </div>
                         </td>
@@ -1042,6 +1173,70 @@ export default function AdminClientsList() {
                 ))}
               </div>
 
+              {(coinMode === "add" ||
+                Number(coinInput) > (Number(adjustingClient?.coinBalance) || 0)) && (
+                <div className="space-y-2.5 p-3 rounded-2xl bg-[#070712] border border-white/10">
+                  <span className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider">
+                    Cash Backing / Funding Source
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: "paid", label: "Paid Deposit" },
+                      { id: "reward", label: "Reward Pool" },
+                      { id: "promotional", label: "Free Promo" },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isSavingCoins}
+                        onClick={() => setCoinFundingSource(opt.id)}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          coinFundingSource === opt.id
+                            ? opt.id === "paid"
+                              ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-300"
+                              : opt.id === "reward"
+                              ? "bg-amber-500/20 border-amber-400/60 text-amber-300"
+                              : "bg-rose-500/20 border-rose-400/60 text-rose-300"
+                            : "bg-white/5 border-white/10 text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {coinFundingSource !== "promotional" ? (
+                    <div>
+                      <label
+                        htmlFor="client-coin-net-inr"
+                        className="block text-[11px] text-gray-400 mb-1"
+                      >
+                        Optional Net Backing (₹) — leave blank to auto-calculate at standard coin rate
+                      </label>
+                      <input
+                        id="client-coin-net-inr"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        disabled={isSavingCoins}
+                        value={coinNetAmountINR}
+                        onChange={(e) => setCoinNetAmountINR(e.target.value)}
+                        placeholder={
+                          coinFundingSource === "reward"
+                            ? "Auto-deducted from 5% Reward Fund"
+                            : "Auto-calculated (e.g., offline bank deposit ₹)"
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-[#030308] border border-white/10 text-white font-mono text-xs focus:outline-none focus:border-teal-500"
+                      />
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-amber-300/90 leading-relaxed">
+                      Free Promo coins carry ₹0 cash backing — calls funded by promo coins will credit ₹0 to Hosts and Admin.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -1100,14 +1295,23 @@ export default function AdminClientsList() {
                       History
                     </span>
 
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 border border-teal-500/30">
-                      {historyClient.displayId}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = historyClient;
+                        closeHistoryModal();
+                        handleOpenUserIdSection(target);
+                      }}
+                      title="Open User ID section (audit-logged email lookup)"
+                      className="text-[10px] font-mono px-2 py-0.5 rounded bg-teal-500/20 hover:bg-teal-500/30 text-teal-300 border border-teal-500/30 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>{historyClient.displayId}</span>
+                    </button>
                   </h2>
 
                   <p className="text-xs text-gray-400 mt-0.5 font-mono truncate">
-                    {historyClient.email || "No email"} •{" "}
-                    {historyClient.phone || "No phone"}
+                    Phone: {historyClient.phone || "No phone"} • Email protected in User ID section
                   </p>
                 </div>
               </div>
@@ -1279,6 +1483,190 @@ export default function AdminClientsList() {
                 className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs"
               >
                 Close History
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {userIdModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              closeUserIdModal();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-id-section-title"
+            className="w-full max-w-lg rounded-3xl bg-[#0c0c1e] border border-violet-500/40 p-6 shadow-2xl relative text-left space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-violet-600/20 border border-violet-500/40 flex items-center justify-center text-violet-300 shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="user-id-section-title"
+                    className="text-base font-bold text-white flex items-center gap-2"
+                  >
+                    <span>User ID Identity Section</span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                      AUDIT-LOGGED
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-gray-400">
+                    Dedicated User ID lookup — the only Admin view displaying a user&apos;s email.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={userIdLoading}
+                onClick={closeUserIdModal}
+                aria-label="Close User ID lookup"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUserIdLookupSubmit} className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={userIdLookupInput}
+                  onChange={(event) => setUserIdLookupInput(event.target.value)}
+                  placeholder="Enter User ID (e.g. RSU-849201)"
+                  aria-label="Enter User ID to look up email"
+                  disabled={userIdLoading}
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#04040c] border border-white/10 text-xs sm:text-sm font-mono text-white placeholder-gray-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={userIdLoading || !userIdLookupInput.trim()}
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-xs font-bold shadow-md disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {userIdLoading ? "Looking up..." : "Lookup"}
+              </button>
+            </form>
+
+            {userIdError && (
+              <div className="p-3 rounded-2xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{userIdError}</span>
+              </div>
+            )}
+
+            {userIdIdentity && (
+              <div className="p-4 rounded-2xl bg-[#070714] border border-violet-500/30 space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/5">
+                  <div>
+                    <div className="text-[10px] text-gray-400 uppercase tracking-wider">
+                      User ID Number
+                    </div>
+                    <div className="text-base font-mono font-black text-teal-300 mt-0.5">
+                      {userIdIdentity.userCode || "N/A"}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyIdentityValue("userCode", userIdIdentity.userCode)
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-gray-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedField === "userCode" ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedField === "userCode" ? "Copied" : "Copy ID"}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/5">
+                    <div className="text-[10px] text-gray-400 uppercase tracking-wider">
+                      Nickname
+                    </div>
+                    <div className="font-bold text-white mt-0.5 truncate">
+                      {userIdIdentity.nickname || "User"}
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/5">
+                    <div className="text-[10px] text-gray-400 uppercase tracking-wider">
+                      Sign-In Provider &amp; Status
+                    </div>
+                    <div className="font-mono text-gray-200 mt-0.5 capitalize">
+                      {userIdIdentity.authProvider || "email"} •{" "}
+                      <span
+                        className={
+                          userIdIdentity.isBanned ? "text-rose-400 font-bold" : "text-emerald-400"
+                        }
+                      >
+                        {userIdIdentity.isBanned ? "Banned" : "Active"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-violet-950/30 border border-violet-500/35 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] text-violet-300 uppercase tracking-wider font-bold">
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>Registered Email ID</span>
+                    </div>
+                    <div className="font-mono text-sm text-white font-semibold mt-0.5 break-all">
+                      {userIdIdentity.email || "Unavailable"}
+                    </div>
+                  </div>
+
+                  {userIdIdentity.email && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyIdentityValue("email", userIdIdentity.email)
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/30 text-[11px] text-violet-100 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedField === "email" ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedField === "email" ? "Copied" : "Copy"}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 text-[11px] text-emerald-300/90 bg-emerald-950/25 border border-emerald-500/25 rounded-xl px-3 py-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Privacy Audit: This User ID email inspection has been recorded in the Compliance AuditLog.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-white/10 text-right">
+              <button
+                type="button"
+                disabled={userIdLoading}
+                onClick={closeUserIdModal}
+                className="px-5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

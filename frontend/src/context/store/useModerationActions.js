@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import adminApi, { adminTokenStorage } from "../../services/adminApi";
-import { resolveAvatarSrc } from "../../utils/imageUpload";
+import { isCrossOriginApi } from "../../utils/apiClient";
+import { DEFAULT_APP_AVATAR, resolveAvatarSrc } from "../../utils/imageUpload";
 import { clearLegacyAdminCredentials } from "../../utils/adminAuth";
 
 function matchesBannedEntry(entry, idStr) {
@@ -64,22 +65,39 @@ export function useModerationActions({
         );
       }
 
+      const clientCodeMap = new Map();
       if (clientsRes && clientsRes.success && Array.isArray(clientsRes.clients)) {
-        setClients(
-          clientsRes.clients.map((c) => ({
+        const sanitizedClients = clientsRes.clients.map((c) => {
+          const cid = String(c._id || c.id);
+          if (c.userCode) {
+            clientCodeMap.set(cid, String(c.userCode));
+          }
+          const nextClient = {
             ...c,
-            id: String(c._id || c.id),
-          }))
-        );
+            id: cid,
+            avatar: DEFAULT_APP_AVATAR,
+          };
+          delete nextClient.email;
+          return nextClient;
+        });
+        setClients(sanitizedClients);
       }
 
       if (reportsRes && reportsRes.success && Array.isArray(reportsRes.reports)) {
         setReportedUsers(
-          reportsRes.reports.map((r) => ({
-            ...r,
-            id: String(r._id || r.id),
-            userId: String(r.reportedUserId || r.userId),
-          }))
+          reportsRes.reports.map((r) => {
+            const uid = String(r.reportedUserId || r.userId);
+            const nextReport = {
+              ...r,
+              id: String(r._id || r.id),
+              userId: uid,
+              userCode: r.userCode || clientCodeMap.get(uid) || "",
+              userAvatar: DEFAULT_APP_AVATAR,
+            };
+            delete nextReport.userEmail;
+            delete nextReport.email;
+            return nextReport;
+          })
         );
       }
     } catch (syncErr) {
@@ -99,11 +117,12 @@ export function useModerationActions({
 
     async function restoreAdminSession() {
       const hasAdminToken = Boolean(adminTokenStorage.get());
-      const isAdminRoute =
-        typeof window !== "undefined" &&
-        window.location.pathname.startsWith("/admin");
+      const pathname =
+        typeof window !== "undefined" ? window.location.pathname : "";
+      const isProtectedAdminRoute =
+        pathname.startsWith("/admin") && pathname !== "/admin/login";
 
-      if (!hasAdminToken && !isAdminRoute) {
+      if (!hasAdminToken && (isCrossOriginApi() || !isProtectedAdminRoute)) {
         if (isMounted) {
           setIsAdminAuthLoading(false);
         }
@@ -214,10 +233,10 @@ export function useModerationActions({
         hostName: hostName || matchingHost?.name || "Host",
         hostAvatar: matchingHost?.image || matchingHost?.avatar || "",
         userId: idStr,
+        userCode: matchingClient?.userCode || "",
         userName: userName || matchingClient?.nickname || "Reported User",
         userPhone: matchingClient?.phone || "",
-        userEmail: matchingClient?.email || "",
-        userAvatar: matchingClient?.avatar || "",
+        userAvatar: DEFAULT_APP_AVATAR,
         reason: reason || "Inappropriate behavior",
         reasonTag,
         notes: notes || "",
@@ -282,13 +301,10 @@ export function useModerationActions({
         )
       );
 
-      const matchingClientEmail = (clients || [])
-        .find((c) => String(c.id) === idStr)
-        ?.email?.toLowerCase();
       if (
         authUser &&
         (String(authUser.id) === idStr ||
-          (matchingClientEmail && authUser.email?.toLowerCase() === matchingClientEmail))
+          (authUser.userCode && String(authUser.userCode).toUpperCase() === idStr.toUpperCase()))
       ) {
         try {
           localStorage.removeItem("rosesparke_auth_token");
@@ -302,7 +318,7 @@ export function useModerationActions({
         message: `User ${userId} has been permanently banned and session terminated.`,
       };
     },
-    [clients, authUser, setBannedUsers, setClients, setReportedUsers, setAuthUser]
+    [authUser, setBannedUsers, setClients, setReportedUsers, setAuthUser]
   );
 
   // 3. Admin Moderation: Freeze User Wallet (100% Backend-Authoritative)
@@ -603,13 +619,13 @@ export function useModerationActions({
 
   // 9. Client Coins Management for Admin
   const updateClientCoins = useCallback(
-    async (clientId, newCoins, addedDelta) => {
+    async (clientId, newCoins, addedDelta, options = {}) => {
       if (!clientId) return { success: false, message: "Client ID is required." };
       const idStr = String(clientId);
       const amt = Math.max(0, Number(newCoins) || 0);
 
       try {
-        const res = await adminApi.updateClientCoins(idStr, amt);
+        const res = await adminApi.updateClientCoins(idStr, amt, undefined, options);
         if (!res?.success) {
           return {
             success: false,

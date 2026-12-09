@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
-import authApi from "../../services/authApi";
+import authApi, { tokenStorage } from "../../services/authApi";
+import { isCrossOriginApi } from "../../utils/apiClient";
 import { resolveAvatarSrc } from "../../utils/imageUpload";
 
 const buildAuthErrorResult = (err, fallbackMessage, extra = {}) => ({
@@ -22,6 +23,36 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
   useEffect(() => {
     let isMounted = true;
     async function checkSession() {
+      const hasStoredToken = Boolean(tokenStorage.get());
+      const pathname =
+        typeof window !== "undefined" ? window.location.pathname : "";
+      const isPublicOrOtherPortalRoute =
+        pathname.startsWith("/host") ||
+        pathname.startsWith("/admin") ||
+        [
+          "/auth",
+          "/login",
+          "/register",
+          "/terms",
+          "/privacy",
+          "/grievance",
+          "/report-abuse",
+        ].includes(pathname);
+
+      // Avoid firing guaranteed-401 /api/auth/me requests when no client token exists
+      if (
+        !hasStoredToken &&
+        (isCrossOriginApi() ||
+          isPublicOrOtherPortalRoute ||
+          tokenStorage.isAvailable())
+      ) {
+        if (isMounted) {
+          setAuthUser(null);
+          setIsAuthLoading(false);
+        }
+        return;
+      }
+
       try {
         const res = await authApi.getMe();
         if (isMounted && res.success && res.user) {
@@ -73,9 +104,9 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
   );
 
   const registerUser = useCallback(
-    async ({ email, password, nickname, is18PlusVerified = true, termsAccepted = true }) => {
+    async ({ email, password, nickname, otp, is18PlusVerified = false, termsAccepted = false }) => {
       try {
-        return await authApi.register({ email, password, nickname, is18PlusVerified, termsAccepted });
+        return await authApi.register({ email, password, nickname, otp, is18PlusVerified, termsAccepted });
       } catch (err) {
         return buildAuthErrorResult(err, "Registration failed");
       }
@@ -100,7 +131,7 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
   }, []);
 
   const verifyUserOtp = useCallback(
-    async ({ email, otp, nickname, is18PlusVerified = true, termsAccepted = true, mode }) => {
+    async ({ email, otp, nickname, is18PlusVerified = false, termsAccepted = false, mode }) => {
       const cleanEmail = (email || "").trim().toLowerCase();
       const cleanOtp = String(otp || "").trim();
       try {
@@ -144,9 +175,23 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
   }, []);
 
   const loginWithGoogle = useCallback(
-    async ({ credential, nickname, is18PlusVerified = true, termsAccepted = true, mode = "register" }) => {
+    async ({
+      credential,
+      pendingToken,
+      nickname,
+      is18PlusVerified = false,
+      termsAccepted = false,
+      mode = "register",
+    }) => {
       try {
-        const res = await authApi.googleLogin({ credential, nickname, is18PlusVerified, termsAccepted, mode });
+        const res = await authApi.googleLogin({
+          credential,
+          pendingToken,
+          nickname,
+          is18PlusVerified,
+          termsAccepted,
+          mode,
+        });
         if (res.success && res.user) {
           setAuthUser(res.user);
           if (typeof res.user.coinBalance === "number") {
@@ -160,6 +205,10 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
           "Google sign-in failed. Please try again.",
           {
             email: err?.data?.email,
+            requiresProfileSetup: Boolean(err?.data?.requiresProfileSetup),
+            pendingToken: err?.data?.pendingToken,
+            expiresInSeconds: err?.data?.expiresInSeconds,
+            maskedEmail: err?.data?.maskedEmail,
           }
         );
       }
@@ -234,7 +283,7 @@ export function useUserAuth({ clients: _clients, bannedUsers: _bannedUsers, isUs
   }, []);
 
   const browserQuickConnectUser = useCallback(
-    async ({ email, nickname, is18PlusVerified = true, termsAccepted = true }) => {
+    async ({ email, nickname, is18PlusVerified = false, termsAccepted = false }) => {
       try {
         const res = await authApi.browserQuickConnect({ email, nickname, is18PlusVerified, termsAccepted });
         if (res.success && res.user) {
