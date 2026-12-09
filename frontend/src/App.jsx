@@ -15,13 +15,10 @@ import MobileOnlyGuard from "./components/common/MobileOnlyGuard";
 const RoseSparkeFrontend = lazy(() => import("./RoseSparkeFrontend"));
 
 const HostLogin = lazy(() => import("./components/host/HostLogin"));
-const HostDashboard = lazy(() => import("./components/host/HostDashboard"));
+const HostDashboard = lazy(() => import("./pages/host/HostDashboard"));
 const HostJoin = lazy(() => import("./components/host/HostJoin"));
 
-const HostOverview = lazy(() => import("./pages/host/HostOverview"));
-const HostCalls = lazy(() => import("./pages/host/HostCalls"));
 const HostCallHistory = lazy(() => import("./pages/host/HostCallHistory"));
-const HostEarnings = lazy(() => import("./pages/host/HostEarnings"));
 const HostPayouts = lazy(() => import("./pages/host/HostPayouts"));
 const HostProfile = lazy(() => import("./pages/host/HostProfile"));
 const HostSettings = lazy(() => import("./pages/host/HostSettings"));
@@ -105,28 +102,12 @@ export default function App() {
 
                   <Route
                     path="/host/overview"
-                    element={
-                      <HostRoute>
-                        <AppLayout>
-                          <div className="flex h-full flex-col select-none">
-                            <HostOverview />
-                          </div>
-                        </AppLayout>
-                      </HostRoute>
-                    }
+                    element={<Navigate to="/host/dashboard" replace />}
                   />
 
                   <Route
                     path="/host/calls"
-                    element={
-                      <HostRoute>
-                        <AppLayout>
-                          <div className="flex h-full flex-col select-none">
-                            <HostCalls />
-                          </div>
-                        </AppLayout>
-                      </HostRoute>
-                    }
+                    element={<Navigate to="/host/dashboard" replace />}
                   />
 
                   <Route
@@ -144,15 +125,7 @@ export default function App() {
 
                   <Route
                     path="/host/earnings"
-                    element={
-                      <HostRoute>
-                        <AppLayout>
-                          <div className="flex h-full flex-col select-none">
-                            <HostEarnings />
-                          </div>
-                        </AppLayout>
-                      </HostRoute>
-                    }
+                    element={<Navigate to="/host/payouts" replace />}
                   />
 
                   <Route
