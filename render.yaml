@@ -32,6 +32,8 @@ services:
         sync: false
       - key: CASHFREE_ENV
         sync: false
+      - key: ALLOW_SANDBOX_IN_PROD
+        sync: false
       - key: CASHFREE_API_VERSION
         value: "2023-08-01"
       - key: CASHFREE_APP_ID

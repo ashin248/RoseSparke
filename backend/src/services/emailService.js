@@ -34,6 +34,44 @@ const stripHeaderInjection = (value) =>
   String(value || "")
     .replace(/[\r\n"]/g, "")
     .trim();
+
+const stripMatchingOuterQuotes = (value) => {
+  let out = String(value || "").trim();
+  while (
+    out.length >= 2 &&
+    ((out.startsWith('"') && out.endsWith('"')) ||
+      (out.startsWith("'") && out.endsWith("'")))
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+};
+
+const cleanEnvValue = (value) => stripMatchingOuterQuotes(value);
+
+const isPlaceholderValue = (value) => {
+  const clean = cleanEnvValue(value);
+  return (
+    !clean ||
+    /^your_/i.test(clean) ||
+    /^<.+>$/.test(clean) ||
+    /placeholder/i.test(clean)
+  );
+};
+
+const getBrevoApiKey = () => {
+  const key = cleanEnvValue(process.env.BREVO_API_KEY);
+  return isPlaceholderValue(key) ? "" : key;
+};
+
+const getResendApiKey = () => {
+  const key = cleanEnvValue(process.env.RESEND_API_KEY);
+  return isPlaceholderValue(key) ? "" : key;
+};
+
+const isAllowSandboxInProd = () =>
+  cleanEnvValue(process.env.ALLOW_SANDBOX_IN_PROD).toLowerCase() === "true";
+
 const SMTP_CONNECTION_TIMEOUT_MS = 8000;
 const SMTP_GREETING_TIMEOUT_MS = 8000;
 const SMTP_SOCKET_TIMEOUT_MS = 15000;
@@ -106,8 +144,8 @@ export const resolvePublicLogoUrl = () => {
 };
 
 export const parseFromAddress = (rawFrom, fallbackEmail = "") => {
-  const raw = stripHeaderInjection(rawFrom);
-  const fallback = stripHeaderInjection(fallbackEmail);
+  const raw = stripHeaderInjection(stripMatchingOuterQuotes(rawFrom));
+  const fallback = stripHeaderInjection(stripMatchingOuterQuotes(fallbackEmail));
 
   if (raw) {
     const angleMatch = raw.match(/^(.*?)<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
@@ -153,11 +191,11 @@ const fetchWithTimeout = async (url, options, timeoutMs = HTTP_TIMEOUT_MS) => {
 };
 
 const getSmtpCredentials = () => {
-  const user = (process.env.SMTP_USER || process.env.EMAIL_USER || "").trim();
-  let pass = (process.env.SMTP_PASS || process.env.EMAIL_PASS || "").trim();
-  const host = (process.env.SMTP_HOST || "").trim();
+  const user = cleanEnvValue(process.env.SMTP_USER) || cleanEnvValue(process.env.EMAIL_USER);
+  let pass = cleanEnvValue(process.env.SMTP_PASS) || cleanEnvValue(process.env.EMAIL_PASS);
+  const host = cleanEnvValue(process.env.SMTP_HOST);
 
-  if (!user || !pass) return null;
+  if (!user || !pass || isPlaceholderValue(user) || isPlaceholderValue(pass)) return null;
 
   const isGmail = !host || host.toLowerCase().includes("gmail.com");
   if (isGmail) {
@@ -183,11 +221,9 @@ const getSmtpTransportConfigs = (creds) => {
   };
 
   if (creds.host) {
-    const port = Number(process.env.SMTP_PORT) || 587;
-    const secure =
-      process.env.SMTP_SECURE !== undefined
-        ? String(process.env.SMTP_SECURE).toLowerCase() === "true"
-        : port === 465;
+    const port = Number(cleanEnvValue(process.env.SMTP_PORT)) || 587;
+    const rawSecure = cleanEnvValue(process.env.SMTP_SECURE).toLowerCase();
+    const secure = rawSecure !== "" ? rawSecure === "true" : port === 465;
 
     return [
       {
@@ -253,11 +289,16 @@ const resetCachedSmtpTransporter = () => {
 };
 
 const sendViaBrevoApi = async ({ to, otp, purpose, subject, textContent }) => {
-  const apiKey = (process.env.BREVO_API_KEY || "").trim();
-  const sender = parseFromAddress(
-    process.env.BREVO_FROM || process.env.SMTP_FROM,
-    process.env.SMTP_USER || process.env.EMAIL_USER
-  );
+  const apiKey = getBrevoApiKey();
+  if (/^xsmtpsib-/i.test(apiKey)) {
+    throw new Error(
+      "BREVO_API_KEY contains a Brevo SMTP key (xsmtpsib-...). Generate an API v3 key (xkeysib-...) under Brevo -> Settings -> SMTP & API -> API Keys."
+    );
+  }
+
+  const rawFrom = cleanEnvValue(process.env.BREVO_FROM) || cleanEnvValue(process.env.SMTP_FROM);
+  const fallbackEmail = cleanEnvValue(process.env.SMTP_USER) || cleanEnvValue(process.env.EMAIL_USER);
+  const sender = parseFromAddress(rawFrom, fallbackEmail);
 
   if (!sender.email) {
     throw new Error("Brevo sender email is not configured. Set BREVO_FROM or SMTP_USER.");
@@ -319,29 +360,32 @@ const CONSUMER_WEBMAIL_DOMAINS = new Set([
 ]);
 
 const sendViaResendApi = async ({ to, otp, purpose, subject, textContent }) => {
-  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  const apiKey = getResendApiKey();
   const isProd = process.env.NODE_ENV === "production";
-  const explicitResendFrom = (process.env.RESEND_FROM || "").trim();
+  const allowStagingOnboarding = isAllowSandboxInProd();
+  const explicitResendFrom = cleanEnvValue(process.env.RESEND_FROM);
+  const smtpFromFallback = cleanEnvValue(process.env.SMTP_FROM);
   let sender = parseFromAddress(
-    explicitResendFrom || process.env.SMTP_FROM,
-    isProd ? "" : "onboarding@resend.dev"
+    explicitResendFrom || smtpFromFallback,
+    !isProd || allowStagingOnboarding ? "onboarding@resend.dev" : ""
   );
 
   const senderDomain = sender.email.split("@")[1]?.toLowerCase() || "";
+  const isOnboardingSender = sender.email.toLowerCase() === "onboarding@resend.dev";
   const isInvalidResendSender =
     !sender.email ||
     !senderDomain ||
     CONSUMER_WEBMAIL_DOMAINS.has(senderDomain) ||
-    (isProd && sender.email.toLowerCase() === "onboarding@resend.dev");
+    (isProd && !allowStagingOnboarding && isOnboardingSender);
 
   if (isInvalidResendSender) {
-    if (isProd) {
+    if (isProd && !allowStagingOnboarding) {
       throw new Error(
         "Resend sender email is not configured with a verified custom domain (set RESEND_FROM in production)."
       );
     }
     console.warn(
-      `[Email Service][Resend] Ignoring unverified sender domain "${senderDomain || "empty"}" in development. ` +
+      `[Email Service][Resend] Ignoring unverified sender domain "${senderDomain || "empty"}" in ${isProd ? "staging" : "development"}. ` +
         `Using "RoseSparke <onboarding@resend.dev>". Set RESEND_FROM with your verified custom domain in production.`
     );
     sender = {
@@ -632,8 +676,8 @@ export const buildOtpEmailHtml = ({
  * @param {string} purpose - "verification" | "login" | "forgot-password"
  */
 export const sendOtpEmail = async (to, otp, purpose = "verification") => {
-  const hasBrevo = Boolean((process.env.BREVO_API_KEY || "").trim());
-  const hasResend = Boolean((process.env.RESEND_API_KEY || "").trim());
+  const hasBrevo = Boolean(getBrevoApiKey());
+  const hasResend = Boolean(getResendApiKey());
   const smtpCreds = getSmtpCredentials();
 
   // Fail closed in production if no email provider is configured (never log plaintext OTPs in prod)
@@ -698,32 +742,70 @@ export const sendOtpEmail = async (to, otp, purpose = "verification") => {
     }
   }
 
+  const combinedError = errors.join(" | ") || "Email delivery failed";
+  console.error(
+    `[Email Delivery Failed] All configured providers failed for ${maskEmailForLog(to)}: ${combinedError}`
+  );
+
   // Don't throw fatal error so authentication controller can respond cleanly with 502
   return {
     success: false,
-    error: errors.join(" | ") || "Email delivery failed",
+    error: combinedError,
   };
 };
 
 export const logEmailServiceStartupStatus = () => {
-  const hasBrevo = Boolean((process.env.BREVO_API_KEY || "").trim());
-  const hasResend = Boolean((process.env.RESEND_API_KEY || "").trim());
+  const brevoKey = getBrevoApiKey();
+  const hasBrevo = Boolean(brevoKey);
+  const hasResend = Boolean(getResendApiKey());
   const smtpCreds = getSmtpCredentials();
   const isRender = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID);
 
   if (hasBrevo) {
     console.log("📧 Email Delivery: Brevo HTTPS API (Port 443)");
+    if (/^xsmtpsib-/i.test(brevoKey)) {
+      console.warn(
+        "[Email Service Warning] BREVO_API_KEY looks like an SMTP key (xsmtpsib-...). Replace it with an API v3 key (xkeysib-...) from Brevo -> Settings -> SMTP & API -> API Keys."
+      );
+    }
+    const brevoSender = parseFromAddress(
+      cleanEnvValue(process.env.BREVO_FROM) || cleanEnvValue(process.env.SMTP_FROM),
+      cleanEnvValue(process.env.SMTP_USER) || cleanEnvValue(process.env.EMAIL_USER)
+    );
+    if (!brevoSender.email) {
+      console.warn(
+        "[Email Service Warning] BREVO_API_KEY is set, but no sender email is configured. Set BREVO_FROM (verified sender in Brevo)."
+      );
+    }
     return;
   }
   if (hasResend) {
     console.log("📧 Email Delivery: Resend HTTPS API (Port 443)");
+    if (process.env.NODE_ENV === "production" && !isAllowSandboxInProd()) {
+      const resendSender = parseFromAddress(
+        cleanEnvValue(process.env.RESEND_FROM) || cleanEnvValue(process.env.SMTP_FROM),
+        ""
+      );
+      const domain = resendSender.email.split("@")[1]?.toLowerCase() || "";
+      if (
+        !resendSender.email ||
+        !domain ||
+        CONSUMER_WEBMAIL_DOMAINS.has(domain) ||
+        resendSender.email.toLowerCase() === "onboarding@resend.dev"
+      ) {
+        console.warn(
+          "[Email Service Warning] RESEND_API_KEY is set in production without a verified custom domain RESEND_FROM. Set RESEND_FROM or use BREVO_API_KEY with a verified Gmail sender."
+        );
+      }
+    }
     return;
   }
   if (smtpCreds) {
+    const smtpPort = smtpCreds.host ? Number(cleanEnvValue(process.env.SMTP_PORT)) || 587 : 465;
     console.log(
-      `📧 Email Delivery: SMTP (${smtpCreds.host || "smtp.gmail.com:465/587"})`
+      `📧 Email Delivery: SMTP (${smtpCreds.host ? `${smtpCreds.host}:${smtpPort}` : "smtp.gmail.com:465/587"})`
     );
-    if (isRender) {
+    if (isRender && (!smtpCreds.host || [25, 465, 587].includes(smtpPort))) {
       console.warn(
         "[Email Service Warning] Running on Render with SMTP-only config. Render Free Tier blocks outbound SMTP ports 25/465/587 (causes 502 EMAIL_DELIVERY_FAILED). Set BREVO_API_KEY (or RESEND_API_KEY) in Render Environment Variables to deliver OTP emails over HTTPS Port 443."
       );
