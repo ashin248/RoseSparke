@@ -137,6 +137,7 @@ export default function AdminIncomePage() {
   const [incomeData, setIncomeData] = useState(null);
   const [payoutSettings, setPayoutSettings] = useState(null);
   const [payoutsList, setPayoutsList] = useState([]);
+  const [pendingReviewQueue, setPendingReviewQueue] = useState([]);
   const [payoutPage, setPayoutPage] = useState(1);
   const [payoutMeta, setPayoutMeta] = useState({ total: 0, page: 1, totalPages: 1, hasMore: false });
   const [adminHosts, setAdminHosts] = useState([]);
@@ -182,10 +183,11 @@ export default function AdminIncomePage() {
   const fetchCoreFinancialData = useCallback(async () => {
     const seq = ++coreFetchSeqRef.current;
     try {
-      const [incRes, settingsRes, ladiesRes] = await Promise.all([
+      const [incRes, settingsRes, ladiesRes, pendingRevRes] = await Promise.all([
         adminApi.getIncome(dateFilter, null).catch(() => null),
         adminApi.getPayoutSettings().catch(() => null),
         adminApi.getLadies().catch(() => null),
+        adminApi.getPayouts({ status: "pending", limit: 50 }).catch(() => null),
       ]);
 
       if (seq !== coreFetchSeqRef.current) return;
@@ -205,6 +207,11 @@ export default function AdminIncomePage() {
       }
       if (ladiesRes && ladiesRes.success && Array.isArray(ladiesRes.ladies)) {
         setAdminHosts(ladiesRes.ladies);
+      }
+      if (pendingRevRes && pendingRevRes.success && Array.isArray(pendingRevRes.payouts)) {
+        setPendingReviewQueue(
+          pendingRevRes.payouts.filter((p) => p.status === "pending" && p.requiresAdminReview)
+        );
       }
     } catch (err) {
       if (seq !== coreFetchSeqRef.current) return;
@@ -354,7 +361,7 @@ export default function AdminIncomePage() {
     ? liveLiquidityAlert
     : null;
   const liquidityAlertKey = rawLiquidityAlert
-    ? `${rawLiquidityAlert.updatedAt || rawLiquidityAlert.timestamp || ""}:${rawLiquidityAlert.message || "low_liquidity"}`
+    ? `${rawLiquidityAlert.triggeredAt || rawLiquidityAlert.updatedAt || rawLiquidityAlert.timestamp || ""}:${rawLiquidityAlert.message || "low_liquidity"}`
     : "";
   const activeLiquidityAlert =
     rawLiquidityAlert && liquidityAlertKey !== dismissedAlertKey
@@ -366,7 +373,10 @@ export default function AdminIncomePage() {
   const providerPct = getFiniteNumber(callPricing?.providerPercentage, 70);
   const rewardHostPct = getFiniteNumber(callPricing?.rewardHostPercentage, 60);
   const rewardsPct = getFiniteNumber(callPricing?.rewardsPercentage, 5);
-  const cashfreePct = getFiniteNumber(callPricing?.cashfreeFeePercentage, 2.36);
+  const cashfreePct = getFiniteNumber(
+    callPricing?.cashfreeFeePercentage ?? callPricing?.cashfreePercentage,
+    2.36
+  );
   const coinToRupeeRatio = getFiniteNumber(callPricing?.coinToRupeeRatio, 0.25);
   const videoCoinsPerMin = getFiniteNumber(callPricing?.videoCoinsPerMinute, 90);
   const audioCoinsPerMin = getFiniteNumber(callPricing?.audioCoinsPerMinute, 50);
@@ -402,9 +412,10 @@ export default function AdminIncomePage() {
     payoutSettings?.autoPayoutsPaused ?? incomeData?.autoPayoutsPaused ?? false
   );
 
-  const pendingReviewPayouts = payoutsList.filter(
-    (p) => p.status === "pending" && p.requiresAdminReview
-  );
+  const pendingReviewPayouts =
+    pendingReviewQueue.length > 0
+      ? pendingReviewQueue
+      : payoutsList.filter((p) => p.status === "pending" && p.requiresAdminReview);
   const pendingReviewCount = Number(
     incomeData?.pendingReviewPayoutsCount ?? pendingReviewPayouts.length ?? 0
   );

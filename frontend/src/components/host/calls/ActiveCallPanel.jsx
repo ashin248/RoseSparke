@@ -460,13 +460,6 @@ export function ActiveCallPanel({
                       className="h-32 w-32 rounded-full object-cover sm:h-40 sm:w-40"
                       onError={handleAvatarError}
                     />
-
-                    {activeCallEvent?.callerVip &&
-                      activeCallEvent?.callerVipLevel && (
-                        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 px-2.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-black shadow-md">
-                          {activeCallEvent.callerVipLevel}
-                        </span>
-                      )}
                   </div>
                 </div>
 

@@ -18,6 +18,8 @@ services:
         value: 7d
       - key: INVITE_TOKEN_SECRET
         generateValue: true
+      - key: BANK_ENCRYPTION_KEY
+        generateValue: true
       - key: MONGO_URI
         sync: false
       - key: CLIENT_URL
@@ -25,11 +27,11 @@ services:
       - key: ALLOWED_ORIGINS
         sync: false
       - key: ADMIN_DEFAULT_USERNAME
-        value: admin
+        sync: false
       - key: ADMIN_DEFAULT_PASSWORD
         sync: false
       - key: CASHFREE_ENV
-        value: sandbox
+        sync: false
       - key: CASHFREE_API_VERSION
         value: "2023-08-01"
       - key: CASHFREE_APP_ID
@@ -41,7 +43,7 @@ services:
       - key: CASHFREE_WEBHOOK_URL
         sync: false
       - key: CASHFREE_PAYOUT_ENV
-        value: sandbox
+        sync: false
       - key: CASHFREE_PAYOUT_API_VERSION
         value: "2024-01-01"
       - key: CASHFREE_PAYOUT_CLIENT_ID

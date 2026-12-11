@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { verifyToken } from "../utils/tokenGenerator.js";
 import { User } from "../models/User.js";
 import { Host } from "../models/Host.js";
@@ -40,6 +41,13 @@ export const requireAuth = async (req, res, next) => {
     const decoded =
       verified.find((d) => d.role === "client" || d.role === "host") || verified[0];
 
+    if (!decoded?.id || !mongoose.isValidObjectId(decoded.id)) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid session token subject.",
+      });
+    }
+
     if (decoded.role === "host") {
       const host = await Host.findById(decoded.id).select("+tokenVersion");
       if (!host) {
@@ -53,7 +61,7 @@ export const requireAuth = async (req, res, next) => {
       }
       const currentVersion = Number(host.tokenVersion) || 0;
       const tokenVersion = Number(decoded.tokenVersion) || 0;
-      if (currentVersion > 0 && tokenVersion !== currentVersion) {
+      if (tokenVersion !== currentVersion) {
         return res.status(401).json({
           success: false,
           message: "Session has been invalidated. Please sign in again.",
@@ -61,6 +69,11 @@ export const requireAuth = async (req, res, next) => {
       }
       req.user = host;
       req.userRole = "host";
+    } else if (decoded.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Client or host session required for this endpoint.",
+      });
     } else {
       const user = await User.findById(decoded.id).select("+tokenVersion");
       if (!user) {
@@ -74,7 +87,7 @@ export const requireAuth = async (req, res, next) => {
       }
       const currentVersion = Number(user.tokenVersion) || 0;
       const tokenVersion = Number(decoded.tokenVersion) || 0;
-      if (currentVersion > 0 && tokenVersion !== currentVersion) {
+      if (tokenVersion !== currentVersion) {
         return res.status(401).json({
           success: false,
           message: "Session has been invalidated. Please sign in again.",
@@ -88,6 +101,23 @@ export const requireAuth = async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+/**
+ * Strict Client-Only Authentication Middleware:
+ * Ensures only active, unbanned client User accounts can access client wallet/payment/reward routes.
+ */
+export const requireClient = async (req, res, next) => {
+  await requireAuth(req, res, (err) => {
+    if (err) return next(err);
+    if (req.userRole !== "client" || !req.user?._id) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: This action is restricted to client accounts.",
+      });
+    }
+    return next();
+  });
 };
 
 export default requireAuth;

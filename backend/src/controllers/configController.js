@@ -1,6 +1,6 @@
 import {
   rechargePackages,
-  callPricing,
+  buildCallPricing,
   getSplitConfig,
   getMaxSecondsForCoins,
   calculatePaymentNetBreakdown,
@@ -149,7 +149,7 @@ export const buildPublicPricingConfig = () => {
     coinPackages,
     callTimingTable,
     hourlyRevenueSplitTable,
-    callPricing,
+    callPricing: buildCallPricing(),
     splitConfig,
     payoutMinAmount: getPayoutMinAmount(),
     dailyAutoLimitINR: getPayoutDailyAutoLimit(),

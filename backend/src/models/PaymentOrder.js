@@ -91,6 +91,14 @@ const paymentOrderSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    walletCredited: {
+      type: Boolean,
+      default: false,
+    },
+    ledgerCredited: {
+      type: Boolean,
+      default: false,
+    },
     coinsCreditedAt: {
       type: Date,
       default: null,
@@ -99,7 +107,19 @@ const paymentOrderSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    processedRefundIds: {
+      type: [String],
+      default: [],
+    },
     refundStatus: {
+      type: String,
+      default: null,
+    },
+    disputeStatus: {
+      type: String,
+      default: null,
+    },
+    lastAttemptError: {
       type: String,
       default: null,
     },

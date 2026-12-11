@@ -34,6 +34,9 @@ app.set(
 
 // Security and utility middlewares with strict Content Security Policy
 const isProdEnv = process.env.NODE_ENV === "production";
+const allowSandboxCsp =
+  !isProdEnv || String(process.env.ALLOW_SANDBOX_IN_PROD || "").toLowerCase() === "true";
+
 app.use(
   helmet({
     contentSecurityPolicy: {
@@ -54,24 +57,25 @@ app.use(
         imgSrc: ["'self'", "data:", "blob:", "https:"],
         connectSrc: [
           "'self'",
-          "ws:",
           "wss:",
           "https://accounts.google.com",
           "https://api.cashfree.com",
-          "https://sandbox.cashfree.com",
-          ...(isProdEnv ? [] : ["http://localhost:*", "http://127.0.0.1:*", "ws://localhost:*", "ws://127.0.0.1:*"]),
+          ...(allowSandboxCsp ? ["https://sandbox.cashfree.com"] : []),
+          ...(isProdEnv
+            ? []
+            : ["ws:", "http://localhost:*", "http://127.0.0.1:*", "ws://localhost:*", "ws://127.0.0.1:*"]),
         ],
         frameSrc: [
           "'self'",
           "https://accounts.google.com",
           "https://sdk.cashfree.com",
           "https://api.cashfree.com",
-          "https://sandbox.cashfree.com",
+          ...(allowSandboxCsp ? ["https://sandbox.cashfree.com"] : []),
         ],
         formAction: [
           "'self'",
           "https://api.cashfree.com",
-          "https://sandbox.cashfree.com",
+          ...(allowSandboxCsp ? ["https://sandbox.cashfree.com"] : []),
         ],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
@@ -208,14 +212,26 @@ if (process.env.NODE_ENV !== "production") {
   app.use(morgan("dev"));
 }
 
-// Static files for uploads (avatars, lady images, media)
+// Static files for uploads (strictly allowlisted raster images only; blocks HTML/SVG/JS XSS)
 const uploadsPath = path.join(__dirname, "../uploads");
+const SAFE_UPLOAD_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
 app.use(
   "/uploads",
+  (req, res, next) => {
+    if (!SAFE_UPLOAD_EXT_REGEX.test(req.path)) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden file type.",
+      });
+    }
+    return next();
+  },
   express.static(uploadsPath, {
     dotfiles: "deny",
+    index: false,
     setHeaders: (res) => {
       res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; sandbox");
     },
   })
 );
@@ -319,13 +335,14 @@ if (frontendDistPath) {
     res.sendFile(path.join(frontendDistPath, "index.html"));
   });
 } else {
-  console.warn("[Frontend Serving] Warning: frontend/dist not found. Run 'npm run build' inside frontend.");
-  app.get("/", (req, res) => {
+  if (!isProdEnv) {
+    console.warn("[Frontend Serving] Warning: frontend/dist not found. Run 'npm run build' inside frontend.");
+  }
+  app.get("/", (_req, res) => {
     res.json({
       success: true,
       status: "online",
       app: "RoseSparke Real-Time Calling Server",
-      message: "Frontend dist not found. Please run 'npm run build' inside the frontend directory.",
       api: "/api",
       timestamp: new Date().toISOString(),
     });
@@ -341,7 +358,7 @@ app.use((req, res, next) => {
   ) {
     return res.status(404).json({
       success: false,
-      message: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      message: `API endpoint not found: ${req.method} ${req.path}`,
     });
   }
   return next();

@@ -105,6 +105,7 @@ const getAvatarFallback = (event) => {
 const isHostOnline = (host) => Boolean(host?.isOnline ?? host?.online);
 
 const getHostStatus = (host) => {
+  if (String(host?.status || "").toLowerCase() === "suspended") return "suspended";
   if (!isHostOnline(host)) return "offline";
   return host.isBusy ? "busy" : "available";
 };
@@ -426,6 +427,11 @@ export default function AdminLadiesList() {
   const handleToggleOnline = (host) => {
     if (!host || togglingOnlineId === host.id) return;
 
+    if (getHostStatus(host) === "suspended") {
+      showNotice("Suspended hosts cannot be set online.", "error");
+      return;
+    }
+
     if (getHostStatus(host) === "busy") {
       triggerHaptic(15);
       setConfirmOfflineHost(host);
@@ -523,8 +529,13 @@ export default function AdminLadiesList() {
       }
     });
 
-    const totalHours = Math.floor(totalMinutes / 60);
-    const remainingMinutes = totalMinutes % 60;
+    const aggregatedTalkMinutes =
+      Number(host.totalTalkSeconds) > 0
+        ? Math.round(Number(host.totalTalkSeconds) / 60)
+        : 0;
+    const effectiveTotalMinutes = Math.max(totalMinutes, aggregatedTalkMinutes);
+    const totalHours = Math.floor(effectiveTotalMinutes / 60);
+    const remainingMinutes = effectiveTotalMinutes % 60;
     const minUnit = remainingMinutes === 1 ? "min" : "mins";
 
     const totalOnlineHoursStr =
@@ -577,12 +588,14 @@ export default function AdminLadiesList() {
       available:
         "bg-[#072412] text-emerald-400 border-emerald-500/30",
       busy: "bg-[#251706] text-amber-400 border-amber-500/30",
+      suspended: "bg-rose-950/60 text-rose-300 border-rose-500/40",
       offline: "bg-[#181820] text-gray-400 border-gray-600",
     };
 
     const statusLabels = {
       available: "Available",
       busy: "Line Busy",
+      suspended: "Suspended",
       offline: "Offline",
     };
 
@@ -596,6 +609,8 @@ export default function AdminLadiesList() {
               ? "bg-emerald-400"
               : status === "busy"
               ? "bg-amber-400"
+              : status === "suspended"
+              ? "bg-rose-400"
               : "bg-gray-500"
           }`}
         />
@@ -1258,7 +1273,7 @@ export default function AdminLadiesList() {
 
               <div className="p-3 rounded-2xl bg-[#121228] border border-white/5">
                 <span className="text-[10px] text-gray-400 uppercase tracking-wider block">
-                  Total Online Time
+                  Total Talk Time
                 </span>
                 <span className="text-base font-bold font-mono text-cyan-300 mt-0.5 block">
                   {historyModalMetrics.totalOnlineHoursStr}

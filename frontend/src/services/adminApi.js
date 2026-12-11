@@ -136,7 +136,11 @@ export const adminApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ currentPassword, newPassword, username }),
     });
-    return parseAdminResponse(res);
+    const data = await parseAdminResponse(res);
+    if (res.ok && data?.token) {
+      adminTokenStorage.set(data.token);
+    }
+    return data;
   },
 
   async getMetrics() {
@@ -157,6 +161,19 @@ export const adminApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(ladyData),
     });
+    return parseAdminResponse(res);
+  },
+
+  async createHost(hostData) {
+    const res = await apiFetch(
+      "",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(hostData),
+      },
+      "/hosts"
+    );
     return parseAdminResponse(res);
   },
 

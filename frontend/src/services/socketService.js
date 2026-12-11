@@ -175,36 +175,38 @@ class SocketService {
    */
   register(user) {
     if (!this.socket || !user) return;
-    const isHostRole = user.role === "host";
+    const hasExplicitOnline = user.online !== undefined || user.isOnline !== undefined;
     const resolvedOnline =
       user.online !== undefined
         ? Boolean(user.online)
         : user.isOnline !== undefined
         ? Boolean(user.isOnline)
-        : isHostRole
-        ? false
         : undefined;
-    const normalizedUser = isHostRole
+    const normalizedUser = hasExplicitOnline
       ? { ...user, online: resolvedOnline, isOnline: resolvedOnline }
-      : user;
+      : { ...user };
     this.currentUser = normalizedUser;
 
-    const registrationKey = `${normalizedUser.id || normalizedUser.userId}_${normalizedUser.role}_${resolvedOnline}_${normalizedUser.servicePreference}`;
+    const registrationKey = `${normalizedUser.id || normalizedUser.userId}_${normalizedUser.role}_${resolvedOnline ?? "keep"}_${normalizedUser.servicePreference}`;
     if (this.lastRegisteredKey === registrationKey && this.socket.connected) {
       return;
     }
     this.lastRegisteredKey = registrationKey;
 
-    this.socket.emit("register", {
+    const payload = {
       userId: String(normalizedUser.id || normalizedUser.userId),
       role: normalizedUser.role || "client",
       name: normalizedUser.name || normalizedUser.nickname || "RoseSparke User",
       avatar: normalizedUser.avatar || normalizedUser.image,
-      online: resolvedOnline,
-      isOnline: resolvedOnline,
       servicePreference: normalizedUser.servicePreference || "Both",
       serviceType: normalizedUser.serviceType || "both",
-    });
+    };
+    if (hasExplicitOnline) {
+      payload.online = resolvedOnline;
+      payload.isOnline = resolvedOnline;
+    }
+
+    this.socket.emit("register", payload);
   }
 
   /**

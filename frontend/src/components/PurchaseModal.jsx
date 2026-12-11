@@ -181,7 +181,16 @@ export default function PurchaseModal({
       if (isServerConfirmedPaid(verification)) {
         handlePaymentSuccess(verification);
       } else {
-        setShowStatusCheck(true);
+        const verifyStatus = String(
+          verification?.order?.status || verification?.orderStatus || verification?.status || ""
+        ).toUpperCase();
+        if (["FAILED", "EXPIRED", "CANCELLED"].includes(verifyStatus)) {
+          activeOrderRef.current = null;
+          setServerOrder(null);
+          setShowStatusCheck(false);
+        } else {
+          setShowStatusCheck(true);
+        }
         throw new Error(
           verification?.message ||
             "Payment was not confirmed by the server yet. Please check payment status."

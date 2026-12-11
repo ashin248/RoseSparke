@@ -12,6 +12,12 @@ const reportSchema = new mongoose.Schema(
       enum: ["host", "client", "admin"],
       default: "host",
     },
+    source: {
+      type: String,
+      enum: ["in_call_report", "host_block", "grievance", "admin"],
+      default: "in_call_report",
+      index: true,
+    },
     reportedUserId: {
       type: String,
       required: true,
@@ -20,6 +26,14 @@ const reportSchema = new mongoose.Schema(
     reason: {
       type: String,
       required: true,
+    },
+    reasonTag: {
+      type: String,
+      default: "",
+    },
+    notes: {
+      type: String,
+      default: "",
     },
     callId: {
       type: String,

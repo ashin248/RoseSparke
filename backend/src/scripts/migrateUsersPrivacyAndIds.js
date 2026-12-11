@@ -15,7 +15,7 @@
  */
 
 import path from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
 import { User } from "../models/User.js";
@@ -60,6 +60,7 @@ export async function runUserPrivacyAndIdMigration({
     avatarsUpdated: 0,
     userCodesAssigned: 0,
     nicknameLowerSynced: 0,
+    errors: [],
     dryRun: Boolean(dryRun),
   };
 
@@ -100,7 +101,11 @@ export async function runUserPrivacyAndIdMigration({
     }
 
     if (typeof doc.nickname === "string" && doc.nickname.trim()) {
-      const expectedLower = doc.nickname.trim().toLowerCase();
+      const trimmedNickname = doc.nickname.trim();
+      const expectedLower = trimmedNickname.toLowerCase();
+      if (doc.nickname !== trimmedNickname) {
+        patch.nickname = trimmedNickname;
+      }
       if (doc.nicknameLower !== expectedLower) {
         patch.nicknameLower = expectedLower;
         summary.nicknameLowerSynced += 1;
@@ -113,14 +118,32 @@ export async function runUserPrivacyAndIdMigration({
       continue;
     }
 
-    summary.updated += 1;
-
     if (!dryRun) {
-      if (needsCode) {
-        await assignUniqueCodeUpdate(doc._id, patch);
-      } else {
-        await User.updateOne({ _id: doc._id }, { $set: patch });
+      try {
+        if (needsCode) {
+          await assignUniqueCodeUpdate(doc._id, patch);
+        } else {
+          try {
+            await User.updateOne({ _id: doc._id }, { $set: patch });
+          } catch (err) {
+            const isCodeDup =
+              err?.code === 11000 &&
+              (err?.keyPattern?.userCode || String(err?.message || "").includes("userCode"));
+            if (isCodeDup) {
+              const { userCode: _ignored, ...restPatch } = patch;
+              await assignUniqueCodeUpdate(doc._id, restPatch);
+            } else {
+              throw err;
+            }
+          }
+        }
+        summary.updated += 1;
+      } catch (err) {
+        summary.errors.push({ userId: String(doc._id), message: err?.message || String(err) });
+        logger?.error?.(`[Migration] Failed to update user ${doc._id}:`, err?.message || err);
       }
+    } else {
+      summary.updated += 1;
     }
   }
 
@@ -128,25 +151,38 @@ export async function runUserPrivacyAndIdMigration({
     `[User Privacy & ID Migration${dryRun ? " (DRY RUN)" : ""}] ` +
       `Scanned: ${summary.scanned} | Updated: ${summary.updated} | Skipped: ${summary.skipped} | ` +
       `Avatars Reset: ${summary.avatarsUpdated} | User IDs Assigned: ${summary.userCodesAssigned} | ` +
-      `Nickname Index Synced: ${summary.nicknameLowerSynced}`
+      `Nickname Index Synced: ${summary.nicknameLowerSynced} | Errors: ${summary.errors.length}`
   );
 
   return summary;
 }
 
-const isDirectCliExecution =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+const isDirectCliExecution = Boolean(
+  process.argv[1] &&
+    pathToFileURL(path.resolve(process.argv[1])).href.toLowerCase() ===
+      import.meta.url.toLowerCase()
+);
 
 if (isDirectCliExecution) {
   dotenv.config({ path: path.resolve(__dirname, "../../.env") });
   const dryRun = process.argv.includes("--dry-run");
-  const mongoUri =
-    process.env.MONGO_URI || "mongodb://127.0.0.1:27017/rosesparke_db";
+  const isProd = process.env.NODE_ENV === "production";
+  const configuredUri = String(process.env.MONGO_URI || "").trim();
+
+  if (isProd && !configuredUri) {
+    console.error("[Migration Error]: MONGO_URI is required in production.");
+    process.exit(1);
+  }
+
+  const mongoUri = configuredUri || "mongodb://127.0.0.1:27017/rosesparke_db";
 
   mongoose
     .connect(mongoUri)
     .then(async () => {
-      await runUserPrivacyAndIdMigration({ dryRun });
+      const result = await runUserPrivacyAndIdMigration({ dryRun });
+      if (result.errors.length > 0) {
+        process.exitCode = 1;
+      }
     })
     .catch((err) => {
       console.error("[Migration Error]:", err);

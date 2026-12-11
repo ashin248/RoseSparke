@@ -1641,7 +1641,7 @@ export default function AdminClientsList() {
                     </span>
                   </h3>
                   <p className="text-[11px] text-gray-400">
-                    Dedicated User ID lookup — the only Admin view displaying a user&apos;s email.
+                    Dedicated User ID lookup — the only standard Admin view displaying a user&apos;s email (Law Enforcement Dossiers are separately audit-logged).
                   </p>
                 </div>
               </div>

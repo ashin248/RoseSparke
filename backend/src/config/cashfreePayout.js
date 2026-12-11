@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { maskBankAccount } from "../utils/validationHelper.js";
 
 /**
  * Cashfree Payouts V2 API (2024-01-01) Configuration & Native Fetch Client
@@ -10,7 +11,10 @@ export const CASHFREE_PAYOUT_API_VERSION = "2024-01-01";
 
 const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 const BANK_ACCOUNT_REGEX = /^\d{9,18}$/;
-const UPI_VPA_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/;
+// Matches frontend payoutValidation.js: allows digits in PSP handle (e.g. user@axl2, user@okicici)
+const UPI_VPA_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9]{2,64}$/;
+
+export { maskBankAccount };
 
 /**
  * Minimum withdrawal amount in whole INR (default ₹300, configurable via PAYOUT_MIN_AMOUNT).
@@ -101,16 +105,6 @@ export function computeMaxAdminWithdrawableAfterFee(availableINR, transferMode =
   return best;
 }
 
-/**
- * Masks a bank account number, revealing only the last 4 digits.
- */
-export function maskBankAccount(accountNumber) {
-  const clean = String(accountNumber || "").trim();
-  if (!clean) return "";
-  const bulletCount = Math.max(4, clean.length - 4);
-  return `${"•".repeat(bulletCount)}${clean.slice(-4)}`;
-}
-
 export function isValidIfsc(ifsc) {
   return IFSC_REGEX.test(String(ifsc || "").trim().toUpperCase());
 }
@@ -120,7 +114,8 @@ export function isValidBankAccount(accountNumber) {
 }
 
 export function isValidUpiVpa(vpa) {
-  return UPI_VPA_REGEX.test(String(vpa || "").trim());
+  const clean = String(vpa || "").trim();
+  return clean.length <= 255 && UPI_VPA_REGEX.test(clean);
 }
 
 /**
@@ -245,16 +240,6 @@ export function createCashfreeBeneficiary(payload, config = getCashfreePayoutCon
   });
 }
 
-export function getCashfreeBeneficiary(beneficiaryId, config = getCashfreePayoutConfig()) {
-  return cashfreePayoutRequest(
-    `/beneficiary?beneficiary_id=${encodeURIComponent(beneficiaryId)}`,
-    {
-      method: "GET",
-      config,
-    }
-  );
-}
-
 export function createCashfreeTransfer(payload, config = getCashfreePayoutConfig()) {
   return cashfreePayoutRequest("/transfers", {
     method: "POST",
@@ -271,6 +256,20 @@ export function getCashfreeTransferStatus(transferId, config = getCashfreePayout
       config,
     }
   );
+}
+
+/**
+ * Validates that a Cashfree webhook timestamp (epoch ms or epoch s) is within ±maxSkewMs (default 5 min)
+ * to defend against replay attacks.
+ */
+export function isWebhookTimestampFresh(timestamp, maxSkewMs = 5 * 60 * 1000) {
+  const raw = String(timestamp || "").trim();
+  if (!raw || !/^\d{10,13}$/.test(raw)) return false;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return false;
+  // Cashfree sends 13-digit ms timestamps (or 10-digit seconds in some versions)
+  const timestampMs = raw.length <= 10 ? num * 1000 : num;
+  return Math.abs(Date.now() - timestampMs) <= maxSkewMs;
 }
 
 /**
@@ -323,8 +322,8 @@ export default {
   buildCashfreePayoutHeaders,
   cashfreePayoutRequest,
   createCashfreeBeneficiary,
-  getCashfreeBeneficiary,
   createCashfreeTransfer,
   getCashfreeTransferStatus,
+  isWebhookTimestampFresh,
   verifyCashfreePayoutWebhookSignature,
 };

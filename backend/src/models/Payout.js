@@ -44,6 +44,11 @@ const payoutSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    reservedFeeINR: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     feeRecordedInLedger: {
       type: Boolean,
       default: false,
@@ -96,6 +101,14 @@ const payoutSchema = new mongoose.Schema(
     },
     beneficiaryId: {
       type: String,
+      default: null,
+    },
+    destinationHash: {
+      type: String,
+      default: "",
+    },
+    gatewayDispatchedAt: {
+      type: Date,
       default: null,
     },
     utr: {

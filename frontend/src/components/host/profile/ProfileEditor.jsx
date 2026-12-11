@@ -40,6 +40,8 @@ export function ProfileEditor({
   // PIN modal props
   showChangePinModal,
   setShowChangePinModal,
+  currentPinInput = "",
+  setCurrentPinInput,
   newPinInput,
   setNewPinInput,
   confirmPinInput,
@@ -288,6 +290,29 @@ export function ProfileEditor({
               onSubmit={handlePinSubmit}
               className="space-y-3"
             >
+              {/* Current PIN */}
+              <div>
+                <label
+                  htmlFor="current-security-pin"
+                  className="mb-1 block text-[11px] font-semibold text-gray-200"
+                >
+                  Current Security PIN *
+                </label>
+
+                <input
+                  id="current-security-pin"
+                  type={showNewPin ? "text" : "password"}
+                  autoComplete="current-password"
+                  placeholder="Enter current PIN"
+                  value={currentPinInput}
+                  onChange={(event) =>
+                    setCurrentPinInput?.(event.target.value.slice(0, 32))
+                  }
+                  required
+                  className="w-full rounded-xl border border-white/15 bg-[#0c0d1c] px-3 py-2 font-mono text-sm tracking-widest text-white outline-none transition-colors placeholder:text-gray-500 focus:border-cyan-500"
+                />
+              </div>
+
               {/* New PIN */}
               <div>
                 <label
@@ -360,6 +385,7 @@ export function ProfileEditor({
               <button
                 type="submit"
                 disabled={
+                  !currentPinInput ||
                   !newPinInput ||
                   !confirmPinInput ||
                   newPinInput.trim().length < 4 ||

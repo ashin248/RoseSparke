@@ -1,6 +1,5 @@
 import { Router } from "express";
 import {
-  getHostLoginStatus,
   verifyInvite,
   joinHostWithInvite,
   getHostDashboard,
@@ -18,17 +17,18 @@ import {
 import { requireAdmin, requireHost, requireHostOrAdmin } from "../middlewares/adminMiddleware.js";
 import { requireAuth } from "../middlewares/authMiddleware.js";
 import {
+  hostPinIpBurstLimiter,
   hostPinLoginLimiter,
   authLoginLimiter,
   financialActionLimiter,
+  accountActionLimiter,
   publicReadLimiter,
 } from "../middlewares/rateLimiter.js";
 
 const router = Router();
 
-// 1. Host Authentication & Portal Readiness
-router.get("/login", publicReadLimiter, getHostLoginStatus);
-router.post("/login", hostPinLoginLimiter, login);
+// 1. Host Authentication
+router.post("/login", hostPinIpBurstLimiter, hostPinLoginLimiter, login);
 router.post("/logout", logout);
 
 // 2. Host Self-Registration via Secure Invite Link
@@ -52,7 +52,7 @@ router.post("/", requireAdmin, registerHost);
 // 6. Host Specific Protected Management
 router.get("/:hostId/dashboard", requireHostOrAdmin, getHostDashboard);
 router.get("/:hostId", publicReadLimiter, getHost);
-router.put("/:hostId", requireHostOrAdmin, updateHostProfile);
+router.put("/:hostId", requireHostOrAdmin, accountActionLimiter, updateHostProfile);
 router.put("/:hostId/status", requireHostOrAdmin, updateStatus);
 
 // 7. Call Billing & Coin Deduction (Requires Authenticated Session; Auth BEFORE limiter)

@@ -84,6 +84,7 @@ import {
   generateEncryptedInviteToken,
   decryptInviteToken,
   getInviteSecret,
+  decryptBankAccount,
 } from "../src/utils/cryptoHelper.js";
 import { requireAuth } from "../src/middlewares/authMiddleware.js";
 import { requireAdmin, requireHost, requireHostOrAdmin } from "../src/middlewares/adminMiddleware.js";
@@ -915,9 +916,25 @@ async function runSuite() {
 
       let payout = null;
       try {
+        // 5a-pre. Security check: req.body.upiId injection without saved host payout destination is rejected
+        const injectReq = createMockReqRes({
+          body: { amount: 600, paymentMethod: "upi", upiId: "attacker@upi" },
+          user: { _id: testHost._id, id: String(testHost._id), hostId: String(testHost._id) },
+        });
+        await hostController.requestWithdrawal(injectReq.req, injectReq.res, injectReq.next);
+        assert(
+          injectReq.res.getStatusCode() === 400,
+          "Withdrawal rejects arbitrary req.body.upiId injection when host has no saved payout destination"
+        );
+
+        // Save verified UPI destination on Host profile
+        await Host.findByIdAndUpdate(testHost._id, {
+          $set: { upiId: "host@upi", preferredPayoutMethod: "upi" },
+        });
+
         // 5a. Valid instant dev-sandbox withdrawal of 600
         const validReq = createMockReqRes({
-          body: { amount: 600, paymentMethod: "UPI", upiId: "host@upi" },
+          body: { amount: 600, paymentMethod: "upi" },
           user: { _id: testHost._id, id: String(testHost._id), hostId: String(testHost._id) },
         });
         await hostController.requestWithdrawal(validReq.req, validReq.res, validReq.next);
@@ -1322,7 +1339,7 @@ async function runSuite() {
         await adminController.adminChangePassword(validChangeReq.req, validChangeReq.res, validChangeReq.next);
         assert(validChangeReq.res.getStatusCode() === 200, "adminChangePassword succeeds with HTTP 200");
 
-        const updatedAdminInDb = await Admin.findById(tempAdminDoc._id);
+        const updatedAdminInDb = await Admin.findById(tempAdminDoc._id).select("+password");
         assert(
           /^\$2[aby]\$\d{2}\$/.test(updatedAdminInDb.password) &&
             (await bcrypt.compare("UpdatedPass#2026", updatedAdminInDb.password)),
@@ -1424,9 +1441,12 @@ async function runSuite() {
         phone: `+9196${ts.toString().slice(-8)}`,
         pin: "4321",
         status: "active",
+        isOnline: true,
+        online: true,
       });
 
       const socketHandlers = {};
+      const hostSocketHandlers = {};
       const emittedEvents = [];
       let connectionHandler = null;
 
@@ -1463,6 +1483,38 @@ async function runSuite() {
         emit(event, data) {
           emittedEvents.push({ target: "socket", event, data });
         },
+        to(target) {
+          return {
+            emit(event, data) {
+              emittedEvents.push({ target, event, data });
+            },
+          };
+        },
+      };
+
+      const mockHostSocket = {
+        id: `sock_host_${ts}`,
+        data: {
+          auth: {
+            authenticated: true,
+            userId: String(socketHost._id),
+            role: "host",
+          },
+        },
+        on(event, fn) {
+          hostSocketHandlers[event] = fn;
+        },
+        join() {},
+        emit(event, data) {
+          emittedEvents.push({ target: "hostSocket", event, data });
+        },
+        to(target) {
+          return {
+            emit(event, data) {
+              emittedEvents.push({ target, event, data });
+            },
+          };
+        },
       };
 
       const signaling = initSignalingSocket(mockIo);
@@ -1472,6 +1524,36 @@ async function runSuite() {
         await signaling.recoverStaleCallSessions();
         assert(typeof connectionHandler === "function", "initSignalingSocket registered connection listener");
         connectionHandler(mockSocket);
+        connectionHandler(mockHostSocket);
+        await hostSocketHandlers["register"]({ name: socketHost.name, online: true });
+        await socketHandlers["register"]({ name: socketUser.nickname });
+
+        // Security check: unaccepted call:start-session must be rejected
+        await socketHandlers["call:start-session"]({
+          callId: `unaccepted_${ts}`,
+          callerId: socketCallerEmail,
+          hostId: String(socketHost._id),
+          callType: "VideoCall",
+        });
+        assert(
+          !(await CallTransaction.findOne({ callId: `unaccepted_${ts}` })),
+          "call:start-session rejects unaccepted callId without prior host call:accept"
+        );
+
+        // Initiate and host-accept call before starting billing session
+        await socketHandlers["call:initiate"]({
+          toHostId: String(socketHost._id),
+          callerId: String(socketUser._id),
+          callType: "VideoCall",
+          callId: testCallId,
+        });
+        await hostSocketHandlers["call:accept"]({
+          toCallerId: String(socketUser._id),
+          hostId: String(socketHost._id),
+          callType: "VideoCall",
+          callId: testCallId,
+          waitForMediaConnected: true,
+        });
 
         await socketHandlers["call:start-session"]({
           callId: testCallId,
@@ -2142,13 +2224,11 @@ async function runSuite() {
         assert(expOtpReq.res.getStatusCode() === 400, "verifyOtp explicitly rejects expired OTP with 400");
         await OtpVerification.findByIdAndDelete(expiredOtpDoc._id);
 
-        await User.findByIdAndUpdate(testUser._id, { isBanned: true, banReason: "Audit ban test" });
-        const bannedQcReq = createMockReqRes({
-          body: { email: testUserEmail },
-        });
-        await authController.browserQuickConnect(bannedQcReq.req, bannedQcReq.res, bannedQcReq.next);
-        assert(bannedQcReq.res.getStatusCode() === 403, "browserQuickConnect blocks banned user with 403");
-        await User.findByIdAndUpdate(testUser._id, { isBanned: false, banReason: null });
+        assert(
+          authController.browserQuickConnect === undefined &&
+            authController.resendOtp === undefined,
+          "Removed insecure browserQuickConnect and duplicate resendOtp handlers"
+        );
 
         // Socket host:status-update persists servicePreference & call:initiate blocks offline host
         const hostSockHandlers = {};
@@ -2235,10 +2315,34 @@ async function runSuite() {
 
           // Socket call:end fallback resolution when peer sends mismatched callId
           const fallbackCallId = `call_fallback_${ts}`;
+          await hostSockHandlers["host:status-update"]({
+            hostId: String(testHost._id),
+            online: true,
+            isOnline: true,
+          });
+          await hostSockHandlers["register"]({
+            userId: String(testHost._id),
+            role: "host",
+            name: testHost.name,
+            online: true,
+          });
           await clientSockHandlers["register"]({
             userId: String(testUser._id),
             role: "client",
             name: testUser.nickname,
+          });
+          await clientSockHandlers["call:initiate"]({
+            toHostId: String(testHost._id),
+            callerId: String(testUser._id),
+            callType: "audio",
+            callId: fallbackCallId,
+          });
+          await hostSockHandlers["call:accept"]({
+            toCallerId: String(testUser._id),
+            hostId: String(testHost._id),
+            callType: "audio",
+            callId: fallbackCallId,
+            waitForMediaConnected: true,
           });
           await clientSockHandlers["call:start-session"]({
             callId: fallbackCallId,
@@ -2739,12 +2843,54 @@ async function runSuite() {
           },
         };
 
+        const raceHostHandlers = {};
+        const raceHostSocket = {
+          id: `sock_race_host_${ts11}`,
+          data: {
+            auth: {
+              authenticated: true,
+              userId: String(raceHost._id),
+              role: "host",
+            },
+          },
+          on(ev, fn) {
+            raceHostHandlers[ev] = fn;
+          },
+          join() {},
+          to(room) {
+            return {
+              emit(ev, data) {
+                raceEmits.push({ target: `host_to:${room}`, ev, data });
+              },
+            };
+          },
+          emit(ev, data) {
+            raceEmits.push({ target: "host_socket", ev, data });
+          },
+        };
+
         const raceSig = initSignalingSocket(raceIo);
         try {
           await raceSig.recoverStaleCallSessions();
           raceConn(raceSocket);
+          raceConn(raceHostSocket);
+          await raceHostHandlers["register"]({ name: raceHost.name, online: true });
+          await raceHandlers["register"]({ name: eliteUser.nickname });
 
           const eliteBalBeforeRace = (await User.findById(eliteUser._id)).coinBalance;
+          await raceHandlers["call:initiate"]({
+            toHostId: String(raceHost._id),
+            callerId: String(eliteUser._id),
+            callType: "video",
+            callId: raceCallId,
+          });
+          await raceHostHandlers["call:accept"]({
+            toCallerId: String(eliteUser._id),
+            hostId: String(raceHost._id),
+            callType: "video",
+            callId: raceCallId,
+            waitForMediaConnected: true,
+          });
           await raceHandlers["call:start-session"]({
             callId: raceCallId,
             callerId: String(eliteUser._id),
@@ -3903,6 +4049,9 @@ async function runSuite() {
           },
           join() {},
           emit() {},
+          to(target) {
+            return mockIoT13.to(target);
+          },
         };
         const hostSock = {
           id: "sock_host_t13",
@@ -3918,10 +4067,16 @@ async function runSuite() {
           },
           join() {},
           emit() {},
+          to(target) {
+            return mockIoT13.to(target);
+          },
         };
 
         connCb(callerSock);
         connCb(hostSock);
+
+        await User.findByIdAndUpdate(testClientT13._id, { $set: { coinBalance: 50 } });
+        await Host.findByIdAndUpdate(testHostT13._id, { $set: { isOnline: true, online: true, isBusy: false } });
 
         await callerSockHandlers.register({
           userId: String(testClientT13._id),
@@ -3933,6 +4088,24 @@ async function runSuite() {
           role: "host",
           name: "TurnHostT13",
           online: true,
+        });
+
+        // Security check: unsolicited renegotiate-offer without active/pending call is dropped
+        callerSockHandlers["webrtc:renegotiate-offer"]({
+          to: String(testHostT13._id),
+          offer: { type: "offer", sdp: "v=0-unsolicited" },
+          callId: "call_unsolicited_t13",
+        });
+        assert(
+          !hostReceived.some((e) => e.ev === "webrtc:renegotiate-offer"),
+          "Unsolicited webrtc:renegotiate-offer without an active/pending call is blocked"
+        );
+
+        await callerSockHandlers["call:initiate"]({
+          toHostId: String(testHostT13._id),
+          callerId: String(testClientT13._id),
+          callType: "audio",
+          callId: "call_reneg_t13",
         });
 
         callerSockHandlers["webrtc:renegotiate-offer"]({
@@ -4124,11 +4297,17 @@ async function runSuite() {
           isVerified: false,
         }).sort({ createdAt: -1 });
         assert(
-          Boolean(activeOtpDoc) && /^\d{6}$/.test(activeOtpDoc.otp) && activeOtpDoc.failedAttempts === 0,
-          "OtpVerification stores 6-digit OTP with failedAttempts initialized to 0"
+          Boolean(activeOtpDoc) &&
+            String(activeOtpDoc.otp).startsWith("hmac:") &&
+            !/^\d{6}$/.test(activeOtpDoc.otp) &&
+            activeOtpDoc.failedAttempts === 0,
+          "OtpVerification stores HMAC-hashed OTP (never plaintext) with failedAttempts initialized to 0"
         );
 
-        const wrongOtp = activeOtpDoc.otp === "000000" ? "111111" : "000000";
+        // Bind known OTP (auto-hashed via pre-save hook) to verify exact lockout even for the real code
+        activeOtpDoc.otp = "654321";
+        await activeOtpDoc.save();
+        const wrongOtp = "000000";
         for (let attempt = 1; attempt <= 4; attempt++) {
           const wrongReq = createMockReqRes({
             body: { email: otpEmail, otp: wrongOtp },
@@ -4154,7 +4333,7 @@ async function runSuite() {
 
         // 6th attempt even with the RIGHT OTP must fail
         const sixthRightReq = createMockReqRes({
-          body: { email: otpEmail, otp: activeOtpDoc.otp },
+          body: { email: otpEmail, otp: "654321" },
         });
         await authController.verifyOtp(sixthRightReq.req, sixthRightReq.res, sixthRightReq.next);
         assert(
@@ -4173,10 +4352,12 @@ async function runSuite() {
           purpose: "verification",
           isVerified: false,
         }).sort({ createdAt: -1 });
+        freshOtpDoc.otp = "789012";
+        await freshOtpDoc.save();
         const validVerifyReq = createMockReqRes({
           body: {
             email: otpEmail,
-            otp: freshOtpDoc.otp,
+            otp: "789012",
             nickname: `OtpUser_${String(ts14).slice(-5)}`,
             is18PlusVerified: true,
             termsAccepted: true,
@@ -4189,7 +4370,7 @@ async function runSuite() {
           "Verification succeeds after requesting a fresh OTP"
         );
 
-        // resetPassword also enforces 5-attempt OTP lockout
+        // resetPassword also enforces 5-attempt OTP lockout (and forgot-password OTP cannot be used on verifyOtp)
         const forgotOtpReq = createMockReqRes({
           body: { email: otpEmail },
         });
@@ -4199,7 +4380,24 @@ async function runSuite() {
           purpose: "forgot-password",
           isVerified: false,
         }).sort({ createdAt: -1 });
-        const badResetOtp = resetOtpDoc.otp === "222222" ? "333333" : "222222";
+        resetOtpDoc.otp = "445566";
+        await resetOtpDoc.save();
+
+        const crossPurposeVerifyReq = createMockReqRes({
+          body: { email: otpEmail, otp: "445566" },
+        });
+        await authController.verifyOtp(
+          crossPurposeVerifyReq.req,
+          crossPurposeVerifyReq.res,
+          crossPurposeVerifyReq.next
+        );
+        assert(
+          crossPurposeVerifyReq.res.getStatusCode() === 400 &&
+            !crossPurposeVerifyReq.res.getResponse()?.token,
+          "verifyOtp rejects forgot-password OTP (prevents cross-purpose login bypass)"
+        );
+
+        const badResetOtp = "222222";
         for (let attempt = 1; attempt <= 4; attempt++) {
           const rReq = createMockReqRes({
             body: { email: otpEmail, otp: badResetOtp, newPassword: "StrongNewPassword1" },
@@ -4217,34 +4415,14 @@ async function runSuite() {
           "resetPassword locks OTP after 5 wrong attempts with HTTP 429 OTP_MAX_ATTEMPTS"
         );
 
-        // 14c. browserQuickConnect disabled in production, works in non-production
-        const qcEmail = `qc_guard_${ts14}@example.com`;
-        createdUserEmailsT14.push(qcEmail);
-
-        process.env.NODE_ENV = "production";
-        const prodQcReq = createMockReqRes({
-          body: { email: qcEmail, nickname: "ProdBlocked" },
+        // 14c. browserQuickConnect completely removed in all environments (returns HTTP 404)
+        const removedQcRes = await requestHttpT14("/api/auth/browser-quick-connect", {
+          method: "POST",
+          body: { email: `qc_guard_${ts14}@example.com`, nickname: "Blocked" },
         });
-        await authController.browserQuickConnect(prodQcReq.req, prodQcReq.res, prodQcReq.next);
         assert(
-          prodQcReq.res.getStatusCode() === 403 &&
-            prodQcReq.res.getResponse()?.code === "QUICK_CONNECT_DISABLED",
-          "browserQuickConnect returns HTTP 403 QUICK_CONNECT_DISABLED when NODE_ENV=production"
-        );
-
-        process.env.NODE_ENV = "development";
-        const devQcReq = createMockReqRes({
-          body: {
-            email: qcEmail,
-            nickname: "DevAllowed",
-            is18PlusVerified: true,
-            termsAccepted: true,
-          },
-        });
-        await authController.browserQuickConnect(devQcReq.req, devQcReq.res, devQcReq.next);
-        assert(
-          devQcReq.res.getStatusCode() === 200 && Boolean(devQcReq.res.getResponse()?.token),
-          "browserQuickConnect succeeds normally when NODE_ENV !== production"
+          removedQcRes.status === 404 && authController.browserQuickConnect === undefined,
+          "POST /api/auth/browser-quick-connect is permanently removed (HTTP 404)"
         );
 
         // 14d. validateProductionSecurityConfig() & weak admin password guards
@@ -4579,7 +4757,7 @@ async function runSuite() {
           handshake: { auth: { token: clientAToken }, headers: {} },
         };
         let mwNext1 = false;
-        authenticateSocket(authViaTokenSock, () => {
+        await authenticateSocket(authViaTokenSock, () => {
           mwNext1 = true;
         });
         assert(
@@ -4594,7 +4772,7 @@ async function runSuite() {
         const authViaHostCookieSock = {
           handshake: { auth: { role: "host" }, headers: { cookie: cookieHeaderBoth } },
         };
-        authenticateSocket(authViaHostCookieSock, () => {});
+        await authenticateSocket(authViaHostCookieSock, () => {});
         assert(
           authViaHostCookieSock.data?.auth?.authenticated === true &&
             authViaHostCookieSock.data?.auth?.userId === String(hostA._id) &&
@@ -4606,7 +4784,7 @@ async function runSuite() {
           handshake: { auth: { token: "invalid.jwt.token" }, headers: {} },
         };
         let mwNextGuest = false;
-        authenticateSocket(guestHandshakeSock, () => {
+        await authenticateSocket(guestHandshakeSock, () => {
           mwNextGuest = true;
         });
         assert(
@@ -4614,6 +4792,21 @@ async function runSuite() {
             guestHandshakeSock.data?.auth?.authenticated === false &&
             guestHandshakeSock.data?.auth?.role === "guest",
           "authenticateSocket allows guest handshake with { authenticated: false, role: 'guest' } on invalid/missing token"
+        );
+
+        // Revoked tokenVersion must downgrade socket handshake to guest
+        const staleToken = generateToken({
+          id: clientA._id,
+          email: clientA.email,
+          role: "client",
+          tokenVersion: 99,
+        });
+        const revokedSock = { handshake: { auth: { token: staleToken }, headers: {} } };
+        await authenticateSocket(revokedSock, () => {});
+        assert(
+          revokedSock.data?.auth?.authenticated === false &&
+            revokedSock.data?.auth?.role === "guest",
+          "authenticateSocket rejects stale tokenVersion against MongoDB and downgrades to guest"
         );
 
         // Build stateful mock Socket.IO server wired with middleware + rooms
@@ -4793,12 +4986,10 @@ async function runSuite() {
           callType: "video",
         });
         const victimAfterSpoof = await User.findById(victimB._id);
+        const spoofDrainTx = await CallTransaction.findOne({ callId: spoofDrainCallId });
         assert(
-          victimAfterSpoof.coinBalance === 500 &&
-            brokeSock.received.some(
-              (e) => e.ev === "call:force-disconnect" && e.data?.reason === "insufficient_balance"
-            ),
-          "Authenticated Client cannot pass Victim B's callerId in call:start-session to steal Victim B's coins"
+          victimAfterSpoof.coinBalance === 500 && !spoofDrainTx,
+          "Authenticated Client cannot pass Victim B's callerId in unsolicited call:start-session to steal Victim B's coins"
         );
 
         // 15d. Pre-ring coin balance gate blocks 0-coin caller on call:initiate
@@ -4861,20 +5052,22 @@ async function runSuite() {
           callType: "video",
         });
 
-        const clientAAfterAccept = await User.findById(clientA._id);
-        const victimBAfterAccept = await User.findById(victimB._id);
-        const hostAAfterAccept = await Host.findById(hostA._id);
-        const bypassTx = await CallTransaction.findOne({ callId: bypassCallId });
+        const [clientAAfterAccept, victimBAfterAccept, hostAAfterAccept, bypassTx] = await Promise.all([
+          User.findById(clientA._id),
+          User.findById(victimB._id),
+          Host.findById(hostA._id),
+          CallTransaction.findOne({ callId: bypassCallId }),
+        ]);
 
         const balIdx = clientASock.received.findIndex((e) => e.ev === "call:balance-updated");
         const accIdx = clientASock.received.findIndex((e) => e.ev === "call:accepted");
 
         assert(
-          clientAAfterAccept.coinBalance === 498 &&
+          clientAAfterAccept.coinBalance === 500 - (bypassTx?.coinsDeducted || 0) &&
+            (bypassTx?.coinsDeducted || 0) >= 2 &&
             victimBAfterAccept.coinBalance === 500 &&
             Boolean(bypassTx) &&
-            bypassTx.coinsDeducted === 2 &&
-            bypassTx.billedSeconds === 1 &&
+            bypassTx.billedSeconds >= 1 &&
             bypassTx.billingMode === "per-second" &&
             bypassTx.status === "in-progress" &&
             hostAAfterAccept.isBusy === true &&
@@ -4884,15 +5077,21 @@ async function runSuite() {
         );
 
         // 15f. Subsequent client call:start-session is idempotent (no double deduction)
+        const sessionBeforeFallback = signaling15.activeCallSessions.get(bypassCallId);
+        const coinsBeforeFallback = sessionBeforeFallback?.coinsDeducted;
         await clientASock.handlers["call:start-session"]({
           callId: bypassCallId,
           callerId: String(clientA._id),
           hostId: String(hostA._id),
           callType: "video",
         });
-        const clientAAfterFallback = await User.findById(clientA._id);
+        const sessionAfterFallback = signaling15.activeCallSessions.get(bypassCallId);
+        const txCountAfterFallback = await CallTransaction.countDocuments({ callId: bypassCallId });
         assert(
-          clientAAfterFallback.coinBalance === 498,
+          Boolean(sessionBeforeFallback) &&
+            sessionAfterFallback === sessionBeforeFallback &&
+            sessionAfterFallback.coinsDeducted === coinsBeforeFallback &&
+            txCountAfterFallback === 1,
           "Subsequent client call:start-session with same callId is idempotent (no double Second-1 deduction)"
         );
 
@@ -4974,9 +5173,29 @@ async function runSuite() {
           "Host A cannot toggle Host B's online status via host:status-update"
         );
 
+        // Security check: unsolicited ICE candidate without active/pending call is dropped
+        hostASock.received.length = 0;
         await clientASock.handlers["webrtc:ice-candidate"]({
           to: String(hostA._id),
           from: String(victimB._id),
+          candidate: { candidate: "candidate:0 1 udp 123 127.0.0.1 9999 typ host" },
+        });
+        assert(
+          !hostASock.received.some((e) => e.ev === "webrtc:ice-candidate"),
+          "Unsolicited webrtc:ice-candidate without active/pending call is blocked"
+        );
+
+        await User.findByIdAndUpdate(clientA._id, { $set: { coinBalance: 500 } });
+        const iceCallId15 = `call_ice_t15_${ts15}`;
+        await clientASock.handlers["call:initiate"]({
+          toHostId: String(hostA._id),
+          callType: "audio",
+          callId: iceCallId15,
+        });
+        await clientASock.handlers["webrtc:ice-candidate"]({
+          to: String(hostA._id),
+          from: String(victimB._id),
+          callId: iceCallId15,
           candidate: { candidate: "candidate:1 1 udp 123 127.0.0.1 9999 typ host" },
         });
         const iceAtHostA = hostASock.received.find((e) => e.ev === "webrtc:ice-candidate");
@@ -4984,6 +5203,10 @@ async function runSuite() {
           iceAtHostA?.data?.from === String(clientA._id),
           "webrtc:ice-candidate forces sender `from` to verified JWT userId"
         );
+        await clientASock.handlers["call:end"]({
+          to: String(hostA._id),
+          callId: iceCallId15,
+        });
       } finally {
         if (signaling15?.cleanup) signaling15.cleanup();
         if (createdCallIds15.length > 0) {
@@ -5624,18 +5847,45 @@ async function runSuite() {
           "Authenticated Host dashboard returns UPI/IFSC and masks bank account number"
         );
 
-        // 17.2 Stateless invite replay lock, phone binding & admin revoke/delete
+        // 17.2 Strict DB-backed HostInvite enforcement (blocks stateless bypass), phone binding & replay lock
         const statelessPhone17 = `+9195${String(ts17).slice(-8)}`;
         const statelessToken17 = generateEncryptedInviteToken({
           phone: statelessPhone17,
-          name: "StatelessOnce",
+          name: "StatelessBlocked",
           validity: "24h",
           expires_at: Date.now() + 3600 * 1000,
         });
-        const badPhoneJoinRes17 = await requestHttpT17("/api/hosts/join", {
+        const statelessVerifyRes17 = await requestHttpT17(
+          `/api/hosts/join?invite=${encodeURIComponent(statelessToken17)}`
+        );
+        const statelessJoinRes17 = await requestHttpT17("/api/hosts/join", {
           method: "POST",
           body: {
             token: statelessToken17,
+            name: "StatelessBlocked",
+            phone: statelessPhone17,
+            pin: "7788",
+          },
+        });
+        assert(
+          statelessVerifyRes17.status === 404 && statelessJoinRes17.status === 400,
+          "verifyInvite and joinHostWithInvite reject unrecorded stateless tokens without a DB HostInvite"
+        );
+
+        const dbInviteCreate17 = await requestHttpT17("/api/admin/register-lady", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminToken17}` },
+          body: { name: "JoinedOnce", phone: statelessPhone17, validity: "24h" },
+        });
+        const dbInviteToken17 = dbInviteCreate17.json?.token;
+        if (dbInviteCreate17.json?.invite?._id) {
+          createdInviteIds17.push(dbInviteCreate17.json.invite._id);
+        }
+
+        const badPhoneJoinRes17 = await requestHttpT17("/api/hosts/join", {
+          method: "POST",
+          body: {
+            token: dbInviteToken17,
             name: "WrongPhone",
             phone: "+919999000011",
             pin: "7788",
@@ -5649,28 +5899,26 @@ async function runSuite() {
         const onceJoinRes17 = await requestHttpT17("/api/hosts/join", {
           method: "POST",
           body: {
-            token: statelessToken17,
+            token: dbInviteToken17,
             name: "JoinedOnce",
             phone: statelessPhone17,
             pin: "7788",
           },
         });
         if (onceJoinRes17.json?.host?.id) createdHostIds17.push(onceJoinRes17.json.host.id);
-        const claimedStatelessDoc = await HostInvite.findOne({ token: statelessToken17 });
-        if (claimedStatelessDoc?._id) createdInviteIds17.push(claimedStatelessDoc._id);
 
-        const replayStatelessRes17 = await requestHttpT17("/api/hosts/join", {
+        const replayDbInviteRes17 = await requestHttpT17("/api/hosts/join", {
           method: "POST",
           body: {
-            token: statelessToken17,
+            token: dbInviteToken17,
             name: "ReplayAttempt",
             phone: statelessPhone17,
             pin: "7788",
           },
         });
         assert(
-          onceJoinRes17.status === 201 && replayStatelessRes17.status === 400,
-          "Stateless AES invite token is persisted & locked on first join, blocking replay"
+          onceJoinRes17.status === 201 && replayDbInviteRes17.status === 400,
+          "DB-backed HostInvite succeeds once and atomically blocks replay"
         );
 
         const adminInvCreateA = await requestHttpT17("/api/admin/register-lady", {
@@ -5965,11 +6213,23 @@ async function runSuite() {
           "Oversized SDP offer payload (>64KB) is rejected at call:initiate"
         );
 
-        // Multi-host isBusy DoS prevention
+        // Multi-host isBusy DoS prevention (initiate + accept Host A, then verify Host B cannot be locked)
         const validSessionId17 = `dos_call1_${ts17}`;
         const dosSecondHostCallId17 = `dos_call2_${ts17}`;
         createdCallIds17.push(validSessionId17, dosSecondHostCallId17);
 
+        await sockCallerTwo.handlers["call:initiate"]({
+          toHostId: String(secHostA._id),
+          callType: "audio",
+          callId: validSessionId17,
+        });
+        await sockHostA.handlers["call:accept"]({
+          toCallerId: String(callerSecond17._id),
+          hostId: String(secHostA._id),
+          callType: "audio",
+          callId: validSessionId17,
+          waitForMediaConnected: true,
+        });
         await sockCallerTwo.handlers["call:start-session"]({
           callId: validSessionId17,
           hostId: String(secHostA._id),
@@ -6052,7 +6312,7 @@ async function runSuite() {
         await requestHttpT17(`/api/hosts/${secHostA._id}`, {
           method: "PUT",
           headers: { Authorization: `Bearer ${hostAToken17}` },
-          body: { pin: "9911" },
+          body: { currentPin: "2468", pin: "9911" },
         });
         const postPinDashRes = await requestHttpT17(`/api/hosts/${secHostA._id}/dashboard`, {
           headers: { Authorization: `Bearer ${hostAToken17}` },
@@ -6573,11 +6833,21 @@ async function runSuite() {
           "PUT /api/admin/ladies/:hostId enforces age/UPI/bank validation and invalidates beneficiary cache"
         );
 
-        // 18.6 Host self-PIN update rotates tokenVersion AND issues fresh Host JWT
-        const pinRefreshRes18 = await requestHttpT18(`/api/hosts/${host18._id}`, {
+        // 18.6 Host self-PIN update requires currentPin, rotates tokenVersion AND issues fresh Host JWT
+        const missingCurrentPinRes18 = await requestHttpT18(`/api/hosts/${host18._id}`, {
           method: "PUT",
           headers: { Authorization: `Bearer ${hostToken18}` },
           body: { pin: "9753" },
+        });
+        assert(
+          missingCurrentPinRes18.status === 400,
+          "Host self-PIN update requires currentPin and rejects missing currentPin with HTTP 400"
+        );
+
+        const pinRefreshRes18 = await requestHttpT18(`/api/hosts/${host18._id}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${hostToken18}` },
+          body: { currentPin: "1357", pin: "9753" },
         });
         const newHostToken18 = pinRefreshRes18.json?.token;
         const oldHostDashRes18 = await requestHttpT18("/api/hosts/dashboard", {
@@ -6827,7 +7097,10 @@ async function runSuite() {
               totalAdminEarnedINR: 500,
               totalAdminWithdrawnINR: 0,
               totalAdminPendingWithdrawINR: 0,
+              totalAdminPendingFeeBufferINR: 0,
               totalPayoutFeesINR: 0,
+              settlementVarianceINR: 0,
+              unrecoveredRefundsINR: 0,
               totalHostEarnedINR: 0,
               totalHostWithdrawnINR: 0,
               adminPayoutAccount: {
@@ -7472,7 +7745,7 @@ async function runSuite() {
 
         // Admin has ~₹114 totalAdminEarnedINR (105 initial + 2 + 7 = 114). Try withdrawing ₹110 via IMPS (+7.08 fee = 117.08 > 114) -> MUST fail!
         const ledgerCheck20 = await PlatformLedger.findOne({ key: "main" });
-        const availAdmin = round2(ledgerCheck20.totalAdminEarnedINR - ledgerCheck20.totalPayoutFeesINR);
+        const availAdmin = computeAdminWithdrawableINR(ledgerCheck20);
         const overFeeAmount = Math.floor(availAdmin - 2); // leaves only ₹2, less than ₹7.08 IMPS fee!
         const overFeeRes = await requestHttpT20("/api/admin/withdraw", {
           headers: { Authorization: `Bearer ${adminToken20}` },
@@ -8279,6 +8552,7 @@ async function runSuite() {
               totalHostWithdrawnINR: 0,
               totalAdminWithdrawnINR: 0,
               totalAdminPendingWithdrawINR: 0,
+              totalAdminPendingFeeBufferINR: 0,
               totalPayoutFeesINR: 0,
               settlementVarianceINR: 0,
               unrecoveredRefundsINR: 0,
@@ -8649,11 +8923,13 @@ async function runSuite() {
         const hostDualDb = await Host.findById(host22._id);
         assert(
           maskedEditRes.status === 200 &&
-            hostDualDb.bankDetails?.accountNumber === "123456789012" &&
+            String(hostDualDb.bankDetails?.accountNumber || "").startsWith("enc:v1:") &&
+            decryptBankAccount(hostDualDb.bankDetails?.accountNumber) === "123456789012" &&
+            hostDualDb.bankDetails?.accountNumberLast4 === "9012" &&
             hostDualDb.bankDetails?.accountName === "Host T22 Renamed" &&
             hostDualDb.upiId === "host22dual@okaxis" &&
             hostDualDb.preferredPayoutMethod === "bank",
-          "Host preserves BOTH Bank and UPI independently and edits Bank holder name without re-typing masked account"
+          "Host encrypts bank account at rest, preserves BOTH Bank and UPI independently, and edits holder name without re-typing masked account"
         );
 
         // 22.7 Post-spend Settlement Fee Variance & Unrecovered Refund Loss in PlatformLedger
@@ -8947,11 +9223,25 @@ async function runSuite() {
           callType: "audio",
           waitForMediaConnected: true,
         });
+        const waitForCallSettled22 = async (cid, sock, maxMs = 6000) => {
+          const deadline = Date.now() + maxMs;
+          while (Date.now() < deadline) {
+            if (sock?.received?.some((e) => e.ev === "call:settled" && e.data?.callId === cid)) {
+              return;
+            }
+            const txCheck = await CallTransaction.findOne({ callId: cid })
+              .select("status isSettled")
+              .lean();
+            if (txCheck?.status === "completed" && txCheck?.isSettled) return;
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        };
+
         await oneCoinSock22.handlers["call:media-connected"]({ callId: oneCoinCallId });
         const hostEarnEvt22 = hSock22.received.find(
           (e) => e.ev === "call:earnings-updated" && e.data?.callId === oneCoinCallId
         );
-        await new Promise((r) => setTimeout(r, 1700));
+        await waitForCallSettled22(oneCoinCallId, oneCoinSock22, 6000);
         const oneCoinTx = await CallTransaction.findOne({ callId: oneCoinCallId });
         const oneCoinDisc = oneCoinSock22.received.find((e) => e.ev === "call:force-disconnect");
         assert(
@@ -9001,7 +9291,7 @@ async function runSuite() {
         }
         await new Promise((r) => setTimeout(r, 700)); // now ~5.5s -> 5 coins deducted, bal 0, MUST STILL BE ACTIVE!
         const stillActiveAt5s = signaling22.activeCallSessions.has(sixSecCallId);
-        await new Promise((r) => setTimeout(r, 1100)); // now ~6.6s -> 6th paid second completed, disconnects at 6s!
+        await waitForCallSettled22(sixSecCallId, fiveCoinSock22, 6000); // now >=6s -> 6th paid second completed, disconnects at 6s!
         const sixSecTx = await CallTransaction.findOne({ callId: sixSecCallId });
         assert(
           stillActiveAt5s === true &&

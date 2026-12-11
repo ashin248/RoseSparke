@@ -12,7 +12,7 @@ async function apiFetch(endpoint, options = {}) {
   const token = tokenStorage.get();
 
   const headers = {
-    "Content-Type": "application/json",
+    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
     ...options.headers,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };

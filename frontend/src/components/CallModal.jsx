@@ -569,9 +569,6 @@ export default function CallModal({
       isInitiator: true,
       callId: resolvedCallIdRef.current,
       onRemoteStream: (stream, track) => {
-        if (awaitingMediaRef.current && !endedRef.current) {
-          signalMediaConnectedOnce();
-        }
         remoteStreamRef.current = stream;
         const hasLiveVideo = Boolean(
           stream?.getVideoTracks?.().some((t) => t.readyState === "live")
@@ -634,15 +631,19 @@ export default function CallModal({
     });
     webrtcManagerRef.current = webrtc;
     // 3. Signaling Event Handlers
+    const matchesCurrentCallId = (data) => {
+      if (!data?.callId || !resolvedCallIdRef.current) return true;
+      return String(data.callId) === String(resolvedCallIdRef.current);
+    };
     const handleCallAccepted = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       if (data?.answer && webrtcManagerRef.current) {
         webrtcManagerRef.current.handleAnswer(data.answer);
       }
       if (data?.awaitingMedia === true) {
         awaitingMediaRef.current = true;
         const alreadyLive =
-          webrtcManagerRef.current?.pc?.connectionState === "connected" ||
-          Boolean(remoteStreamRef.current);
+          webrtcManagerRef.current?.pc?.connectionState === "connected";
         if (alreadyLive) {
           signalMediaConnectedOnce();
           setCallState("connected");
@@ -667,6 +668,7 @@ export default function CallModal({
       }
     };
     const handleCallRejected = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       triggerHaptic([30, 80, 40]);
       const reasonText = String(data?.reason || "");
       const hostWasBusy =
@@ -677,25 +679,30 @@ export default function CallModal({
       terminateCallRef.current?.(false, { wasHostBusy: hostWasBusy });
     };
     const handleIceCandidate = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       if (data?.candidate && webrtcManagerRef.current) {
         webrtcManagerRef.current.addIceCandidate(data.candidate);
       }
     };
     const handleRenegotiateOffer = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       if (data?.offer && webrtcManagerRef.current) {
         webrtcManagerRef.current.handleRenegotiateOffer(data.offer);
       }
     };
     const handleRenegotiateAnswer = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       if (data?.answer && webrtcManagerRef.current) {
         webrtcManagerRef.current.handleRenegotiateAnswer(data.answer);
       }
     };
-    const handleCallEnded = () => {
+    const handleCallEnded = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       notifyRef.current?.("Host ended the call.", "info");
       terminateCallRef.current?.(false);
     };
     const handleCallUnavailable = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       const msg = data?.message || data?.reason || "The host is unavailable. Please try again later.";
       const hostWasBusy =
         data?.code === "HOST_BUSY" ||
@@ -705,6 +712,7 @@ export default function CallModal({
       terminateCallRef.current?.(false, { wasHostBusy: hostWasBusy });
     };
     const handleForceDisconnect = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       const isBalanceExhausted =
         !data?.reason || data?.reason === "insufficient_balance";
       notifyRef.current?.(
@@ -720,6 +728,7 @@ export default function CallModal({
       terminateCallRef.current?.(isBalanceExhausted);
     };
     const handleBalanceUpdated = (data) => {
+      if (!matchesCurrentCallId(data)) return;
       serverBalanceSyncedRef.current = true;
       if (typeof data?.totalDeducted === "number") {
         totalCoinsDeductedRef.current = data.totalDeducted;
@@ -1349,19 +1358,6 @@ export default function CallModal({
     terminateCallRef.current = terminateCall;
   }, [terminateCall]);
 
-  // Automatic termination when balance exhausts
-
-  useEffect(() => {
-    if (isExhausted && !endedRef.current) {
-      triggerHaptic([30, 80, 40]);
-      const timer = setTimeout(() => {
-        terminateCallRef.current?.(true);
-      }, 1200);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [isExhausted]);
-
   const handleEndCall = () => {
     terminateCall(false);
   };
@@ -1651,7 +1647,7 @@ export default function CallModal({
                 Privacy Protection Active
               </h3>
               <p className="text-xs text-gray-400 mt-1 max-w-xs font-sans">
-                Stream blanked to prevent screen recording. Return to call window to resume.
+                Stream blanked while window is inactive for visual privacy. Return to the call window to resume.
               </p>
             </div>
           )}

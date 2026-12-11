@@ -2,11 +2,9 @@ import { Router } from "express";
 import {
   getAuthStatus,
   register,
-  browserQuickConnect,
   validateEmail,
   sendOtp,
   verifyOtp,
-  resendOtp,
   googleAuth,
   login,
   logout,
@@ -20,17 +18,21 @@ import {
   reportIncident,
   submitGrievance,
 } from "../controllers/authController.js";
-import { requireAuth } from "../middlewares/authMiddleware.js";
+import { requireAuth, requireClient } from "../middlewares/authMiddleware.js";
 import { requireHostOrAdmin } from "../middlewares/adminMiddleware.js";
 import {
   otpSendLimiter,
+  otpEmailBurstLimiter,
   otpVerifyLimiter,
+  otpVerifyIpBurstLimiter,
   otpIpBurstLimiter,
   authLoginLimiter,
+  authIpBurstLimiter,
   financialActionLimiter,
   publicReadLimiter,
   grievanceLimiter,
   nicknameCheckLimiter,
+  accountActionLimiter,
 } from "../middlewares/rateLimiter.js";
 import { getRewards, claimReward } from "../controllers/rewardController.js";
 
@@ -39,25 +41,23 @@ const router = Router();
 // Base auth status endpoint: GET /auth or GET /api/auth
 router.get("/", publicReadLimiter, getAuthStatus);
 
-router.post("/register", authLoginLimiter, register);
-router.post("/browser-quick-connect", authLoginLimiter, browserQuickConnect);
+router.post("/register", authIpBurstLimiter, authLoginLimiter, register);
 router.post("/validate-email", publicReadLimiter, validateEmail);
-router.post("/send-otp", otpIpBurstLimiter, otpSendLimiter, sendOtp);
-router.post("/verify-otp", otpVerifyLimiter, verifyOtp);
-router.post("/resend-otp", otpIpBurstLimiter, otpSendLimiter, resendOtp);
-router.post("/google", authLoginLimiter, googleAuth);
-router.post("/login", authLoginLimiter, login);
-router.post("/logout", logout);
+router.post("/send-otp", otpIpBurstLimiter, otpEmailBurstLimiter, otpSendLimiter, sendOtp);
+router.post("/verify-otp", otpVerifyIpBurstLimiter, otpVerifyLimiter, verifyOtp);
+router.post("/google", authIpBurstLimiter, authLoginLimiter, googleAuth);
+router.post("/login", authIpBurstLimiter, authLoginLimiter, login);
+router.post("/logout", accountActionLimiter, logout);
 router.get("/me", requireAuth, getMe);
 router.get("/call-history", publicReadLimiter, requireAuth, getCallHistory);
-router.put("/profile", requireAuth, updateProfile);
+router.put("/profile", requireAuth, accountActionLimiter, updateProfile);
 router.post("/check-nickname", nicknameCheckLimiter, checkNickname);
-router.post("/forgot-password", otpIpBurstLimiter, otpSendLimiter, forgotPassword);
-router.post("/reset-password", otpVerifyLimiter, resetPassword);
-router.post("/block-user", requireHostOrAdmin, blockUser);
+router.post("/forgot-password", otpIpBurstLimiter, otpEmailBurstLimiter, otpSendLimiter, forgotPassword);
+router.post("/reset-password", otpVerifyIpBurstLimiter, otpVerifyLimiter, resetPassword);
+router.post("/block-user", requireHostOrAdmin, accountActionLimiter, blockUser);
 router.post("/report", requireAuth, financialActionLimiter, reportIncident);
 router.post("/grievance", grievanceLimiter, submitGrievance);
-router.get("/rewards", requireAuth, getRewards);
-router.post("/rewards/:rewardId/claim", requireAuth, financialActionLimiter, claimReward);
+router.get("/rewards", requireClient, getRewards);
+router.post("/rewards/:rewardId/claim", requireClient, financialActionLimiter, claimReward);
 
 export default router;

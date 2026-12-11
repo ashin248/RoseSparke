@@ -19,7 +19,6 @@ const userSchema = new mongoose.Schema(
       sparse: true,
       trim: true,
       uppercase: true,
-      index: true,
     },
     email: {
       type: String,
@@ -27,7 +26,6 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      index: true,
     },
     password: {
       type: String,
@@ -76,6 +74,12 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    // Isolated 0-INR promotional/free coin bucket (never dilutes paid INR-per-coin valuation)
+    freeCoinBalance: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     phone: {
       type: String,
       default: null,
@@ -111,7 +115,7 @@ const userSchema = new mongoose.Schema(
     },
     emailVerified: {
       type: Boolean,
-      default: true,
+      default: false,
     },
     tokenVersion: {
       type: Number,
@@ -145,7 +149,11 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
-    loginHistory: [loginHistoryEntrySchema],
+    loginHistory: {
+      type: [loginHistoryEntrySchema],
+      default: [],
+      select: false,
+    },
     isDeleted: {
       type: Boolean,
       default: false,
@@ -166,6 +174,17 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ isDeleted: 1, role: 1, createdAt: -1 });
+userSchema.index(
+  { nicknameLower: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      isDeleted: false,
+      nicknameLower: { $type: "string", $gt: "" },
+    },
+    name: "uniq_active_nickname_lower",
+  }
+);
 
 /**
  * Generates a collision-checked random 6-digit User ID (RSU-XXXXXX) so total user count cannot be inferred.

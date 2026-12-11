@@ -100,6 +100,14 @@ const callTransactionSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    hostCredited: {
+      type: Boolean,
+      default: false,
+    },
+    ledgerCredited: {
+      type: Boolean,
+      default: false,
+    },
     settledAt: {
       type: Date,
       default: null,
@@ -142,7 +150,7 @@ const callTransactionSchema = new mongoose.Schema(
     },
     endTime: {
       type: Date,
-      default: Date.now,
+      default: null,
     },
   },
   {

@@ -90,6 +90,8 @@ export async function fetchApi(routePath, options = {}) {
     ? routePath
     : `/${routePath}`;
   const fallbackUrl = `http://localhost:5858/api${cleanSuffix}`;
+  // Never replay external/configured HTTPS requests (which may carry Bearer tokens) to plaintext localhost
+  const canUseLocalFallback = isLocalDevHost() && primaryUrl.startsWith("/api");
   const fetchOptions = {
     credentials: "include",
     ...options,
@@ -102,14 +104,14 @@ export async function fetchApi(routePath, options = {}) {
     if (
       res.status === 404 &&
       !contentType.includes("application/json") &&
-      isLocalDevHost() &&
+      canUseLocalFallback &&
       primaryUrl !== fallbackUrl
     ) {
       return await fetch(fallbackUrl, fetchOptions);
     }
     return res;
   } catch (err) {
-    if (isLocalDevHost() && primaryUrl !== fallbackUrl) {
+    if (canUseLocalFallback && primaryUrl !== fallbackUrl) {
       return await fetch(fallbackUrl, fetchOptions);
     }
     throw err;

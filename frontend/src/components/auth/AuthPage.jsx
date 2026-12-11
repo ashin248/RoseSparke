@@ -32,6 +32,10 @@ const isGoogleConfigured = Boolean(
   !GOOGLE_CLIENT_ID.includes("your_google_client_id")
 );
 
+// Google Identity Services is a global window singleton: initialize() must only be called once per client_id.
+let initializedGsiClientId = "";
+let activeGsiCredentialHandler = null;
+
 const getGoogleOriginSupport = () => {
   if (typeof window === "undefined") {
     return { supported: true, origin: "" };
@@ -704,113 +708,134 @@ export default function AuthPage() {
     }
   };
 
-  // Google Identity Services setup (No auto One-Tap prompt; tracks script failure cleanly)
+  // Keep latest Google credential callback without re-initializing the global GSI client
+  const handleGoogleCredentialRef = useRef(null);
+  handleGoogleCredentialRef.current = async (response) => {
+    if (!response?.credential) {
+      setError("Google Sign-In did not return a credential.");
+      return;
+    }
+
+    if (!is18PlusRef.current) {
+      highlightTermsBox();
+      return;
+    }
+
+    if (typeof loginWithGoogle !== "function") {
+      setError("Google Sign-In service is unavailable.");
+      return;
+    }
+
+    const trimmedNick = nicknameRef.current.trim();
+    const currentMode = modeRef.current;
+
+    setError("");
+    setSuccessMsg("");
+    setTermsError(false);
+    setNicknameFieldError("");
+    setIsGoogleLoading(true);
+    triggerHaptic(15);
+
+    try {
+      const res = await loginWithGoogle({
+        credential: response.credential,
+        nickname: currentMode === "register" && trimmedNick ? trimmedNick : undefined,
+        is18PlusVerified: Boolean(is18PlusRef.current),
+        termsAccepted: Boolean(is18PlusRef.current),
+        mode: currentMode,
+      });
+
+      if (res?.success === true) {
+        triggerHaptic([20, 50]);
+        playConnectedSound();
+        navigate(redirectPath, { replace: true });
+        return;
+      }
+
+      // Brand-new Google user needs nickname and/or Terms -> stay in card with 15-min pendingToken!
+      if (res?.requiresProfileSetup && res?.pendingToken) {
+        setMode("register");
+        if (location.pathname !== "/register") {
+          navigate("/register", { replace: true, state: location.state });
+        }
+        setPendingGoogle({
+          pendingToken: res.pendingToken,
+          maskedEmail: res.maskedEmail || "",
+          expiresInSeconds: Number(res.expiresInSeconds) || 900,
+        });
+        setSuccessMsg(
+          res.message ||
+            "Google account verified! Choose your nickname and confirm Terms & Conditions to complete registration."
+        );
+        if (res.needsTerms && !is18PlusRef.current) {
+          setTermsError(true);
+        }
+        setTimeout(() => nicknameInputRef.current?.focus(), 140);
+        return;
+      }
+
+      if (res?.code === "ACCOUNT_ALREADY_EXISTS") {
+        syncModeAndUrl("login", { keepEmail: true, resetStep: true });
+        if (res.email) setEmail(res.email);
+        setError(
+          res.message ||
+            "An account already exists with this Google email. Switched to Sign In."
+        );
+        return;
+      }
+
+      triggerHaptic([25, 45]);
+      setError(
+        res?.message || "Google Sign-In failed. Please try again."
+      );
+    } catch (err) {
+      triggerHaptic([25, 45]);
+      setError(
+        err?.message || "Google Sign-In failed. Please try again."
+      );
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const dispatchCredential = (response) => {
+      handleGoogleCredentialRef.current?.(response);
+    };
+    activeGsiCredentialHandler = dispatchCredential;
+    return () => {
+      if (activeGsiCredentialHandler === dispatchCredential) {
+        activeGsiCredentialHandler = null;
+      }
+    };
+  }, []);
+
+  // Google Identity Services setup (initializes global GSI once per client_id; renders button on details step)
   useEffect(() => {
     if (!canUseGoogleSignIn || pendingGoogle || step !== "details") return undefined;
 
     let cancelled = false;
     let pollTimer = null;
 
-    const handleCredentialResponse = async (response) => {
-      if (!response?.credential) {
-        setError("Google Sign-In did not return a credential.");
-        return;
-      }
-
-      if (!is18PlusRef.current) {
-        highlightTermsBox();
-        return;
-      }
-
-      if (typeof loginWithGoogle !== "function") {
-        setError("Google Sign-In service is unavailable.");
-        return;
-      }
-
-      const trimmedNick = nicknameRef.current.trim();
-      const currentMode = modeRef.current;
-
-      setError("");
-      setSuccessMsg("");
-      setTermsError(false);
-      setNicknameFieldError("");
-      setIsGoogleLoading(true);
-      triggerHaptic(15);
-
-      try {
-        const res = await loginWithGoogle({
-          credential: response.credential,
-          nickname: currentMode === "register" && trimmedNick ? trimmedNick : undefined,
-          is18PlusVerified: Boolean(is18PlusRef.current),
-          termsAccepted: Boolean(is18PlusRef.current),
-          mode: currentMode,
-        });
-
-        if (res?.success === true) {
-          triggerHaptic([20, 50]);
-          playConnectedSound();
-          navigate(redirectPath, { replace: true });
-          return;
-        }
-
-        // Brand-new Google user needs nickname and/or Terms -> stay in card with 15-min pendingToken!
-        if (res?.requiresProfileSetup && res?.pendingToken) {
-          setMode("register");
-          if (location.pathname !== "/register") {
-            navigate("/register", { replace: true, state: location.state });
-          }
-          setPendingGoogle({
-            pendingToken: res.pendingToken,
-            maskedEmail: res.maskedEmail || "",
-            expiresInSeconds: Number(res.expiresInSeconds) || 900,
-          });
-          setSuccessMsg(
-            res.message ||
-              "Google account verified! Choose your nickname and confirm Terms & Conditions to complete registration."
-          );
-          if (res.needsTerms && !is18PlusRef.current) {
-            setTermsError(true);
-          }
-          setTimeout(() => nicknameInputRef.current?.focus(), 140);
-          return;
-        }
-
-        if (res?.code === "ACCOUNT_ALREADY_EXISTS") {
-          syncModeAndUrl("login", { keepEmail: true, resetStep: true });
-          if (res.email) setEmail(res.email);
-          setError(
-            res.message ||
-              "An account already exists with this Google email. Switched to Sign In."
-          );
-          return;
-        }
-
-        triggerHaptic([25, 45]);
-        setError(
-          res?.message || "Google Sign-In failed. Please try again."
-        );
-      } catch (err) {
-        triggerHaptic([25, 45]);
-        setError(
-          err?.message || "Google Sign-In failed. Please try again."
-        );
-      } finally {
-        setIsGoogleLoading(false);
-      }
-    };
-
     const initializeGoogle = () => {
       if (cancelled || !window.google?.accounts?.id) {
         return false;
       }
 
-      window.google.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
-        callback: handleCredentialResponse,
-        auto_select: false,
-        cancel_on_tap_outside: true,
-        ux_mode: "popup",
-      });
+      if (initializedGsiClientId !== GOOGLE_CLIENT_ID) {
+        window.google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: (response) => {
+            if (typeof activeGsiCredentialHandler === "function") {
+              activeGsiCredentialHandler(response);
+            }
+          },
+          auto_select: false,
+          cancel_on_tap_outside: true,
+          ux_mode: "popup",
+        });
+        initializedGsiClientId = GOOGLE_CLIENT_ID;
+      }
 
       if (googleBtnRef.current) {
         googleBtnRef.current.innerHTML = "";
@@ -901,18 +926,7 @@ export default function AuthPage() {
         // Ignore Google cleanup errors.
       }
     };
-  }, [
-    canUseGoogleSignIn,
-    pendingGoogle,
-    step,
-    loginWithGoogle,
-    navigate,
-    redirectPath,
-    location.pathname,
-    location.state,
-    highlightTermsBox,
-    syncModeAndUrl,
-  ]);
+  }, [canUseGoogleSignIn, pendingGoogle, step]);
 
   const handleChangeEmail = () => {
     triggerHaptic(10);

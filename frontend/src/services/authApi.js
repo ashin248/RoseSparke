@@ -57,7 +57,7 @@ async function request(endpoint, options = {}) {
   const token = explicitToken !== undefined ? explicitToken : tokenStorage.get();
 
   const headers = {
-    "Content-Type": "application/json",
+    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
     ...options.headers,
   };
 

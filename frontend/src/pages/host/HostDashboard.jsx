@@ -73,6 +73,8 @@ export function HostDashboard() {
     // PIN
     showChangePinModal,
     setShowChangePinModal,
+    currentPinInput,
+    setCurrentPinInput,
     newPinInput,
     setNewPinInput,
     confirmPinInput,
@@ -393,6 +395,8 @@ export function HostDashboard() {
         onSavePhoto={handleSavePhoto}
         showChangePinModal={showChangePinModal}
         setShowChangePinModal={setShowChangePinModal}
+        currentPinInput={currentPinInput}
+        setCurrentPinInput={setCurrentPinInput}
         newPinInput={newPinInput}
         setNewPinInput={setNewPinInput}
         confirmPinInput={confirmPinInput}

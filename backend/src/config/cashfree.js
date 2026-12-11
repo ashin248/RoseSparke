@@ -204,21 +204,22 @@ export const extractCashfreeFeeDetails = ({
       const charge = round2Local(serviceCharge);
       const tax = round2Local(serviceTax ?? 0);
       const totalFee = round2Local(Math.min(gross, charge + tax));
-      const net =
-        settlementAmt !== null && settlementAmt <= gross
-          ? round2Local(settlementAmt)
-          : round2Local(Math.max(0, gross - totalFee));
+      // Derive net directly from explicit service_charge + service_tax so a pending
+      // settlement_amount: 0 never falsely reconciles as a 100% fee.
+      const net = round2Local(Math.max(0, gross - totalFee));
       return {
         hasExactFee: true,
         serviceChargeINR: charge,
         serviceTaxINR: tax,
-        totalFeeINR: round2Local(Math.max(0, gross - net)),
+        totalFeeINR: totalFee,
         netAmountINR: net,
         feeSource: sourceName,
       };
     }
 
-    if (settlementAmt !== null && gross > 0 && settlementAmt <= gross) {
+    // Only accept settlement_amount-only fallback when positive (settlement_amount: 0
+    // on a paid order indicates unsettled/pending payout rather than a 100% PG fee).
+    if (settlementAmt !== null && gross > 0 && settlementAmt > 0 && settlementAmt <= gross) {
       const net = round2Local(settlementAmt);
       const totalFee = round2Local(Math.max(0, gross - net));
       return {
@@ -242,13 +243,14 @@ export const extractCashfreeFeeDetails = ({
       ? settlementData.data
       : [settlementData];
 
-    // Prefer successful/settled payment records over non-payment rows
-    const orderedRecords = [
-      ...records.filter((r) => String(r?.event_type || "PAYMENT").toUpperCase() === "PAYMENT"),
-      ...records.filter((r) => String(r?.event_type || "PAYMENT").toUpperCase() !== "PAYMENT"),
-    ];
+    // Strictly process PAYMENT / SETTLEMENT rows; never extract payment fees from REFUND/CHARGEBACK/DISPUTE rows.
+    const paymentRecords = records.filter((r) => {
+      if (!r || typeof r !== "object") return false;
+      const evt = String(r.event_type || "").trim().toUpperCase();
+      return !evt || evt === "PAYMENT" || evt === "SETTLEMENT";
+    });
 
-    for (const rec of orderedRecords) {
+    for (const rec of paymentRecords) {
       const extracted = tryExtractFromRecord(rec, "cashfree_settlement_api");
       if (extracted) return extracted;
     }

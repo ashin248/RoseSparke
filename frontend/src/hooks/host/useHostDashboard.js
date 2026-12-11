@@ -247,18 +247,15 @@ export function useHostDashboard() {
           hydrateDashboardCalls(dashRes.recentCalls);
         }
         if (dashRes.host) {
+          const serverOnline = Boolean(dashRes.host.isOnline ?? dashRes.host.online ?? false);
           setCurrentHost?.((prev) =>
             prev && String(prev.id) === String(activeHost.id)
               ? {
                   ...prev,
                   ...dashRes.host,
                   ...dashRes.stats,
-                  online: Boolean(
-                    prev.online ?? prev.isOnline ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
-                  ),
-                  isOnline: Boolean(
-                    prev.isOnline ?? prev.online ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
-                  ),
+                  online: serverOnline,
+                  isOnline: serverOnline,
                   walletBalance: dashRes.host.walletBalance ?? prev.walletBalance,
                 }
               : prev
@@ -319,13 +316,17 @@ export function useHostDashboard() {
     });
   }, [callLedger, callTransactions, serverRecentCalls, activeHost]);
 
-  // Financial Analytics Computations (reconciled with authoritative backend IST stats on reload)
+  // Financial Analytics Computations (aligned to Asia/Kolkata IST day matching backend)
   const todayLedger = useMemo(() => {
-    const todayDateStr = new Date().toDateString();
+    const toIstDateKey = (value) => {
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    };
+    const todayIstKey = toIstDateKey(new Date());
     return mergedLedger.filter((tx) => {
       if (!tx.timestamp) return false;
-      const d = new Date(tx.timestamp);
-      return !Number.isNaN(d.getTime()) && d.toDateString() === todayDateStr;
+      return toIstDateKey(tx.timestamp) === todayIstKey;
     });
   }, [mergedLedger]);
 
@@ -447,6 +448,10 @@ export function useHostDashboard() {
     });
 
     const unsubIce = hostSocket.subscribeIceCandidate((data) => {
+      const currentCallId = activeCallEventRef.current?.callId;
+      if (data?.callId && currentCallId && String(data.callId) !== String(currentCallId)) {
+        return;
+      }
       handleIceCandidateRef.current?.(data.candidate);
     });
 
@@ -454,10 +459,13 @@ export function useHostDashboard() {
       applyEarningsUpdateRef.current?.(data);
     });
 
-    const unsubEnd = hostSocket.subscribeCallEnded(() => {
+    const unsubEnd = hostSocket.subscribeCallEnded((data) => {
       const currentCall = activeCallEventRef.current;
+      if (data?.callId && currentCall?.callId && String(data.callId) !== String(currentCall.callId)) {
+        return;
+      }
       if (currentCall?.status === "connected") {
-        handleEndActiveCallRef.current?.({ fromRemote: true });
+        handleEndActiveCallRef.current?.({ fromRemote: true, reason: data?.reason || null });
       } else if (currentCall?.status === "ringing") {
         cleanupCallWebRTCRef.current?.();
         endIncomingCallRef.current?.(activeHostRef.current?.id);
@@ -468,6 +476,9 @@ export function useHostDashboard() {
 
     const unsubForceDisconnect = hostSocket.subscribeForceDisconnect((data) => {
       const currentCall = activeCallEventRef.current;
+      if (data?.callId && currentCall?.callId && String(data.callId) !== String(currentCall.callId)) {
+        return;
+      }
       if (data?.message) {
         setAvailabilityFeedback({
           message: data.message,
@@ -475,7 +486,7 @@ export function useHostDashboard() {
         });
       }
       if (currentCall?.status === "connected") {
-        handleEndActiveCallRef.current?.({ fromRemote: true });
+        handleEndActiveCallRef.current?.({ fromRemote: true, reason: data?.reason || null });
       } else if (currentCall?.status === "ringing") {
         cleanupCallWebRTCRef.current?.();
         endIncomingCallRef.current?.(activeHostRef.current?.id);
@@ -497,18 +508,15 @@ export function useHostDashboard() {
             hydrateDashboardCalls(dashRes.recentCalls);
           }
           if (dashRes.host) {
+            const serverOnline = Boolean(dashRes.host.isOnline ?? dashRes.host.online ?? false);
             setCurrentHost?.((prev) =>
               prev
                 ? {
                     ...prev,
                     ...dashRes.host,
                     ...dashRes.stats,
-                    online: Boolean(
-                      prev.online ?? prev.isOnline ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
-                    ),
-                    isOnline: Boolean(
-                      prev.isOnline ?? prev.online ?? dashRes.host.isOnline ?? dashRes.host.online ?? false
-                    ),
+                    online: serverOnline,
+                    isOnline: serverOnline,
                     walletBalance: dashRes.host.walletBalance ?? prev.walletBalance,
                   }
                 : dashRes.host
@@ -575,10 +583,8 @@ export function useHostDashboard() {
     const durationHHMMSS = formatDurationHHMMSS(hostCalls.callSeconds);
     const reasonFinal = selectedReportReason || "Harassment or Policy Violation";
 
-    // Notify signaling server immediately so per-second billing stops and caller disconnects
-    hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
+    // Immediately release local media tracks for privacy, record report on backend FIRST, then terminate signaling
     cleanupCallWebRTC();
-    if (endIncomingCall) endIncomingCall(activeHost?.id);
 
     let reportSucceeded = false;
     let reportMessage = "🚨 User reported to Admin moderation team. Your safety is our priority.";
@@ -600,6 +606,9 @@ export function useHostDashboard() {
     } catch (err) {
       reportMessage = `⚠️ Call ended, but report could not be saved: ${err?.message || "Network error."}`;
     }
+
+    hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
+    if (endIncomingCall) endIncomingCall(activeHost?.id);
 
     const incidentLedgerEntry = {
       id: `rep_call_${Date.now()}`,
@@ -673,10 +682,8 @@ export function useHostDashboard() {
     const callerIp = activeCallEvent?.callerIp || "";
     const callerSession = activeCallEvent?.callId || "";
 
-    // Notify signaling server immediately so per-second billing stops and caller disconnects
-    hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
+    // Release local media immediately for host privacy, persist block BEFORE ending signaling (prevents 403 race)
     cleanupCallWebRTC();
-    if (endIncomingCall) endIncomingCall(activeHost?.id);
 
     const blockReasonText = selectedBlockReason || "Inappropriate behavior during call";
 
@@ -689,6 +696,9 @@ export function useHostDashboard() {
         session: callerSession,
       })
       .catch((err) => ({ success: false, message: err?.message }));
+
+    hostSocket.endCall({ to: callerId, callId: activeCallEvent?.callId || null });
+    if (endIncomingCall) endIncomingCall(activeHost?.id);
 
     const blockSucceeded = Boolean(serverBlockRes?.success);
 
@@ -746,6 +756,7 @@ export function useHostDashboard() {
 
   // Security PIN State & Handler
   const [showChangePinModal, setShowChangePinModal] = useState(false);
+  const [currentPinInput, setCurrentPinInput] = useState("");
   const [newPinInput, setNewPinInput] = useState("");
   const [confirmPinInput, setConfirmPinInput] = useState("");
   const [showNewPin, setShowNewPin] = useState(false);
@@ -755,9 +766,15 @@ export function useHostDashboard() {
   const handleChangePinSubmit = useCallback(async (e) => {
     if (e) e.preventDefault();
     setPinChangeError("");
+    const cleanCurrentPin = currentPinInput.trim();
     const cleanPin = newPinInput.trim();
     const cleanConfirm = confirmPinInput.trim();
 
+    if (!cleanCurrentPin) {
+      setPinChangeError("Please enter your current Security PIN.");
+      triggerHaptic(20);
+      return;
+    }
     if (!cleanPin || cleanPin.length < 4 || cleanPin.length > 12) {
       setPinChangeError("Security PIN must be between 4 and 12 characters.");
       triggerHaptic(20);
@@ -775,12 +792,16 @@ export function useHostDashboard() {
 
     triggerHaptic([15, 30]);
     try {
-      const res = await updateHostProfile(activeHost.id, { pin: cleanPin });
+      const res = await updateHostProfile(activeHost.id, {
+        currentPin: cleanCurrentPin,
+        pin: cleanPin,
+      });
       if (res?.success === false) {
         setPinChangeError(res.message || "Failed to update Security PIN.");
         return;
       }
 
+      setCurrentPinInput("");
       setNewPinInput("");
       setConfirmPinInput("");
       setShowChangePinModal(false);
@@ -790,9 +811,10 @@ export function useHostDashboard() {
     } catch (err) {
       setPinChangeError(err?.message || "Failed to update Security PIN.");
     }
-  }, [newPinInput, confirmPinInput, activeHost?.id, updateHostProfile]);
+  }, [currentPinInput, newPinInput, confirmPinInput, activeHost?.id, updateHostProfile]);
 
   const openChangePinModal = useCallback(() => {
+    setCurrentPinInput("");
     setNewPinInput("");
     setConfirmPinInput("");
     setPinChangeError("");
@@ -838,8 +860,8 @@ export function useHostDashboard() {
     }
   }, [photoDraft, activeHost?.id, updateHostProfile, isUploadingHostPhoto]);
 
-  // Safe Logout: terminate any active call, stop camera/mic tracks, set offline, and log out
-  const handleSafeLogout = useCallback(() => {
+  // Safe Logout: terminate any active call, stop camera/mic tracks, await offline status, then log out
+  const handleSafeLogout = useCallback(async () => {
     const currentCall = activeCallEventRef.current;
     if (currentCall?.status === "connected" || currentCall?.status === "ringing") {
       if (currentCall.callerId || currentCall.callId) {
@@ -852,7 +874,7 @@ export function useHostDashboard() {
     }
     cleanupCallWebRTCRef.current?.();
     if (activeHostRef.current?.id) {
-      hostApi
+      await hostApi
         .updateStatus(activeHostRef.current.id, { online: false, isOnline: false })
         .catch(() => {});
     }
@@ -912,6 +934,8 @@ export function useHostDashboard() {
     // PIN
     showChangePinModal,
     setShowChangePinModal,
+    currentPinInput,
+    setCurrentPinInput,
     newPinInput,
     setNewPinInput,
     confirmPinInput,

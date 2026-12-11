@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { round2 } from "../config/pricing.js";
+import { encryptBankAccount, getBankAccountLast4 } from "../utils/cryptoHelper.js";
 
 const platformLedgerSchema = new mongoose.Schema(
   {
@@ -58,6 +59,14 @@ const platformLedgerSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    totalAdminPendingFeeBufferINR: {
+      type: Number,
+      default: 0,
+    },
+    totalManualOfflineDepositsINR: {
+      type: Number,
+      default: 0,
+    },
     settlementVarianceINR: {
       type: Number,
       default: 0,
@@ -69,6 +78,9 @@ const platformLedgerSchema = new mongoose.Schema(
     payoutLiquidityAlert: {
       active: { type: Boolean, default: false },
       message: { type: String, default: "" },
+      payoutId: { type: String, default: null },
+      amountINR: { type: Number, default: 0 },
+      triggeredAt: { type: Date, default: null },
       updatedAt: { type: Date, default: null },
     },
     autoPayoutsPaused: {
@@ -86,6 +98,7 @@ const platformLedgerSchema = new mongoose.Schema(
     adminPayoutAccount: {
       accountName: { type: String, default: "" },
       bankAccount: { type: String, default: "" },
+      bankAccountLast4: { type: String, default: "" },
       ifsc: { type: String, default: "" },
       upiId: { type: String, default: "" },
       preferredMethod: { type: String, enum: ["bank", "upi"], default: "bank" },
@@ -99,19 +112,45 @@ const platformLedgerSchema = new mongoose.Schema(
   }
 );
 
+platformLedgerSchema.pre("save", function encryptAdminBankAccountBeforeSave() {
+  if (
+    this.adminPayoutAccount &&
+    typeof this.adminPayoutAccount.bankAccount === "string"
+  ) {
+    const rawAcc = this.adminPayoutAccount.bankAccount.trim();
+    if (rawAcc) {
+      const last4 = getBankAccountLast4(rawAcc);
+      if (last4) {
+        this.adminPayoutAccount.bankAccountLast4 = last4;
+      }
+      this.adminPayoutAccount.bankAccount = encryptBankAccount(rawAcc);
+    } else {
+      this.adminPayoutAccount.bankAccount = "";
+      this.adminPayoutAccount.bankAccountLast4 = "";
+    }
+  }
+});
+
 export const PlatformLedger = mongoose.model("PlatformLedger", platformLedgerSchema);
 
 export function computeAdminWithdrawableINR(ledger) {
   const earned = Number(ledger?.totalAdminEarnedINR) || 0;
   const withdrawn = Number(ledger?.totalAdminWithdrawnINR) || 0;
   const pending = Number(ledger?.totalAdminPendingWithdrawINR) || 0;
+  const pendingFeeBuffer = Number(ledger?.totalAdminPendingFeeBufferINR) || 0;
   const payoutFees = Number(ledger?.totalPayoutFeesINR) || 0;
   const settlementVariance = Number(ledger?.settlementVarianceINR) || 0;
   const unrecoveredRefunds = Number(ledger?.unrecoveredRefundsINR) || 0;
   return round2(
     Math.max(
       0,
-      earned - withdrawn - pending - payoutFees - settlementVariance - unrecoveredRefunds
+      earned -
+        withdrawn -
+        pending -
+        pendingFeeBuffer -
+        payoutFees -
+        settlementVariance -
+        unrecoveredRefunds
     )
   );
 }
@@ -345,8 +384,9 @@ export async function recordRefundInLedger({
 }
 
 /**
- * Atomically reserves Admin withdrawable balance into totalAdminPendingWithdrawINR.
- * Ensures withdrawable balance covers both the withdrawal amount AND estimated Cashfree transfer fee.
+ * Atomically reserves Admin withdrawable balance into totalAdminPendingWithdrawINR
+ * AND reserves the estimated Cashfree transfer fee buffer in totalAdminPendingFeeBufferINR
+ * so concurrent withdrawals cannot drive Admin equity negative.
  * Returns null if insufficient withdrawable balance.
  */
 export async function reserveAdminWithdrawalINR(amountINR, estimatedFeeINR = 0) {
@@ -367,6 +407,7 @@ export async function reserveAdminWithdrawalINR(amountINR, estimatedFeeINR = 0) 
             $add: [
               { $ifNull: ["$totalAdminWithdrawnINR", 0] },
               { $ifNull: ["$totalAdminPendingWithdrawINR", 0] },
+              { $ifNull: ["$totalAdminPendingFeeBufferINR", 0] },
               { $ifNull: ["$totalPayoutFeesINR", 0] },
               { $ifNull: ["$settlementVarianceINR", 0] },
               { $ifNull: ["$unrecoveredRefundsINR", 0] },
@@ -392,6 +433,12 @@ export async function reserveAdminWithdrawalINR(amountINR, estimatedFeeINR = 0) 
               2,
             ],
           },
+          totalAdminPendingFeeBufferINR: {
+            $round: [
+              { $add: [{ $ifNull: ["$totalAdminPendingFeeBufferINR", 0] }, feeBuffer] },
+              2,
+            ],
+          },
         },
       },
     ],
@@ -400,12 +447,20 @@ export async function reserveAdminWithdrawalINR(amountINR, estimatedFeeINR = 0) 
 }
 
 /**
- * Atomically settles a completed Admin withdrawal: moves amt from pending -> withdrawn
- * and records payoutFeeINR in totalPayoutFeesINR.
+ * Atomically settles a completed Admin withdrawal: moves amt from pending -> withdrawn,
+ * releases the reserved fee buffer, and records actual payoutFeeINR in totalPayoutFeesINR.
  */
-export async function finalizeAdminWithdrawalINR(amountINR, payoutFeeINR = 0) {
+export async function finalizeAdminWithdrawalINR(
+  amountINR,
+  payoutFeeINR = 0,
+  reservedFeeINR = null
+) {
   const amt = round2(Math.max(0, Number(amountINR) || 0));
   const fee = round2(Math.max(0, Number(payoutFeeINR) || 0));
+  const feeRelease =
+    reservedFeeINR !== null && reservedFeeINR !== undefined
+      ? round2(Math.max(0, Number(reservedFeeINR) || 0))
+      : fee;
 
   return PlatformLedger.findOneAndUpdate(
     { key: "main" },
@@ -419,6 +474,17 @@ export async function finalizeAdminWithdrawalINR(amountINR, payoutFeeINR = 0) {
               {
                 $round: [
                   { $subtract: [{ $ifNull: ["$totalAdminPendingWithdrawINR", 0] }, amt] },
+                  2,
+                ],
+              },
+            ],
+          },
+          totalAdminPendingFeeBufferINR: {
+            $max: [
+              0,
+              {
+                $round: [
+                  { $subtract: [{ $ifNull: ["$totalAdminPendingFeeBufferINR", 0] }, feeRelease] },
                   2,
                 ],
               },
@@ -438,11 +504,12 @@ export async function finalizeAdminWithdrawalINR(amountINR, payoutFeeINR = 0) {
 }
 
 /**
- * Atomically releases a failed/reversed/rejected Admin withdrawal reservation.
+ * Atomically releases a failed/reversed/rejected Admin withdrawal reservation and its fee buffer.
  */
-export async function refundAdminWithdrawalINR(amountINR) {
+export async function refundAdminWithdrawalINR(amountINR, reservedFeeINR = 0) {
   const amt = round2(Math.max(0, Number(amountINR) || 0));
-  if (amt <= 0) return getMainLedger();
+  const feeRelease = round2(Math.max(0, Number(reservedFeeINR) || 0));
+  if (amt <= 0 && feeRelease <= 0) return getMainLedger();
 
   return PlatformLedger.findOneAndUpdate(
     { key: "main" },
@@ -456,6 +523,17 @@ export async function refundAdminWithdrawalINR(amountINR) {
               {
                 $round: [
                   { $subtract: [{ $ifNull: ["$totalAdminPendingWithdrawINR", 0] }, amt] },
+                  2,
+                ],
+              },
+            ],
+          },
+          totalAdminPendingFeeBufferINR: {
+            $max: [
+              0,
+              {
+                $round: [
+                  { $subtract: [{ $ifNull: ["$totalAdminPendingFeeBufferINR", 0] }, feeRelease] },
                   2,
                 ],
               },
@@ -495,11 +573,12 @@ export async function recordHostPayoutCompletionInLedger(amountINR, payoutFeeINR
 }
 
 /**
- * Atomically adds a payout transfer fee to PlatformLedger.totalPayoutFeesINR.
+ * Records an admin-authorized offline/manual paid coin deposit so totalNetDepositsINR stays reconciled
+ * with client wallet liabilities.
  */
-export async function recordPayoutFeeInLedger(payoutFeeINR = 0) {
-  const fee = round2(Math.max(0, Number(payoutFeeINR) || 0));
-  if (fee <= 0) return getMainLedger();
+export async function recordManualOfflineDepositInLedger(netAmountINR = 0) {
+  const net = round2(Math.max(0, Number(netAmountINR) || 0));
+  if (net <= 0) return getMainLedger();
 
   return PlatformLedger.findOneAndUpdate(
     { key: "main" },
@@ -507,8 +586,14 @@ export async function recordPayoutFeeInLedger(payoutFeeINR = 0) {
       {
         $set: {
           key: "main",
-          totalPayoutFeesINR: {
-            $round: [{ $add: [{ $ifNull: ["$totalPayoutFeesINR", 0] }, fee] }, 2],
+          totalGrossDepositsINR: {
+            $round: [{ $add: [{ $ifNull: ["$totalGrossDepositsINR", 0] }, net] }, 2],
+          },
+          totalNetDepositsINR: {
+            $round: [{ $add: [{ $ifNull: ["$totalNetDepositsINR", 0] }, net] }, 2],
+          },
+          totalManualOfflineDepositsINR: {
+            $round: [{ $add: [{ $ifNull: ["$totalManualOfflineDepositsINR", 0] }, net] }, 2],
           },
         },
       },
@@ -621,7 +706,13 @@ export async function reverseCompletedAdminWithdrawalInLedger(amountINR = 0) {
 /**
  * Updates or clears the Cashfree Payouts low-liquidity alert banner for Admin.
  */
-export async function setPayoutLiquidityAlert({ active = false, message = "" } = {}) {
+export async function setPayoutLiquidityAlert({
+  active = false,
+  message = "",
+  payoutId = null,
+  amountINR = 0,
+} = {}) {
+  const now = new Date();
   return PlatformLedger.findOneAndUpdate(
     { key: "main" },
     {
@@ -629,7 +720,10 @@ export async function setPayoutLiquidityAlert({ active = false, message = "" } =
         payoutLiquidityAlert: {
           active: Boolean(active),
           message: active ? String(message || "Cashfree Payouts wallet balance is low.").slice(0, 400) : "",
-          updatedAt: new Date(),
+          payoutId: active && payoutId ? String(payoutId) : null,
+          amountINR: active ? round2(Math.max(0, Number(amountINR) || 0)) : 0,
+          triggeredAt: active ? now : null,
+          updatedAt: now,
         },
       },
     },

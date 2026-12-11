@@ -507,7 +507,6 @@ export function useHostWebRTC({
           }
         },
         onRemoteStream: (stream, track) => {
-          notifyMediaConnected();
           remoteCallerStreamRef.current = stream;
           const hasLiveVideo = Boolean(
             stream?.getVideoTracks?.().some((t) => t.readyState === "live")

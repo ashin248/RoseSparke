@@ -1,5 +1,10 @@
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
+import {
+  encryptBankAccount,
+  getBankAccountLast4,
+} from "../utils/cryptoHelper.js";
+import { maskBankAccount } from "../utils/validationHelper.js";
 
 const BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$/;
 
@@ -41,7 +46,6 @@ const hostSchema = new mongoose.Schema(
     phone: {
       type: String,
       required: true,
-      unique: true,
       trim: true,
       index: true,
     },
@@ -130,6 +134,7 @@ const hostSchema = new mongoose.Schema(
     bankDetails: {
       accountName: { type: String, default: "" },
       accountNumber: { type: String, default: "" },
+      accountNumberLast4: { type: String, default: "" },
       ifsc: { type: String, default: "" },
       bankName: { type: String, default: "" },
     },
@@ -189,6 +194,14 @@ const hostSchema = new mongoose.Schema(
 hostSchema.index({ status: 1, isOnline: 1, isBusy: 1 });
 hostSchema.index({ phone: 1, status: 1 });
 hostSchema.index({ isDeleted: 1, status: 1, isOnline: 1 });
+hostSchema.index(
+  { phone: 1, isDeleted: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { isDeleted: false },
+    name: "uniq_active_host_phone",
+  }
+);
 
 // Virtual for id mapped to _id
 hostSchema.virtual("id").get(function () {
@@ -202,8 +215,9 @@ hostSchema.virtual("walletBalance").get(function () {
 hostSchema.virtual("totalEarned").get(function () {
   return this.earningsTotal || 0;
 });
+// Never fall back to personal phone number as UPI handle (prevents PII leakage)
 hostSchema.virtual("gpayNumber").get(function () {
-  return this.upiId || this.phone || "";
+  return this.upiId || "";
 });
 hostSchema.virtual("bankAccount").get(function () {
   return this.bankDetails?.accountNumber || "";
@@ -219,17 +233,50 @@ hostSchema.pre("save", async function () {
       this.pin = await bcrypt.hash(trimmed, 10);
     }
   }
+
+  if (this.bankDetails && typeof this.bankDetails.accountNumber === "string") {
+    const rawAcc = this.bankDetails.accountNumber.trim();
+    if (rawAcc) {
+      const last4 = getBankAccountLast4(rawAcc);
+      if (last4) {
+        this.bankDetails.accountNumberLast4 = last4;
+      }
+      this.bankDetails.accountNumber = encryptBankAccount(rawAcc);
+    } else {
+      this.bankDetails.accountNumber = "";
+      this.bankDetails.accountNumberLast4 = "";
+    }
+  }
 });
 
-const stripPinTransform = (_doc, ret) => {
+const stripSensitiveHostJsonTransform = (_doc, ret) => {
+  delete ret.pin;
+  delete ret.blockedUserIds;
+  delete ret.tokenVersion;
+  delete ret.cashfreeBeneficiaryId;
+  delete ret.cashfreeBeneficiaryHash;
+
+  const rawAcc = ret.bankDetails?.accountNumber || ret.bankAccount || "";
+  const maskedAcc = rawAcc ? maskBankAccount(rawAcc) : "";
+  if (ret.bankDetails && typeof ret.bankDetails === "object") {
+    ret.bankDetails = {
+      ...ret.bankDetails,
+      accountNumber: maskedAcc,
+    };
+  }
+  ret.bankAccount = maskedAcc;
+  return ret;
+};
+
+const stripPinObjectTransform = (_doc, ret) => {
   delete ret.pin;
   delete ret.blockedUserIds;
   delete ret.tokenVersion;
   return ret;
 };
 
-hostSchema.set("toJSON", { virtuals: true, transform: stripPinTransform });
-hostSchema.set("toObject", { virtuals: true, transform: stripPinTransform });
+hostSchema.set("toJSON", { virtuals: true, transform: stripSensitiveHostJsonTransform });
+hostSchema.set("toObject", { virtuals: true, transform: stripPinObjectTransform });
 
 export const Host = mongoose.model("Host", hostSchema);
 export default Host;

@@ -18,6 +18,8 @@ export const callPricing = {
   videoCoinsPerSecond: 0,
   audioMinStartCoins: 1,
   videoMinStartCoins: 2,
+  audioMinCoinsToStart: 1,
+  videoMinCoinsToStart: 2,
   audio3MinCoins: 0,
   video3MinCoins: 0,
   standardPackPriceINR: 0,
@@ -44,11 +46,27 @@ export const callPricing = {
   rewardHostPercentage: 60,
   rewardAdminPercentage: 40,
   cashfreePercentage: 0,
+  cashfreeFeePercentage: 0,
 };
 
 export function applyServerPricingConfig(serverCallPricing) {
   if (!serverCallPricing || typeof serverCallPricing !== "object") return callPricing;
-  Object.assign(callPricing, serverCallPricing, { isHydrated: true });
+  const normalized = {
+    ...serverCallPricing,
+    audioMinStartCoins:
+      serverCallPricing.audioMinStartCoins ?? serverCallPricing.audioMinCoinsToStart ?? callPricing.audioMinStartCoins,
+    videoMinStartCoins:
+      serverCallPricing.videoMinStartCoins ?? serverCallPricing.videoMinCoinsToStart ?? callPricing.videoMinStartCoins,
+    audioMinCoinsToStart:
+      serverCallPricing.audioMinCoinsToStart ?? serverCallPricing.audioMinStartCoins ?? callPricing.audioMinCoinsToStart,
+    videoMinCoinsToStart:
+      serverCallPricing.videoMinCoinsToStart ?? serverCallPricing.videoMinStartCoins ?? callPricing.videoMinCoinsToStart,
+    cashfreePercentage:
+      serverCallPricing.cashfreePercentage ?? serverCallPricing.cashfreeFeePercentage ?? callPricing.cashfreePercentage,
+    cashfreeFeePercentage:
+      serverCallPricing.cashfreeFeePercentage ?? serverCallPricing.cashfreePercentage ?? callPricing.cashfreeFeePercentage,
+  };
+  Object.assign(callPricing, normalized, { isHydrated: true });
   return callPricing;
 }
 
@@ -99,8 +117,8 @@ export function getMinCoinsToStartCall(callType = "voice", customRate = null, cu
   const isVideo = isVideoCallType(callType);
   if (customRate == null) {
     const configuredMin = isVideo
-      ? Number(pricing.videoMinStartCoins)
-      : Number(pricing.audioMinStartCoins);
+      ? Number(pricing.videoMinStartCoins ?? pricing.videoMinCoinsToStart)
+      : Number(pricing.audioMinStartCoins ?? pricing.audioMinCoinsToStart);
     if (Number.isFinite(configuredMin) && configuredMin > 0) {
       return Math.ceil(configuredMin);
     }
@@ -213,7 +231,9 @@ export function calculateCallBilling({
       : ratePerMin > 0
       ? round2((coinsDeducted / ratePerMin) * grossRatePerMin)
       : round2((billedSeconds / 60) * grossRatePerMin);
-  const cashfreeAmount = round2(customerAmount * ((Number(pricing.cashfreePercentage) || 0) / 100));
+  const cashfreeAmount = round2(
+    customerAmount * ((Number(pricing.cashfreePercentage ?? pricing.cashfreeFeePercentage) || 0) / 100)
+  );
   const netAmount = round2(Math.max(0, customerAmount - cashfreeAmount));
 
   const providerAmount = round2(netAmount * ((Number(pricing.providerPercentage) || 0) / 100));

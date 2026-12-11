@@ -127,6 +127,7 @@ export function RoseSparkeProvider({ children }) {
     hosts,
     setHosts,
     setCurrentHost,
+    isAdminAuthenticated: Boolean(adminSession?.isAuthenticated),
   });
 
   // 5. Billing & Wallet Hook

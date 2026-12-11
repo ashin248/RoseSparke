@@ -18,6 +18,14 @@ export const DEFAULT_STUN_SERVERS = [
 ];
 
 const turnCache = new Map();
+let warnedStaticTurnInProd = false;
+
+function redactSecretsFromMessage(err) {
+  return String(err?.message || err || "Unknown error").replace(
+    /(apiKey|token|secret|credential)=[^&\s]+/gi,
+    "$1=[REDACTED]"
+  );
+}
 
 export function clearTurnCache() {
   turnCache.clear();
@@ -110,8 +118,13 @@ export async function resolveIceServers({ userId } = {}) {
     const cacheKey = `cloudflare:${keyId}:${ttlSeconds}`;
     const cached = turnCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
+      const remainingTtlSeconds = Math.max(
+        30,
+        Math.floor((cached.upstreamExpiresAt - Date.now()) / 1000)
+      );
       return {
         ...cached.value,
+        ttlSeconds: remainingTtlSeconds,
         iceTransportPolicy,
       };
     }
@@ -150,13 +163,18 @@ export async function resolveIceServers({ userId } = {}) {
         ttlSeconds,
         iceTransportPolicy,
       };
+      const now = Date.now();
       const cacheMs = Math.max(60, Math.floor(ttlSeconds * 0.75)) * 1000;
-      turnCache.set(cacheKey, { value, expiresAt: Date.now() + cacheMs });
+      turnCache.set(cacheKey, {
+        value,
+        expiresAt: now + cacheMs,
+        upstreamExpiresAt: now + ttlSeconds * 1000,
+      });
       return value;
     } catch (err) {
       console.warn(
         "[WebRTC TURN] Cloudflare TURN resolution failed; falling back to STUN:",
-        err?.message || err
+        redactSecretsFromMessage(err)
       );
       return stunOnlyResult(ttlSeconds);
     }
@@ -169,8 +187,13 @@ export async function resolveIceServers({ userId } = {}) {
     const cacheKey = `metered:${domain}:${ttlSeconds}`;
     const cached = turnCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
+      const remainingTtlSeconds = Math.max(
+        30,
+        Math.floor((cached.upstreamExpiresAt - Date.now()) / 1000)
+      );
       return {
         ...cached.value,
+        ttlSeconds: remainingTtlSeconds,
         iceTransportPolicy,
       };
     }
@@ -202,13 +225,18 @@ export async function resolveIceServers({ userId } = {}) {
         ttlSeconds,
         iceTransportPolicy,
       };
+      const now = Date.now();
       const cacheMs = Math.max(60, Math.floor(ttlSeconds * 0.75)) * 1000;
-      turnCache.set(cacheKey, { value, expiresAt: Date.now() + cacheMs });
+      turnCache.set(cacheKey, {
+        value,
+        expiresAt: now + cacheMs,
+        upstreamExpiresAt: now + ttlSeconds * 1000,
+      });
       return value;
     } catch (err) {
       console.warn(
         "[WebRTC TURN] Metered TURN resolution failed; falling back to STUN:",
-        err?.message || err
+        redactSecretsFromMessage(err)
       );
       return stunOnlyResult(ttlSeconds);
     }
@@ -245,6 +273,12 @@ export async function resolveIceServers({ userId } = {}) {
   }
 
   // provider === "static"
+  if (process.env.NODE_ENV === "production" && !warnedStaticTurnInProd) {
+    warnedStaticTurnInProd = true;
+    console.warn(
+      "[WebRTC TURN Warning] Static TURN credentials are active in production. Prefer short-lived ephemeral TURN providers (Cloudflare, Metered, or Coturn HMAC)."
+    );
+  }
   const staticUrls = parseCommaUrls(process.env.TURN_URLS);
   const staticUsername = String(process.env.TURN_USERNAME || "").trim();
   const staticCredential = String(process.env.TURN_CREDENTIAL || "").trim();

@@ -1,4 +1,5 @@
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_SANITIZE_DEPTH = 20;
 
 const isDangerousKey = (key) =>
   typeof key === "string" &&
@@ -16,9 +17,17 @@ const isPlainOrArray = (value) => {
 
 /**
  * Recursively strips MongoDB NoSQL operator keys ($...), dotted path keys (...),
- * and prototype-pollution keys from objects and arrays while leaving primitives untouched.
+ * and prototype-pollution keys from objects and arrays while guarding against
+ * deeply nested JSON stack-overflow payloads.
  */
-export const sanitizeValue = (value, seen = new WeakSet()) => {
+export const sanitizeValue = (value, seen = new WeakSet(), depth = 0) => {
+  if (depth > MAX_SANITIZE_DEPTH) {
+    const err = new Error("Request payload exceeds maximum nesting depth.");
+    err.status = 400;
+    err.code = "PAYLOAD_TOO_DEEP";
+    throw err;
+  }
+
   if (!isPlainOrArray(value)) {
     return value;
   }
@@ -29,7 +38,7 @@ export const sanitizeValue = (value, seen = new WeakSet()) => {
   seen.add(value);
 
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValue(item, seen));
+    return value.map((item) => sanitizeValue(item, seen, depth + 1));
   }
 
   const sanitized = {};
@@ -37,7 +46,7 @@ export const sanitizeValue = (value, seen = new WeakSet()) => {
     if (isDangerousKey(key)) {
       continue;
     }
-    sanitized[key] = sanitizeValue(value[key], seen);
+    sanitized[key] = sanitizeValue(value[key], seen, depth + 1);
   }
   return sanitized;
 };
@@ -81,10 +90,14 @@ const sanitizeRequestProperty = (req, prop) => {
  * Must be mounted AFTER express.json({ verify }) so req.rawBody stays unmodified for webhook HMACs.
  */
 export const sanitizeRequest = (req, _res, next) => {
-  sanitizeRequestProperty(req, "body");
-  sanitizeRequestProperty(req, "query");
-  sanitizeRequestProperty(req, "params");
-  next();
+  try {
+    sanitizeRequestProperty(req, "body");
+    sanitizeRequestProperty(req, "query");
+    sanitizeRequestProperty(req, "params");
+    next();
+  } catch (err) {
+    next(err);
+  }
 };
 
 export default {

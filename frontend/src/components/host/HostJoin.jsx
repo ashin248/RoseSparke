@@ -193,9 +193,9 @@ export default function HostJoin() {
         typeof invite.phone === "string" ? invite.phone.trim() : "";
       const phoneDigits = rawInvitePhone.replace(/\D/g, "");
       const normalizedInvitePhone =
-        phoneDigits.length > 10 && phoneDigits.startsWith("91")
-          ? phoneDigits.slice(2, 12)
-          : phoneDigits.slice(-10);
+        phoneDigits.length === 12 && phoneDigits.startsWith("91")
+          ? phoneDigits.slice(2)
+          : rawInvitePhone || phoneDigits;
 
       const inviteName =
         typeof invite.nameNote === "string"
@@ -364,8 +364,8 @@ export default function HostJoin() {
     const cleanName = name.trim();
     const rawDigits = phone.replace(/\D/g, "");
     const cleanPhone =
-      rawDigits.length > 10 && rawDigits.startsWith("91")
-        ? rawDigits.slice(2, 12)
+      rawDigits.length === 12 && rawDigits.startsWith("91")
+        ? rawDigits.slice(2)
         : rawDigits;
     const cleanPin = pin.trim();
     const cleanConfirm = confirmPin.trim();
@@ -392,8 +392,8 @@ export default function HostJoin() {
       return;
     }
 
-    if (!/^\d{10}$/.test(cleanPhone)) {
-      setFormError("Please provide a valid 10-digit Mobile Number.");
+    if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+      setFormError("Please provide a valid Mobile Number (10–15 digits).");
       triggerHaptic(20);
       return;
     }
@@ -652,7 +652,7 @@ export default function HostJoin() {
                 </span>
 
                 <p className="text-[11px] text-emerald-200/80 truncate">
-                  Registered for:{" "}
+                  Registering for:{" "}
                   <strong className="text-white font-mono">
                     {phone}
                   </strong>

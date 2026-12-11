@@ -7,9 +7,12 @@ import {
   handleCashfreePayoutWebhook,
   reconcilePendingOrderSettlements,
 } from "../controllers/paymentController.js";
-import { requireAuth } from "../middlewares/authMiddleware.js";
+import { requireClient } from "../middlewares/authMiddleware.js";
 import { requireAdmin } from "../middlewares/adminMiddleware.js";
-import { financialActionLimiter } from "../middlewares/rateLimiter.js";
+import {
+  financialActionLimiter,
+  orderStatusLimiter,
+} from "../middlewares/rateLimiter.js";
 
 const router = Router();
 
@@ -18,9 +21,14 @@ router.post("/webhook", handleCashfreeWebhook);
 router.post("/cashfree-webhook", handleCashfreeWebhook);
 router.post("/payout-webhook", handleCashfreePayoutWebhook);
 
-router.post("/create-order", requireAuth, financialActionLimiter, createPaymentOrder);
-router.post("/verify-payment", requireAuth, financialActionLimiter, verifyPayment);
-router.get("/status/:orderId", requireAuth, checkOrderStatus);
-router.post("/reconcile-settlements", requireAdmin, reconcilePendingOrderSettlements);
+router.post("/create-order", requireClient, financialActionLimiter, createPaymentOrder);
+router.post("/verify-payment", requireClient, financialActionLimiter, verifyPayment);
+router.get("/status/:orderId", requireClient, orderStatusLimiter, checkOrderStatus);
+router.post(
+  "/reconcile-settlements",
+  requireAdmin,
+  financialActionLimiter,
+  reconcilePendingOrderSettlements
+);
 
 export default router;

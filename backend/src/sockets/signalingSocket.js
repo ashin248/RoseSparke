@@ -18,6 +18,7 @@ import {
 import { authenticateSocket } from "./socketAuth.js";
 import {
   DEFAULT_CLIENT_AVATAR,
+  parseStrictBoolean,
   sanitizeSocketAvatarUrl,
 } from "../utils/validationHelper.js";
 
@@ -27,9 +28,39 @@ import {
 const SERVER_INSTANCE_ID =
   process.env.SERVER_INSTANCE_ID || `srv_${process.pid}_${Date.now()}`;
 
-const DB_SYNC_INTERVAL_SECONDS = 1;
+const MAX_SDP_PAYLOAD_BYTES = 65536; // 64KB max SDP offer/answer
+const MAX_ICE_CANDIDATE_BYTES = 8192; // 8KB max ICE candidate
+const MAX_BROADCAST_DATA_URI_LENGTH = 8192; // Avoid 512KB broadcast amplification DoS
+
+const round6 = (value) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const r = Number(n.toFixed(6));
+  return r === 0 ? 0 : r;
+};
+
 const getMediaConnectTimeoutMs = () =>
   Math.max(100, Number(process.env.WEBRTC_MEDIA_CONNECT_TIMEOUT_MS) || 15000);
+
+const isValidSignalingObject = (payload, maxBytes) => {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return false;
+  }
+  try {
+    return JSON.stringify(payload).length <= maxBytes;
+  } catch {
+    return false;
+  }
+};
+
+const sanitizeBroadcastAvatar = (value) => {
+  const sanitized = sanitizeSocketAvatarUrl(value);
+  if (!sanitized) return "";
+  if (sanitized.toLowerCase().startsWith("data:") && sanitized.length > MAX_BROADCAST_DATA_URI_LENGTH) {
+    return "";
+  }
+  return sanitized;
+};
 
 const normalizeSocketServiceFields = (servicePreference, serviceType) => {
   const raw = String(servicePreference ?? serviceType ?? "Both").trim().toLowerCase();
@@ -84,7 +115,7 @@ const getSocketAuth = (socket) => {
 /**
  * Server-Authoritative WebRTC Signaling & Per-Second Call Billing Session Manager
  */
-export const initSignalingSocket = (io) => {
+export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
   if (
     typeof io?.use === "function" &&
     !io.__roseSparkeAuthAttached &&
@@ -95,13 +126,48 @@ export const initSignalingSocket = (io) => {
     io.use(authenticateSocket);
   }
 
-  // Map of userId -> socketId, socketId -> user info, and socketId -> socket instance
-  const userSockets = new Map();
+  // Multi-tab safe tracking: userId -> Set<socketId>, socketId -> user info, socketId -> socket instance
+  const userSocketsMap = new Map();
   const socketUsers = new Map();
   const connectedSockets = new Map();
 
-  // Pending Calls Registry (initiated & ringing, prior to host acceptance)
-  // callId -> { callId, callerId, callerName, callerSocketId, hostId, hostName, callType, createdAt }
+  const addUserSocket = (userId, socketId) => {
+    const key = String(userId);
+    let set = userSocketsMap.get(key);
+    if (!set) {
+      set = new Set();
+      userSocketsMap.set(key, set);
+    }
+    // Re-insert to keep the latest socket as the newest entry
+    set.delete(socketId);
+    set.add(socketId);
+  };
+
+  const removeUserSocket = (userId, socketId) => {
+    const key = String(userId);
+    const set = userSocketsMap.get(key);
+    if (!set) return 0;
+    set.delete(socketId);
+    if (set.size === 0) {
+      userSocketsMap.delete(key);
+      return 0;
+    }
+    return set.size;
+  };
+
+  const getPrimaryUserSocketId = (userId) => {
+    if (!userId) return null;
+    const set = userSocketsMap.get(String(userId));
+    if (!set || set.size === 0) return null;
+    let latest = null;
+    for (const sid of set) {
+      latest = sid;
+    }
+    return latest;
+  };
+
+  // Pending Calls Registry (initiated & ringing OR accepted_awaiting_media)
+  // callId -> { callId, callerId, callerName, callerSocketId, hostId, hostName, hostSocketId, callType, state, createdAt, acceptedAt?, mediaTimeout? }
   const pendingCalls = new Map();
 
   // Server-Authoritative Active Call Sessions & Per-Second Billing Heartbeats
@@ -109,19 +175,27 @@ export const initSignalingSocket = (io) => {
   const activeCallSessions = new Map();
   // callId -> Promise (prevents concurrent start-session / call:accept double deduction)
   const startingCallSessions = new Map();
-  // userId -> callId
+  // callIds that received call:end / disconnect / stopActiveCallSession while starting
+  const cancelledStartingCalls = new Set();
+  // userId -> callId (exclusive concurrency lock per caller & host)
   const userActiveCalls = new Map();
-  // Per-socket sliding-window rate limiting buckets
-  const socketRateBuckets = new Map();
+  // userId -> callId (exclusive startup lock while awaiting DB deduction)
+  const userStartingCalls = new Map();
 
-  const isSocketRateLimited = (socketId, bucket, maxEvents = 20, windowMs = 10000) => {
-    const key = `${socketId}:${bucket}`;
+  // O(1) per-socket rate limiter stored on socket.data (auto-GC'd on disconnect)
+  const isSocketRateLimited = (socket, bucket, maxEvents = 20, windowMs = 10000) => {
+    if (!socket) return false;
+    socket.data = socket.data || {};
+    if (!(socket.data._rateBuckets instanceof Map)) {
+      socket.data._rateBuckets = new Map();
+    }
+    const buckets = socket.data._rateBuckets;
     const now = Date.now();
     const cutoff = now - windowMs;
-    let timestamps = socketRateBuckets.get(key);
+    let timestamps = buckets.get(bucket);
     if (!timestamps) {
       timestamps = [];
-      socketRateBuckets.set(key, timestamps);
+      buckets.set(bucket, timestamps);
     }
     while (timestamps.length > 0 && timestamps[0] < cutoff) {
       timestamps.shift();
@@ -133,6 +207,83 @@ export const initSignalingSocket = (io) => {
     return false;
   };
 
+  const hasAcceptedPendingCallForHost = (hostId, excludeCallId = null) => {
+    const hKey = String(hostId);
+    for (const [cid, entry] of pendingCalls.entries()) {
+      if (
+        entry &&
+        cid !== excludeCallId &&
+        entry.hostId === hKey &&
+        entry.state === "accepted_awaiting_media"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const hasAcceptedPendingCallForCaller = (callerId, excludeCallId = null) => {
+    const cKey = String(callerId);
+    for (const [cid, entry] of pendingCalls.entries()) {
+      if (
+        entry &&
+        cid !== excludeCallId &&
+        entry.callerId === cKey &&
+        entry.state === "accepted_awaiting_media"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /**
+   * Verifies that senderId and targetId are legitimate peers in a shared pending or active call.
+   * Blocks arbitrary cross-user WebRTC SDP/ICE relay injection.
+   */
+  const areCallPeers = (senderId, targetId, callId = null) => {
+    const sId = String(senderId || "");
+    const tId = String(targetId || "");
+    if (!sId || !tId || sId === tId) return false;
+
+    const matchesSession = (sess) => {
+      if (!sess) return false;
+      const callerSet = new Set([sess.callerId, sess.resolvedCallerId].filter(Boolean).map(String));
+      const hostStr = String(sess.hostId || "");
+      return (
+        (callerSet.has(sId) && hostStr === tId) ||
+        (hostStr === sId && callerSet.has(tId))
+      );
+    };
+
+    const matchesPending = (entry) => {
+      if (!entry) return false;
+      return (
+        (entry.callerId === sId && entry.hostId === tId) ||
+        (entry.hostId === sId && entry.callerId === tId)
+      );
+    };
+
+    if (callId) {
+      const cKey = String(callId);
+      if (matchesSession(activeCallSessions.get(cKey))) return true;
+      if (matchesPending(pendingCalls.get(cKey))) return true;
+      return false;
+    }
+
+    const activeCid = userActiveCalls.get(sId);
+    if (activeCid && matchesSession(activeCallSessions.get(activeCid))) {
+      return true;
+    }
+    for (const entry of pendingCalls.values()) {
+      if (matchesPending(entry)) return true;
+    }
+    for (const sess of activeCallSessions.values()) {
+      if (matchesSession(sess)) return true;
+    }
+    return false;
+  };
+
   const cleanupStalePendingCalls = () => {
     const cutoff = Date.now() - 2 * 60 * 1000;
     for (const [id, entry] of pendingCalls.entries()) {
@@ -140,7 +291,12 @@ export const initSignalingSocket = (io) => {
         if (entry?.mediaTimeout) {
           clearTimeout(entry.mediaTimeout);
         }
+        const wasAccepted = entry?.state === "accepted_awaiting_media";
+        const hostId = entry?.hostId;
         pendingCalls.delete(id);
+        if (wasAccepted && hostId) {
+          releaseHostBusyState(hostId);
+        }
       }
     }
   };
@@ -184,9 +340,15 @@ export const initSignalingSocket = (io) => {
   const deleteSessionMappings = (callId, session) => {
     activeCallSessions.delete(callId);
     if (session) {
-      if (session.callerId) userActiveCalls.delete(session.callerId);
-      if (session.resolvedCallerId) userActiveCalls.delete(session.resolvedCallerId);
-      if (session.hostId) userActiveCalls.delete(session.hostId);
+      if (session.callerId && userActiveCalls.get(session.callerId) === callId) {
+        userActiveCalls.delete(session.callerId);
+      }
+      if (session.resolvedCallerId && userActiveCalls.get(session.resolvedCallerId) === callId) {
+        userActiveCalls.delete(session.resolvedCallerId);
+      }
+      if (session.hostId && userActiveCalls.get(session.hostId) === callId) {
+        userActiveCalls.delete(session.hostId);
+      }
     }
   };
 
@@ -217,14 +379,14 @@ export const initSignalingSocket = (io) => {
    * Stale Call Session Recovery Worker:
    * Inspects MongoDB ONLY for genuinely stale/abandoned in-progress calls (never live sessions
    * tracked in `activeCallSessions` or `startingCallSessions`).
-   * - On startup (`isStartup: true`): recovers orphaned calls from the same static SERVER_INSTANCE_ID
-   *   as well as any call with a stale heartbeat (> 90s).
-   * - On periodic interval (`isStartup: false`): ONLY inspects calls whose `lastHeartbeat < staleThreshold`,
-   *   and explicitly skips any call currently active in memory.
    */
   const recoverStaleCallSessions = async ({ isStartup = false } = {}) => {
+    if (mongoose.connection.readyState !== 1) return;
+
     try {
-      const staleThreshold = new Date(Date.now() - 90 * 1000); // 90 seconds without heartbeat
+      const staleWindowMs =
+        isStartup && !process.env.SERVER_INSTANCE_ID ? 15 * 1000 : 90 * 1000;
+      const staleThreshold = new Date(Date.now() - staleWindowMs);
       const query = isStartup
         ? {
             status: "in-progress",
@@ -256,7 +418,6 @@ export const initSignalingSocket = (io) => {
 
       for (const session of trulyStale) {
         try {
-          // Double-check live memory registry right before settling
           if (
             activeCallSessions.has(String(session.callId)) ||
             startingCallSessions.has(String(session.callId))
@@ -296,7 +457,9 @@ export const initSignalingSocket = (io) => {
           const coinsDeducted = Math.max(0, Number(session.coinsDeducted) || 0);
           const rewardCoinsDeducted = Math.max(0, Number(session.rewardCoinsDeducted) || 0);
           const paidCoinsDeducted =
-            session.paidCoinsDeducted !== undefined && session.paidCoinsDeducted !== null
+            session.paidCoinsDeducted !== undefined &&
+            session.paidCoinsDeducted !== null &&
+            (session.paidCoinsDeducted > 0 || rewardCoinsDeducted > 0 || paidNetSpentINR <= 0)
               ? Math.max(0, Number(session.paidCoinsDeducted) || 0)
               : Math.max(0, coinsDeducted - rewardCoinsDeducted);
 
@@ -340,19 +503,23 @@ export const initSignalingSocket = (io) => {
     }
   };
 
-  // Run initial crash recovery upon startup
-  recoverStaleCallSessions({ isStartup: true });
+  // Only auto-run startup crash recovery if DB is already connected and caller did not defer
+  if (!deferRecovery && mongoose.connection.readyState === 1) {
+    recoverStaleCallSessions({ isStartup: true });
+  }
 
   // Periodic stale-call recovery interval every 60 seconds (never touches live activeCallSessions)
   const recoveryInterval = setInterval(() => {
     cleanupStalePendingCalls();
     recoverStaleCallSessions({ isStartup: false });
   }, 60000);
+  recoveryInterval.unref?.();
 
   /**
    * Finalizes a per-second call session: stops heartbeat, awaits any in-flight tick,
-   * deducts exact final delta seconds, settles Paid (70/25/5) + Reward (60/40/0) split once,
-   * updates Host earnings + PlatformLedger + Reward, and emits `call:settled`.
+   * deducts exact affordable final delta seconds (never stripping unspendable leftover coins),
+   * settles Paid (70/25/5) + Reward (60/40/0) split once, updates Host earnings + PlatformLedger + Reward,
+   * and emits `call:settled`.
    */
   const finalizeCallSession = async (
     session,
@@ -369,8 +536,7 @@ export const initSignalingSocket = (io) => {
         session.timer = null;
       }
 
-      // Wait for any in-flight per-second DB tick to complete before computing final delta
-      // (skip when called from inside the tick itself to prevent self-await deadlock)
+      // Wait for any in-flight per-second DB tick (including its awaited heartbeat update) to complete
       if (!fromTick && session.tickPromise) {
         await session.tickPromise.catch(() => {});
       }
@@ -391,28 +557,47 @@ export const initSignalingSocket = (io) => {
         // Proceed with cached session identifiers
       }
 
-      // Deduct exact remaining delta coins for elapsed seconds since last DB sync
-      if (!skipFinalDeduction && callerUser?._id) {
-        const callTypeKey = session.callType === "video" ? "video" : "voice";
-        const targetTotalCoins = getCallCoinsForSeconds(callTypeKey, elapsedSeconds);
-        const remainingDelta = Math.max(0, targetTotalCoins - (session.coinsDeducted || 0));
+      // Check if REST already settled this call BEFORE deducting any additional delta coins!
+      const alreadySettledTx = await CallTransaction.findOne({
+        callId: session.callId,
+        isSettled: true,
+      })
+        .select("_id isSettled")
+        .lean()
+        .catch(() => null);
 
-        if (remainingDelta > 0) {
+      if (!alreadySettledTx && !skipFinalDeduction && callerUser?._id) {
+        const callTypeKey = session.callType === "video" ? "video" : "voice";
+        const currentCoins = Math.max(0, Number(callerUser.coinBalance) || 0);
+        const alreadyDeducted = session.coinsDeducted || 0;
+        const maxTotalAffordableSeconds = getMaxSecondsForCoins(
+          alreadyDeducted + currentCoins,
+          callTypeKey
+        );
+        const billableTargetSeconds = Math.min(
+          elapsedSeconds,
+          Math.max(session.billedSeconds || 1, maxTotalAffordableSeconds)
+        );
+        const targetTotalCoins = getCallCoinsForSeconds(callTypeKey, billableTargetSeconds);
+        const remainingDelta = Math.max(0, targetTotalCoins - alreadyDeducted);
+
+        if (remainingDelta > 0 && currentCoins >= remainingDelta) {
           try {
             const finalDed = await deductUserCoinsAndNetValue(callerUser._id, remainingDelta, {
-              allowPartial: true,
+              allowPartial: false,
+              highPrecision: true,
             });
             if (finalDed.ok && finalDed.coinsDeducted > 0) {
               session.coinsDeducted += finalDed.coinsDeducted;
               session.paidCoinsDeducted += finalDed.paidCoinsDeducted || 0;
               session.rewardCoinsDeducted += finalDed.rewardCoinsDeducted || 0;
-              session.paidNetSpentINR = round2(
+              session.paidNetSpentINR = round6(
                 (session.paidNetSpentINR || 0) + (finalDed.paidNetSpentINR || 0)
               );
-              session.rewardNetSpentINR = round2(
+              session.rewardNetSpentINR = round6(
                 (session.rewardNetSpentINR || 0) + (finalDed.rewardNetSpentINR || 0)
               );
-              session.netSpentINR = round2(
+              session.netSpentINR = round6(
                 (session.paidNetSpentINR || 0) + (session.rewardNetSpentINR || 0)
               );
               session.estimatedRemainingCoins = finalDed.currentBalance;
@@ -430,9 +615,12 @@ export const initSignalingSocket = (io) => {
 
       const durationSeconds = Math.max(1, session.billedSeconds || elapsedSeconds);
       const billedMinutes = Number((durationSeconds / 60).toFixed(2));
+      const finalPaidNetINR = round2(session.paidNetSpentINR || 0);
+      const finalRewardNetINR = round2(session.rewardNetSpentINR || 0);
+      const finalTotalNetINR = round2(finalPaidNetINR + finalRewardNetINR);
 
       console.log(
-        `[Finalize Call Session] ID: ${session.callId} | Duration: ${durationSeconds}s | Coins: ${session.coinsDeducted} (paid:${session.paidCoinsDeducted || 0}, reward:${session.rewardCoinsDeducted || 0}) | NetINR: ${session.netSpentINR || 0} (paid:${session.paidNetSpentINR || 0}, reward:${session.rewardNetSpentINR || 0}) | Reason: ${endReason}`
+        `[Finalize Call Session] ID: ${session.callId} | Duration: ${durationSeconds}s | Coins: ${session.coinsDeducted} (paid:${session.paidCoinsDeducted || 0}, reward:${session.rewardCoinsDeducted || 0}) | NetINR: ${finalTotalNetINR} (paid:${finalPaidNetINR}, reward:${finalRewardNetINR}) | Reason: ${endReason}`
       );
 
       try {
@@ -452,9 +640,9 @@ export const initSignalingSocket = (io) => {
           coinsDeducted: session.coinsDeducted || 0,
           paidCoinsDeducted: session.paidCoinsDeducted || 0,
           rewardCoinsDeducted: session.rewardCoinsDeducted || 0,
-          netSpentINR: session.netSpentINR || 0,
-          paidNetSpentINR: session.paidNetSpentINR || 0,
-          rewardNetSpentINR: session.rewardNetSpentINR || 0,
+          netSpentINR: finalTotalNetINR,
+          paidNetSpentINR: finalPaidNetINR,
+          rewardNetSpentINR: finalRewardNetINR,
           status: "completed",
           settledBy: "socket",
           io,
@@ -487,9 +675,11 @@ export const initSignalingSocket = (io) => {
 
   /**
    * Starts a server-authoritative per-second call session:
+   * - Enforces exclusive caller & host concurrency locks
    * - Validates balance for at least 1 second (1 audio coin / 2 video coins)
-   * - Deducts Second 1 atomically (reward bucket first, then paid bucket)
-   * - Persists CallTransaction, marks host busy, and starts 1-second precision billing tick
+   * - Deducts Second 1 atomically (reward -> free -> paid)
+   * - Persists CallTransaction via create() (never overwrites historic settled CallTransactions)
+   * - Guards against cancellation mid-startup (`cancelledStartingCalls`)
    */
   const startAuthoritativeCallSession = async ({
     callId,
@@ -501,6 +691,7 @@ export const initSignalingSocket = (io) => {
     callerSocket = null,
     callerSocketId = null,
     hostSocket = null,
+    hostSocketId = null,
   }) => {
     if (!callId || !callerId || !hostId) {
       return { started: false, blocked: true, reason: "invalid_parameters" };
@@ -513,6 +704,25 @@ export const initSignalingSocket = (io) => {
     if (startingCallSessions.has(normalizedCallId)) {
       return startingCallSessions.get(normalizedCallId);
     }
+
+    const hostKey = String(hostId);
+    const initialCallerKey = String(callerId);
+
+    // Exclusive per-host and per-caller concurrency locks prevent overlapping sessions
+    const existingHostCall = userActiveCalls.get(hostKey) || userStartingCalls.get(hostKey);
+    if (existingHostCall && existingHostCall !== normalizedCallId) {
+      return { started: false, blocked: true, reason: "host_busy" };
+    }
+    const existingCallerCall =
+      userActiveCalls.get(initialCallerKey) || userStartingCalls.get(initialCallerKey);
+    if (existingCallerCall && existingCallerCall !== normalizedCallId) {
+      return { started: false, blocked: true, reason: "caller_busy" };
+    }
+
+    userStartingCalls.set(hostKey, normalizedCallId);
+    userStartingCalls.set(initialCallerKey, normalizedCallId);
+
+    let lockedResolvedCallerId = null;
 
     const startPromise = (async () => {
       if (activeCallSessions.has(normalizedCallId)) {
@@ -539,9 +749,24 @@ export const initSignalingSocket = (io) => {
       const activeCallerSocketId =
         callerSocket?.id ||
         callerSocketId ||
-        userSockets.get(resolvedCallerId) ||
-        userSockets.get(socketCallerId) ||
+        getPrimaryUserSocketId(resolvedCallerId) ||
+        getPrimaryUserSocketId(socketCallerId) ||
         null;
+      const activeHostSocketId =
+        hostSocket?.id ||
+        hostSocketId ||
+        getPrimaryUserSocketId(hostKey) ||
+        null;
+
+      if (resolvedCallerId !== initialCallerKey) {
+        const existingResolvedCall =
+          userActiveCalls.get(resolvedCallerId) || userStartingCalls.get(resolvedCallerId);
+        if (existingResolvedCall && existingResolvedCall !== normalizedCallId) {
+          return { started: false, blocked: true, reason: "caller_busy" };
+        }
+        userStartingCalls.set(resolvedCallerId, normalizedCallId);
+        lockedResolvedCallerId = resolvedCallerId;
+      }
 
       const emitToCaller = (event, payload) => {
         if (callerSocket) {
@@ -588,23 +813,29 @@ export const initSignalingSocket = (io) => {
       };
 
       const emitToHost = (event, payload) => {
-        const targetHostSocketId = userSockets.get(String(hostId)) || hostSocket?.id || null;
+        const targetHostSocketId = activeHostSocketId || getPrimaryUserSocketId(hostKey);
         if (targetHostSocketId) {
           io.to(targetHostSocketId).emit(event, payload);
         } else if (hostSocket) {
           hostSocket.emit(event, payload);
         } else {
-          io.to(`user:${hostId}`).emit(event, payload);
+          io.to(`user:${hostKey}`).emit(event, payload);
         }
       };
 
+      if (cancelledStartingCalls.has(normalizedCallId)) {
+        return { started: false, blocked: true, reason: "cancelled_during_startup" };
+      }
+
       if (!user) {
         emitToCaller("call:force-disconnect", {
+          callId: normalizedCallId,
           reason: "insufficient_balance",
           message: "Insufficient coin balance to start this call.",
           currentBalance: 0,
         });
         emitToHost("call:force-disconnect", {
+          callId: normalizedCallId,
           reason: "caller_insufficient_balance",
           message: "Caller has insufficient coins. Call ended.",
         });
@@ -614,12 +845,14 @@ export const initSignalingSocket = (io) => {
       if (user.isBanned || user.isDeleted || user.isWalletFrozen) {
         const isFrozen = Boolean(user.isWalletFrozen && !user.isBanned && !user.isDeleted);
         emitToCaller("call:force-disconnect", {
+          callId: normalizedCallId,
           reason: isFrozen ? "wallet_frozen" : "account_banned",
           message: isFrozen
             ? "Your wallet is temporarily frozen by moderation. Contact support."
             : "Your account is restricted and cannot continue calls.",
         });
         emitToHost("call:force-disconnect", {
+          callId: normalizedCallId,
           reason: "caller_restricted",
           message: "Caller account is restricted. Call ended.",
         });
@@ -636,36 +869,78 @@ export const initSignalingSocket = (io) => {
         );
 
         emitToCaller("call:force-disconnect", {
+          callId: normalizedCallId,
           reason: "insufficient_balance",
           message: "Insufficient coin balance to start this call.",
           currentBalance: user.coinBalance,
         });
         emitToHost("call:force-disconnect", {
+          callId: normalizedCallId,
           reason: "caller_insufficient_balance",
           message: "Caller has insufficient coins. Call ended.",
         });
         return { started: false, blocked: true, reason: "insufficient_balance" };
       }
 
-      // Deduct Second 1 atomically (reward coins first, then paid coins) on the server
-      const deduction = await deductUserCoinsAndNetValue(user._id, firstSecondCoins, {
-        allowPartial: false,
-      });
+      // Guard against replay/overwrite of an existing CallTransaction BEFORE deducting any coins
+      const existingTx = await CallTransaction.exists({ callId: normalizedCallId }).catch(() => null);
+      if (existingTx) {
+        console.warn(`[Call Session Blocked] Duplicate callId rejected: ${normalizedCallId}`);
+        emitToCaller("call:force-disconnect", {
+          callId: normalizedCallId,
+          reason: "duplicate_call_id",
+          message: "Call session ID already exists. Please initiate a new call.",
+        });
+        return { started: false, blocked: true, reason: "duplicate_call_id" };
+      }
 
-      if (!deduction.ok && deduction.insufficientBalance) {
+      // Deduct Second 1 atomically (reward -> free -> paid) with high-precision INR tracking
+      let deduction;
+      try {
+        deduction = await deductUserCoinsAndNetValue(user._id, firstSecondCoins, {
+          allowPartial: false,
+          highPrecision: true,
+        });
+      } catch (dedErr) {
+        console.error("[Call Session Start] Atomic wallet deduction failed:", dedErr.message);
+        emitToCaller("call:force-disconnect", {
+          callId: normalizedCallId,
+          reason: "billing_error",
+          message: "Unable to verify wallet balance right now. Please try again.",
+        });
+        emitToHost("call:force-disconnect", {
+          callId: normalizedCallId,
+          reason: "billing_error",
+          message: "Call could not start due to a wallet verification error.",
+        });
+        return { started: false, blocked: true, reason: "billing_error" };
+      }
+
+      if (!deduction.ok) {
+        const failReason = deduction.blocked
+          ? deduction.reason || "account_banned"
+          : "insufficient_balance";
         console.warn(
-          `[Call Session Blocked] Caller ${callerId} failed atomic second-1 deduction (${deduction.currentBalance} < ${firstSecondCoins})`
+          `[Call Session Blocked] Caller ${callerId} failed atomic second-1 deduction (${failReason})`
         );
         emitToCaller("call:force-disconnect", {
-          reason: "insufficient_balance",
-          message: "Insufficient coin balance to start this call.",
+          callId: normalizedCallId,
+          reason: failReason,
+          message:
+            failReason === "insufficient_balance"
+              ? "Insufficient coin balance to start this call."
+              : "Your account or wallet is restricted.",
           currentBalance: deduction.currentBalance,
         });
         emitToHost("call:force-disconnect", {
-          reason: "caller_insufficient_balance",
-          message: "Caller has insufficient coins. Call ended.",
+          callId: normalizedCallId,
+          reason:
+            failReason === "insufficient_balance"
+              ? "caller_insufficient_balance"
+              : "caller_restricted",
+          message: "Caller cannot proceed with this call.",
         });
-        return { started: false, blocked: true, reason: "insufficient_balance" };
+        return { started: false, blocked: true, reason: failReason };
       }
 
       const startMs = Date.now();
@@ -678,8 +953,8 @@ export const initSignalingSocket = (io) => {
       const remainingSeconds = getMaxSecondsForCoins(deduction.currentBalance, callTypeKey);
 
       const initialSplit = calculateCombinedCallSplit({
-        paidNetSpentINR,
-        rewardNetSpentINR,
+        paidNetSpentINR: round2(paidNetSpentINR),
+        rewardNetSpentINR: round2(rewardNetSpentINR),
       });
 
       const initBalancePayload = {
@@ -693,10 +968,10 @@ export const initSignalingSocket = (io) => {
         minuteIndex: 1,
         coinsDeducted,
         totalDeducted: coinsDeducted,
-        minuteNetINR: netSpentINR,
-        totalNetSpentINR: netSpentINR,
-        paidNetSpentINR,
-        rewardNetSpentINR,
+        minuteNetINR: round2(netSpentINR),
+        totalNetSpentINR: round2(netSpentINR),
+        paidNetSpentINR: round2(paidNetSpentINR),
+        rewardNetSpentINR: round2(rewardNetSpentINR),
         hostEarningsRupees: initialSplit.hostEarningsRupees,
         adminCommissionRupees: initialSplit.adminCommissionRupees,
         rewardsRupees: initialSplit.rewardsRupees,
@@ -719,26 +994,8 @@ export const initSignalingSocket = (io) => {
         deduction.currentBalance < nextSec2Needed ? 1 : null;
 
       console.log(
-        `[Call Session] Per-second billing started: ${coinsDeducted} coin(s) (₹${netSpentINR} net) deducted for 1s. Remaining: ${deduction.currentBalance} coins (~${remainingSeconds}s)`
+        `[Call Session] Per-second billing started: ${coinsDeducted} coin(s) (₹${round2(netSpentINR)} net) deducted for 1s. Remaining: ${deduction.currentBalance} coins (~${remainingSeconds}s)`
       );
-
-      // Mark host as busy in DB and broadcast
-      try {
-        if (mongoose.isValidObjectId(hostId)) {
-          await Host.findByIdAndUpdate(hostId, {
-            isBusy: true,
-            currentCallWith: resolvedCallerId,
-          });
-        }
-      } catch {}
-
-      io.emit("host:status-changed", {
-        userId: String(hostId),
-        hostId: String(hostId),
-        online: true,
-        isOnline: true,
-        isBusy: true,
-      });
 
       // Construct server active call session
       const session = {
@@ -746,8 +1003,10 @@ export const initSignalingSocket = (io) => {
         callerId: socketCallerId,
         resolvedCallerId,
         callerName: resolvedCallerName,
-        hostId: String(hostId),
+        callerSocketId: activeCallerSocketId,
+        hostId: hostKey,
         hostName,
+        hostSocketId: activeHostSocketId,
         callType: isVideo ? "video" : "audio",
         callTypeKey,
         ratePerMin,
@@ -770,50 +1029,87 @@ export const initSignalingSocket = (io) => {
         timer: null,
       };
 
-      // Persist active call session to MongoDB for crash recovery
-      try {
-        const initialRate =
-          coinsDeducted > 0
-            ? Number((initialSplit.netSpentINR / coinsDeducted).toFixed(6))
-            : 0;
+      // Persist active call session strictly via create() (never overwrite historical CallTransaction)
+      const initialRate =
+        coinsDeducted > 0
+          ? Number((initialSplit.netSpentINR / coinsDeducted).toFixed(6))
+          : 0;
 
-        await CallTransaction.findOneAndUpdate(
-          { callId: normalizedCallId },
-          {
-            $set: {
-              callerId: resolvedCallerId,
-              callerName: resolvedCallerName,
-              hostId: String(hostId),
-              hostName: hostName || "Host",
-              callType: session.callType,
-              durationSeconds: 1,
-              billedSeconds: 1,
-              billedMinutes: Number((1 / 60).toFixed(2)),
-              billingMode: "per-second",
-              coinsDeducted,
-              paidCoinsDeducted,
-              rewardCoinsDeducted,
-              paidNetBilledRupees: initialSplit.paidNetSpentINR,
-              rewardNetBilledRupees: initialSplit.rewardNetSpentINR,
-              netBilledRupees: initialSplit.netSpentINR,
-              totalBilledRupees: initialSplit.netSpentINR,
-              effectiveCoinRateINR: initialRate,
-              hostEarningsRupees: initialSplit.hostEarningsRupees,
-              adminCommissionRupees: initialSplit.adminCommissionRupees,
-              rewardsRupees: initialSplit.rewardsRupees,
-              gatewayRupees: 0,
-              isSettled: false,
-              status: "in-progress",
-              serverInstanceId: SERVER_INSTANCE_ID,
-              lastHeartbeat: new Date(),
-              startTime: new Date(startMs),
-            },
-          },
-          { upsert: true, new: true }
-        );
+      try {
+        await CallTransaction.create({
+          callId: normalizedCallId,
+          callerId: resolvedCallerId,
+          callerName: resolvedCallerName,
+          hostId: hostKey,
+          hostName: hostName || "Host",
+          callType: session.callType,
+          durationSeconds: 1,
+          billedSeconds: 1,
+          billedMinutes: Number((1 / 60).toFixed(2)),
+          billingMode: "per-second",
+          coinsDeducted,
+          paidCoinsDeducted,
+          rewardCoinsDeducted,
+          paidNetBilledRupees: initialSplit.paidNetSpentINR,
+          rewardNetBilledRupees: initialSplit.rewardNetSpentINR,
+          netBilledRupees: initialSplit.netSpentINR,
+          totalBilledRupees: initialSplit.netSpentINR,
+          effectiveCoinRateINR: initialRate,
+          hostEarningsRupees: initialSplit.hostEarningsRupees,
+          adminCommissionRupees: initialSplit.adminCommissionRupees,
+          rewardsRupees: initialSplit.rewardsRupees,
+          gatewayRupees: 0,
+          isSettled: false,
+          hostCredited: false,
+          ledgerCredited: false,
+          status: "in-progress",
+          serverInstanceId: SERVER_INSTANCE_ID,
+          lastHeartbeat: new Date(),
+          startTime: new Date(startMs),
+          endTime: null,
+        });
       } catch (sessPersistErr) {
         console.error("[Session Persistence Error]:", sessPersistErr.message);
+        // Settle the deducted 1s call cleanly or release busy state; never run an untracked session
+        await releaseHostBusyState(hostKey);
+        emitToCaller("call:force-disconnect", {
+          callId: normalizedCallId,
+          reason: "session_init_failed",
+          message: "Unable to initialize call session. Please try again.",
+        });
+        emitToHost("call:force-disconnect", {
+          callId: normalizedCallId,
+          reason: "session_init_failed",
+          message: "Call session initialization failed.",
+        });
+        return { started: false, blocked: true, reason: "session_init_failed" };
       }
+
+      // Check if peer hung up or disconnected during startup DB awaits (prevents zombie timers!)
+      if (cancelledStartingCalls.has(normalizedCallId)) {
+        await finalizeCallSession(session, "cancelled_during_startup", {
+          skipFinalDeduction: true,
+        });
+        return { started: false, blocked: true, reason: "cancelled_during_startup" };
+      }
+
+      // Mark host as busy in DB and broadcast
+      try {
+        if (mongoose.isValidObjectId(hostKey)) {
+          await Host.findByIdAndUpdate(hostKey, {
+            isBusy: true,
+            currentCallWith: resolvedCallerId,
+          });
+        }
+      } catch {}
+
+      io.emit("host:status-changed", {
+        userId: hostKey,
+        hostId: hostKey,
+        online: true,
+        isOnline: true,
+        isBusy: true,
+      });
 
       const emitCallerRoomEvent = (active, event, payload) => {
         const distinctIds = Array.from(
@@ -832,9 +1128,9 @@ export const initSignalingSocket = (io) => {
             chained.emit(event, payload);
           } else {
             firstTarget.emit(event, payload);
-            const primarySocketId = userSockets.get(distinctIds[0]);
+            const primarySocketId = getPrimaryUserSocketId(distinctIds[0]);
             for (let i = 1; i < distinctIds.length; i++) {
-              const secondarySocketId = userSockets.get(distinctIds[i]);
+              const secondarySocketId = getPrimaryUserSocketId(distinctIds[i]);
               if (secondarySocketId && secondarySocketId !== primarySocketId) {
                 io.to(callerRooms[i]).emit(event, payload);
               }
@@ -843,9 +1139,7 @@ export const initSignalingSocket = (io) => {
         }
       };
 
-      const nearExhaustionCoinThreshold = Math.ceil(ratePerMin / 4); // last ~15 seconds -> 1s DB ticks
-
-      // 1-Second Precision Per-Second Billing Heartbeat (500ms poller avoids Node timer jitter skipping integer seconds)
+      // 1-Second Precision Per-Second Billing Heartbeat (500ms poller avoids Node timer jitter)
       session.timer = setInterval(() => {
         const active = activeCallSessions.get(normalizedCallId);
         if (!active || active.isTicking || active.finalizing) return;
@@ -863,11 +1157,13 @@ export const initSignalingSocket = (io) => {
               deleteSessionMappings(normalizedCallId, active);
 
               emitCallerRoomEvent(active, "call:force-disconnect", {
+                callId: normalizedCallId,
                 reason: "insufficient_balance",
                 message: "Your coin balance has exhausted.",
                 currentBalance: active.estimatedRemainingCoins,
               });
               io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
+                callId: normalizedCallId,
                 reason: "caller_insufficient_balance",
                 message: "Caller ran out of coins. Call ended.",
               });
@@ -892,14 +1188,6 @@ export const initSignalingSocket = (io) => {
         const targetTotalCoins = getCallCoinsForSeconds(active.callTypeKey, elapsedSeconds);
         const deltaCoins = Math.max(0, targetTotalCoins - active.coinsDeducted);
 
-        const nearExhaustion = active.estimatedRemainingCoins <= nearExhaustionCoinThreshold;
-        const syncDue = elapsedSeconds >= active.lastDbSyncSeconds + DB_SYNC_INTERVAL_SECONDS;
-        const wouldExhaust = deltaCoins > 0 && deltaCoins >= active.estimatedRemainingCoins;
-
-        if (!nearExhaustion && !syncDue && !wouldExhaust) {
-          return;
-        }
-
         active.isTicking = true;
         const tickWork = (async () => {
           try {
@@ -911,10 +1199,14 @@ export const initSignalingSocket = (io) => {
             let dedCoins = 0;
             let dedNetSpentINR = 0;
             let currentBalance = Math.max(0, Number(caller.coinBalance) || 0);
+            let insufficientForNextSecond = false;
 
             if (deltaCoins > 0) {
+              // Never strip an unspendable leftover coin with allowPartial: true;
+              // require the full deltaCoins needed for the next whole second.
               const ded = await deductUserCoinsAndNetValue(caller._id, deltaCoins, {
-                allowPartial: true,
+                allowPartial: false,
+                highPrecision: true,
               });
 
               if (ded.blocked) {
@@ -923,11 +1215,13 @@ export const initSignalingSocket = (io) => {
                 deleteSessionMappings(normalizedCallId, active);
 
                 emitCallerRoomEvent(active, "call:force-disconnect", {
-                  reason: ded.reason || "account_restricted",
+                  callId: normalizedCallId,
+                  reason: ded.reason || "account_banned",
                   message: "Your account or wallet is restricted. Call ended.",
                   currentBalance: ded.currentBalance,
                 });
                 io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
+                  callId: normalizedCallId,
                   reason: "caller_restricted",
                   message: "Caller account is restricted. Call ended.",
                 });
@@ -939,21 +1233,24 @@ export const initSignalingSocket = (io) => {
                 return;
               }
 
-              if (ded.ok && ded.coinsDeducted > 0) {
+              if (ded.insufficientBalance) {
+                insufficientForNextSecond = true;
+                currentBalance = ded.currentBalance;
+              } else if (ded.ok && ded.coinsDeducted > 0) {
                 dedCoins = ded.coinsDeducted;
                 dedNetSpentINR = ded.netSpentINR || 0;
                 active.coinsDeducted += ded.coinsDeducted;
                 active.paidCoinsDeducted += ded.paidCoinsDeducted || 0;
                 active.rewardCoinsDeducted += ded.rewardCoinsDeducted || 0;
-                active.paidNetSpentINR = round2(
+                active.paidNetSpentINR = round6(
                   active.paidNetSpentINR + (ded.paidNetSpentINR || 0)
                 );
-                active.rewardNetSpentINR = round2(
+                active.rewardNetSpentINR = round6(
                   active.rewardNetSpentINR + (ded.rewardNetSpentINR || 0)
                 );
-                active.netSpentINR = round2(active.paidNetSpentINR + active.rewardNetSpentINR);
+                active.netSpentINR = round6(active.paidNetSpentINR + active.rewardNetSpentINR);
+                currentBalance = ded.currentBalance;
               }
-              currentBalance = ded.currentBalance;
             } else if (caller.isBanned || caller.isDeleted || caller.isWalletFrozen) {
               const restrictionReason =
                 caller.isWalletFrozen && !caller.isBanned && !caller.isDeleted
@@ -964,11 +1261,13 @@ export const initSignalingSocket = (io) => {
               deleteSessionMappings(normalizedCallId, active);
 
               emitCallerRoomEvent(active, "call:force-disconnect", {
+                callId: normalizedCallId,
                 reason: restrictionReason,
                 message: "Your account or wallet is restricted. Call ended.",
                 currentBalance,
               });
               io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
+                callId: normalizedCallId,
                 reason: "caller_restricted",
                 message: "Caller account is restricted. Call ended.",
               });
@@ -990,8 +1289,7 @@ export const initSignalingSocket = (io) => {
                 active.coinsDeducted
             );
             const exhaustedNow =
-              (deltaCoins > 0 && dedCoins < deltaCoins) ||
-              currentBalance < nextSecCoinsNeeded;
+              insufficientForNextSecond || currentBalance < nextSecCoinsNeeded;
 
             const affordableSecs = getMaxSecondsForCoins(
               active.coinsDeducted,
@@ -1001,8 +1299,8 @@ export const initSignalingSocket = (io) => {
             active.minuteIndex = Math.max(1, Math.ceil(active.billedSeconds / 60));
 
             const liveSplit = calculateCombinedCallSplit({
-              paidNetSpentINR: active.paidNetSpentINR,
-              rewardNetSpentINR: active.rewardNetSpentINR,
+              paidNetSpentINR: round2(active.paidNetSpentINR),
+              rewardNetSpentINR: round2(active.rewardNetSpentINR),
             });
             const liveRemSeconds = getMaxSecondsForCoins(
               currentBalance,
@@ -1020,10 +1318,10 @@ export const initSignalingSocket = (io) => {
               minuteIndex: active.minuteIndex,
               coinsDeducted: dedCoins,
               totalDeducted: active.coinsDeducted,
-              minuteNetINR: dedNetSpentINR,
-              totalNetSpentINR: active.netSpentINR,
-              paidNetSpentINR: active.paidNetSpentINR,
-              rewardNetSpentINR: active.rewardNetSpentINR,
+              minuteNetINR: round2(dedNetSpentINR),
+              totalNetSpentINR: round2(active.netSpentINR),
+              paidNetSpentINR: round2(active.paidNetSpentINR),
+              rewardNetSpentINR: round2(active.rewardNetSpentINR),
               hostEarningsRupees: liveSplit.hostEarningsRupees,
               adminCommissionRupees: liveSplit.adminCommissionRupees,
               rewardsRupees: liveSplit.rewardsRupees,
@@ -1048,11 +1346,13 @@ export const initSignalingSocket = (io) => {
               deleteSessionMappings(normalizedCallId, active);
 
               emitCallerRoomEvent(active, "call:force-disconnect", {
+                callId: normalizedCallId,
                 reason: "insufficient_balance",
                 message: "Your coin balance has exhausted.",
                 currentBalance,
               });
               io.to(`user:${active.hostId}`).emit("call:force-disconnect", {
+                callId: normalizedCallId,
                 reason: "caller_insufficient_balance",
                 message: "Caller ran out of coins. Call ended.",
               });
@@ -1069,7 +1369,8 @@ export const initSignalingSocket = (io) => {
                 ? Number((liveSplit.netSpentINR / active.coinsDeducted).toFixed(6))
                 : 0;
 
-            CallTransaction.updateOne(
+            // Await DB heartbeat write inside tickPromise so finalizeCallSession never races with stale DB values
+            await CallTransaction.updateOne(
               { callId: normalizedCallId, isSettled: { $ne: true } },
               {
                 $set: {
@@ -1106,11 +1407,24 @@ export const initSignalingSocket = (io) => {
       activeCallSessions.set(normalizedCallId, session);
       userActiveCalls.set(socketCallerId, normalizedCallId);
       userActiveCalls.set(resolvedCallerId, normalizedCallId);
-      userActiveCalls.set(String(hostId), normalizedCallId);
+      userActiveCalls.set(hostKey, normalizedCallId);
 
       return { started: true, alreadyActive: false };
     })().finally(() => {
       startingCallSessions.delete(normalizedCallId);
+      cancelledStartingCalls.delete(normalizedCallId);
+      if (userStartingCalls.get(hostKey) === normalizedCallId) {
+        userStartingCalls.delete(hostKey);
+      }
+      if (userStartingCalls.get(initialCallerKey) === normalizedCallId) {
+        userStartingCalls.delete(initialCallerKey);
+      }
+      if (
+        lockedResolvedCallerId &&
+        userStartingCalls.get(lockedResolvedCallerId) === normalizedCallId
+      ) {
+        userStartingCalls.delete(lockedResolvedCallerId);
+      }
     });
 
     startingCallSessions.set(normalizedCallId, startPromise);
@@ -1120,10 +1434,11 @@ export const initSignalingSocket = (io) => {
   io.on("connection", (socket) => {
     connectedSockets.set(socket.id, socket);
 
-    // Register user presence (identity strictly locked to verified JWT)
+    // Register user presence (identity strictly locked to DB-verified JWT)
     socket.on("register", async (userData) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
+      if (isSocketRateLimited(socket, "register", 15, 10000)) return;
 
       const verifiedUserId = auth.userId;
       const verifiedRole = auth.role;
@@ -1135,31 +1450,37 @@ export const initSignalingSocket = (io) => {
 
       let normOnline = hasExplicitOnline
         ? online !== undefined
-          ? Boolean(online)
-          : Boolean(isOnline)
+          ? parseStrictBoolean(online, false)
+          : parseStrictBoolean(isOnline, false)
         : verifiedRole === "host"
         ? false
         : true;
       let serviceFields = normalizeSocketServiceFields(servicePreference, serviceType);
+      let existingHost = null;
 
-      // For hosts registering without an explicit online/service payload, preserve current DB state
-      // instead of forcing the host online automatically.
-      if (verifiedRole === "host" && (!hasExplicitOnline || !hasExplicitService)) {
+      // Always verify active Host DB status so suspended/deleted hosts can NEVER go online
+      if (verifiedRole === "host") {
         try {
-          const existingHost = await findHostByIdentifier(verifiedUserId);
-          if (existingHost) {
-            if (!hasExplicitOnline) {
-              normOnline = Boolean(existingHost.isOnline || existingHost.online);
-            }
-            if (!hasExplicitService) {
-              serviceFields = normalizeSocketServiceFields(
-                existingHost.servicePreference,
-                existingHost.serviceType
-              );
-            }
+          existingHost = await findHostByIdentifier(verifiedUserId);
+          if (!existingHost || existingHost.isDeleted || existingHost.status !== "active") {
+            socket.emit("auth:error", {
+              event: "register",
+              message: "Host account is currently suspended or deactivated.",
+            });
+            return;
+          }
+          if (!hasExplicitOnline) {
+            normOnline = Boolean(existingHost.isOnline || existingHost.online);
+          }
+          if (!hasExplicitService) {
+            serviceFields = normalizeSocketServiceFields(
+              existingHost.servicePreference,
+              existingHost.serviceType
+            );
           }
         } catch (lookupErr) {
           console.warn("[Host Register DB Lookup Error]", lookupErr.message);
+          return;
         }
       }
 
@@ -1168,10 +1489,10 @@ export const initSignalingSocket = (io) => {
         hostId: verifiedUserId,
         socketId: socket.id,
         role: verifiedRole,
-        name: String(name || "User").slice(0, 80),
+        name: String(existingHost?.name || name || "User").slice(0, 80),
         avatar:
           verifiedRole === "host"
-            ? sanitizeSocketAvatarUrl(avatar)
+            ? sanitizeBroadcastAvatar(avatar)
             : DEFAULT_CLIENT_AVATAR,
         online: normOnline,
         isOnline: normOnline,
@@ -1180,7 +1501,7 @@ export const initSignalingSocket = (io) => {
         serviceType: serviceFields.serviceType,
       };
 
-      userSockets.set(verifiedUserId, socket.id);
+      addUserSocket(verifiedUserId, socket.id);
       socketUsers.set(socket.id, userRecord);
 
       // Join individual user room for targeted notifications
@@ -1193,7 +1514,7 @@ export const initSignalingSocket = (io) => {
         `[Socket Registered] User ${verifiedUserId} (${verifiedRole}) mapped to socket ${socket.id}`
       );
 
-      // Broadcast host status updates only for verified host accounts
+      // Broadcast host status updates only for verified active host accounts
       if (verifiedRole === "host") {
         try {
           const updatePayload = {};
@@ -1208,15 +1529,8 @@ export const initSignalingSocket = (io) => {
             updatePayload.servicePreference = serviceFields.servicePreference;
             updatePayload.serviceType = serviceFields.serviceType;
           }
-          if (Object.keys(updatePayload).length > 0) {
-            if (mongoose.isValidObjectId(verifiedUserId)) {
-              await Host.findByIdAndUpdate(verifiedUserId, updatePayload);
-            } else {
-              await Host.findOneAndUpdate(
-                { $or: [{ phone: verifiedUserId }, { name: verifiedUserId }] },
-                updatePayload
-              );
-            }
+          if (Object.keys(updatePayload).length > 0 && existingHost?._id) {
+            await Host.findByIdAndUpdate(existingHost._id, updatePayload);
           }
         } catch (dbErr) {
           console.warn("[Host Register DB Update Error]", dbErr.message);
@@ -1226,7 +1540,7 @@ export const initSignalingSocket = (io) => {
       }
     });
 
-    // Caller: Initiate WebRTC Call with SDP Offer (Pre-Ring Auth & Coin Gate)
+    // Caller: Initiate WebRTC Call with SDP Offer (Pre-Ring Auth, Coin & Uniqueness Gate)
     socket.on("call:initiate", async (data) => {
       const { toHostId, callerId, callerName, callType, offer, callId } = data || {};
       const auth = getSocketAuth(socket);
@@ -1239,7 +1553,7 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
-      if (isSocketRateLimited(socket.id, "call:initiate", 20, 10000)) {
+      if (isSocketRateLimited(socket, "call:initiate", 20, 10000)) {
         socket.emit("call:unavailable", {
           reason: "Too many call attempts. Please wait a moment.",
           code: "RATE_LIMITED",
@@ -1249,15 +1563,7 @@ export const initSignalingSocket = (io) => {
       }
 
       if (offer !== undefined && offer !== null) {
-        let offerValid = typeof offer === "object" && !Array.isArray(offer);
-        if (offerValid) {
-          try {
-            offerValid = JSON.stringify(offer).length <= 65536;
-          } catch {
-            offerValid = false;
-          }
-        }
-        if (!offerValid) {
+        if (!isValidSignalingObject(offer, MAX_SDP_PAYLOAD_BYTES)) {
           socket.emit("call:unavailable", {
             reason: "Invalid or oversized call signaling payload.",
             hostId: toHostId ? String(toHostId) : undefined,
@@ -1274,7 +1580,6 @@ export const initSignalingSocket = (io) => {
       const isVideo = ["video", "videocall"].includes(String(callType || "").trim().toLowerCase());
       const minStartCoins = getMinCoinsToStartCall(isVideo ? "video" : "voice");
 
-      // Verify caller exists, is not banned, and has enough coins for at least 1 second BEFORE ringing Host
       let callerDoc = null;
       try {
         callerDoc = await resolveCallerUser(verifiedCallerId, verifiedCallerId);
@@ -1333,9 +1638,16 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
-      if (hostDoc.isBusy) {
+      const hostIdStr = String(hostDoc._id);
+      if (
+        hostDoc.isBusy ||
+        userActiveCalls.has(hostIdStr) ||
+        userStartingCalls.has(hostIdStr) ||
+        hasAcceptedPendingCallForHost(hostIdStr)
+      ) {
         socket.emit("call:unavailable", {
           reason: "Host is currently on another call (Line Busy).",
+          code: "HOST_BUSY",
           hostId: String(toHostId),
         });
         return;
@@ -1359,7 +1671,12 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
-      if (userActiveCalls.has(String(callerDoc._id))) {
+      const callerIdStr = String(callerDoc._id);
+      if (
+        userActiveCalls.has(callerIdStr) ||
+        userStartingCalls.has(callerIdStr) ||
+        hasAcceptedPendingCallForCaller(callerIdStr)
+      ) {
         socket.emit("call:unavailable", {
           reason: "You already have an active call in progress.",
           hostId: String(toHostId),
@@ -1367,69 +1684,109 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
-      const targetSocketId = userSockets.get(String(hostDoc._id)) || userSockets.get(String(toHostId));
-      if (targetSocketId) {
-        const resolvedCallId = callId
-          ? String(callId)
-          : `call_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-
-        if (activeCallSessions.has(resolvedCallId) || startingCallSessions.has(resolvedCallId)) {
-          return;
-        }
-
-        const effectiveCallerName = callerDoc.nickname || callerDoc.name || callerName || "Client";
-        // Privacy enforcement: NEVER forward a client's personal/Google avatar to hosts.
-        const safeCallerAvatar = DEFAULT_CLIENT_AVATAR;
-        const normalizedCallType = isVideo ? "video" : "audio";
-
-        pendingCalls.set(resolvedCallId, {
-          callId: resolvedCallId,
-          callerId: String(callerDoc._id),
-          callerName: effectiveCallerName,
-          callerSocketId: socket.id,
-          hostId: String(hostDoc._id),
-          hostName: hostDoc.name,
-          callType: normalizedCallType,
-          createdAt: Date.now(),
-        });
-
-        io.to(targetSocketId).emit("call:incoming", {
-          callId: resolvedCallId,
-          callerId: String(callerDoc._id),
-          callerName: effectiveCallerName,
-          callerAvatar: safeCallerAvatar,
-          callType,
-          offer,
-        });
-      } else {
+      const targetSocketId =
+        getPrimaryUserSocketId(hostIdStr) || getPrimaryUserSocketId(String(toHostId));
+      if (!targetSocketId) {
         socket.emit("call:unavailable", {
           reason: "Host is currently offline or unreachable.",
           hostId: String(toHostId),
         });
-        socket.emit("call:failed", {
-          reason: "Host is currently offline or unreachable.",
+        return;
+      }
+
+      const resolvedCallId =
+        typeof callId === "string" && callId.trim()
+          ? callId.trim().slice(0, 128)
+          : `call_${crypto.randomUUID()}`;
+
+      // Reject duplicate/replayed callIds across pending, active, starting, and historical MongoDB records
+      if (
+        pendingCalls.has(resolvedCallId) ||
+        activeCallSessions.has(resolvedCallId) ||
+        startingCallSessions.has(resolvedCallId)
+      ) {
+        socket.emit("call:unavailable", {
+          reason: "Call session ID is already in use. Please try again.",
+          code: "DUPLICATE_CALL_ID",
           hostId: String(toHostId),
         });
+        return;
       }
+
+      const historicCollision = await CallTransaction.exists({
+        callId: resolvedCallId,
+      }).catch(() => null);
+      if (historicCollision) {
+        socket.emit("call:unavailable", {
+          reason: "Call session ID already exists. Please try again.",
+          code: "DUPLICATE_CALL_ID",
+          hostId: String(toHostId),
+        });
+        return;
+      }
+
+      const effectiveCallerName = callerDoc.nickname || callerDoc.name || callerName || "Client";
+      // Privacy enforcement: NEVER forward a client's personal/Google avatar to hosts.
+      const safeCallerAvatar = DEFAULT_CLIENT_AVATAR;
+      const normalizedCallType = isVideo ? "video" : "audio";
+
+      pendingCalls.set(resolvedCallId, {
+        callId: resolvedCallId,
+        callerId: callerIdStr,
+        callerName: effectiveCallerName,
+        callerSocketId: socket.id,
+        hostId: hostIdStr,
+        hostName: hostDoc.name,
+        hostSocketId: targetSocketId,
+        callType: normalizedCallType,
+        state: "ringing",
+        createdAt: Date.now(),
+      });
+
+      io.to(targetSocketId).emit("call:incoming", {
+        callId: resolvedCallId,
+        callerId: callerIdStr,
+        callerName: effectiveCallerName,
+        callerAvatar: safeCallerAvatar,
+        callType: normalizedCallType,
+        offer,
+      });
     });
 
     // Host: Accept Call with SDP Answer
-    // When `waitForMediaConnected: true`, billing & Second-1 deduction wait until WebRTC
-    // ICE/media actually connects (`call:media-connected`), with a 15s zero-charge timeout.
+    // Strictly requires an existing `pendingCall` in `state === "ringing"` owned by this host.
     socket.on("call:accept", async (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || (auth.role !== "host" && auth.role !== "admin")) return;
+      if (isSocketRateLimited(socket, "call:accept", 15, 10000)) return;
 
       const {
-        toCallerId,
         hostId,
-        hostName,
-        hostAvatar,
         answer,
         callId,
-        callType,
         waitForMediaConnected = false,
       } = data || {};
+
+      if (answer !== undefined && answer !== null) {
+        if (!isValidSignalingObject(answer, MAX_SDP_PAYLOAD_BYTES)) {
+          return;
+        }
+      }
+
+      const pendingKey = callId ? String(callId).trim() : "";
+      if (!pendingKey) return;
+
+      // Reject if already active or starting (prevents zombie mediaTimeout after media connected)
+      if (activeCallSessions.has(pendingKey) || startingCallSessions.has(pendingKey)) {
+        return;
+      }
+
+      const pendingCall = pendingCalls.get(pendingKey);
+      // CRITICAL SECURITY GATE (B-CRIT-01): Reject unsolicited call:accept without an active ringing pendingCall!
+      if (!pendingCall || pendingCall.state !== "ringing") {
+        return;
+      }
+
       const verifiedHostId = auth.role === "host" ? auth.userId : hostId || auth.userId;
       if (!verifiedHostId) return;
 
@@ -1442,47 +1799,55 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
-      const pendingKey = callId ? String(callId) : null;
-      const pendingCall = pendingKey ? pendingCalls.get(pendingKey) : null;
-
-      if (pendingCall) {
-        if (
-          auth.role === "host" &&
-          pendingCall.hostId !== String(hostDoc._id) &&
-          pendingCall.hostId !== verifiedHostId
-        ) {
-          return;
-        }
-        if (!waitForMediaConnected) {
-          clearPendingCall(pendingKey);
-        }
+      const hostIdStr = String(hostDoc._id);
+      if (auth.role === "host" && pendingCall.hostId !== hostIdStr) {
+        return;
       }
 
-      const effectiveCallerId = pendingCall
-        ? pendingCall.callerId
-        : toCallerId
-        ? String(toCallerId)
-        : null;
-      if (!effectiveCallerId) return;
+      // Enforce exclusive concurrency before accepting
+      if (
+        userActiveCalls.has(hostIdStr) ||
+        userStartingCalls.has(hostIdStr) ||
+        hasAcceptedPendingCallForHost(hostIdStr, pendingKey)
+      ) {
+        socket.emit("call:force-disconnect", {
+          callId: pendingKey,
+          reason: "host_busy",
+          message: "You are already on another active call.",
+        });
+        return;
+      }
 
-      const effectiveCallType = pendingCall
-        ? pendingCall.callType
-        : ["video", "videocall"].includes(String(callType || "").trim().toLowerCase())
-        ? "video"
-        : "audio";
-      const effectiveCallerName = pendingCall?.callerName || null;
-      const effectiveHostName = hostDoc.name || pendingCall?.hostName || hostName || "Host";
-      const resolvedCallId = pendingCall
-        ? pendingCall.callId
-        : pendingKey || `call_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      // Always derive callerId, callType, hostName, hostAvatar from server state (never client payload)
+      const effectiveCallerId = pendingCall.callerId;
+      const effectiveCallType = pendingCall.callType;
+      const effectiveCallerName = pendingCall.callerName || "Client";
+      const effectiveHostName = hostDoc.name || pendingCall.hostName || "Host";
+      const safeHostAvatar = sanitizeSocketAvatarUrl(hostDoc.avatar || hostDoc.image);
+      const resolvedCallId = pendingCall.callId;
       const callerSocketId =
-        pendingCall?.callerSocketId || userSockets.get(String(effectiveCallerId)) || null;
+        pendingCall.callerSocketId || getPrimaryUserSocketId(effectiveCallerId) || null;
+
+      if (
+        userActiveCalls.has(effectiveCallerId) ||
+        userStartingCalls.has(effectiveCallerId) ||
+        hasAcceptedPendingCallForCaller(effectiveCallerId, pendingKey)
+      ) {
+        clearPendingCall(resolvedCallId);
+        socket.emit("call:ended", {
+          callId: resolvedCallId,
+          reason: "caller_busy",
+        });
+        return;
+      }
+
+      const deferBilling = parseStrictBoolean(waitForMediaConnected, false);
 
       console.log(
-        `[Call Accept] Host ${hostDoc._id} accepting call ${resolvedCallId} from ${effectiveCallerId} (waitForMediaConnected=${Boolean(waitForMediaConnected)})`
+        `[Call Accept] Host ${hostDoc._id} accepting call ${resolvedCallId} from ${effectiveCallerId} (waitForMediaConnected=${deferBilling})`
       );
 
-      if (waitForMediaConnected) {
+      if (deferBilling) {
         const callTypeKey = effectiveCallType === "video" ? "video" : "voice";
         const minCoins = getMinCoinsToStartCall(callTypeKey);
         const callerUser = await resolveCallerUser(effectiveCallerId, effectiveCallerId);
@@ -1495,13 +1860,15 @@ export const initSignalingSocket = (io) => {
           (Number(callerUser.coinBalance) || 0) < minCoins
         ) {
           clearPendingCall(resolvedCallId);
-          const blockedReason = !callerUser || (Number(callerUser.coinBalance) || 0) < minCoins
-            ? "insufficient_balance"
-            : callerUser.isWalletFrozen
-            ? "wallet_frozen"
-            : "account_banned";
-          const targetCallerSock = callerSocketId || userSockets.get(String(effectiveCallerId));
+          const blockedReason =
+            !callerUser || (Number(callerUser.coinBalance) || 0) < minCoins
+              ? "insufficient_balance"
+              : callerUser.isBanned || callerUser.isDeleted
+              ? "account_banned"
+              : "wallet_frozen";
+          const targetCallerSock = callerSocketId || getPrimaryUserSocketId(effectiveCallerId);
           const callerPayload = {
+            callId: resolvedCallId,
             reason: blockedReason,
             message:
               blockedReason === "insufficient_balance"
@@ -1515,12 +1882,18 @@ export const initSignalingSocket = (io) => {
             io.to(`user:${effectiveCallerId}`).emit("call:force-disconnect", callerPayload);
           }
           socket.emit("call:force-disconnect", {
+            callId: resolvedCallId,
             reason:
               blockedReason === "insufficient_balance"
                 ? "caller_insufficient_balance"
                 : "caller_restricted",
             message: "Caller cannot proceed with this call.",
           });
+          return;
+        }
+
+        // Re-check pendingCall wasn't cancelled while awaiting callerUser
+        if (!pendingCalls.has(resolvedCallId)) {
           return;
         }
 
@@ -1532,14 +1905,14 @@ export const initSignalingSocket = (io) => {
           });
         } catch {}
         io.emit("host:status-changed", {
-          userId: String(hostDoc._id),
-          hostId: String(hostDoc._id),
+          userId: hostIdStr,
+          hostId: hostIdStr,
           online: true,
           isOnline: true,
           isBusy: true,
         });
 
-        if (pendingCall?.mediaTimeout) {
+        if (pendingCall.mediaTimeout) {
           clearTimeout(pendingCall.mediaTimeout);
         }
 
@@ -1558,7 +1931,7 @@ export const initSignalingSocket = (io) => {
           releaseHostBusyState(currentPending.hostId);
 
           const cSock =
-            currentPending.callerSocketId || userSockets.get(String(currentPending.callerId));
+            currentPending.callerSocketId || getPrimaryUserSocketId(currentPending.callerId);
           const timeoutCallerPayload = {
             callId: resolvedCallId,
             code: "MEDIA_CONNECT_TIMEOUT",
@@ -1572,7 +1945,7 @@ export const initSignalingSocket = (io) => {
           }
 
           const hSock =
-            userSockets.get(String(currentPending.hostId)) || currentPending.hostSocketId;
+            currentPending.hostSocketId || getPrimaryUserSocketId(currentPending.hostId);
           if (hSock) {
             io.to(hSock).emit("call:ended", {
               callId: resolvedCallId,
@@ -1587,31 +1960,30 @@ export const initSignalingSocket = (io) => {
         }, timeoutMs);
 
         pendingCalls.set(resolvedCallId, {
-          callId: resolvedCallId,
+          ...pendingCall,
           callerId: String(callerUser._id),
           callerName: effectiveCallerName || callerUser.nickname || "Client",
           callerSocketId,
-          hostId: String(hostDoc._id),
+          hostId: hostIdStr,
           hostName: effectiveHostName,
           hostSocketId: socket.id,
           callType: effectiveCallType,
           state: "accepted_awaiting_media",
           acceptedAt: Date.now(),
-          createdAt: pendingCall?.createdAt || Date.now(),
           mediaTimeout,
         });
 
         const acceptedPayload = {
           callId: resolvedCallId,
-          hostId: String(hostDoc._id),
+          hostId: hostIdStr,
           hostName: effectiveHostName,
-          hostAvatar: hostAvatar || hostDoc.avatar || hostDoc.image,
+          hostAvatar: safeHostAvatar,
           answer,
           callType: effectiveCallType,
           awaitingMedia: true,
           billingMode: "per-second",
         };
-        const targetSocketId = callerSocketId || userSockets.get(String(effectiveCallerId));
+        const targetSocketId = callerSocketId || getPrimaryUserSocketId(effectiveCallerId);
         if (targetSocketId) {
           io.to(targetSocketId).emit("call:accepted", acceptedPayload);
         } else {
@@ -1620,16 +1992,20 @@ export const initSignalingSocket = (io) => {
         return;
       }
 
+      // Immediate start mode (used when waitForMediaConnected=false after valid call:initiate)
+      clearPendingCall(resolvedCallId);
+
       const sessionStart = await startAuthoritativeCallSession({
         callId: resolvedCallId,
         callerId: effectiveCallerId,
-        hostId: String(hostDoc._id),
+        hostId: hostIdStr,
         callType: effectiveCallType,
         callerName: effectiveCallerName,
         hostName: effectiveHostName,
         callerSocket: null,
         callerSocketId,
         hostSocket: socket,
+        hostSocketId: socket.id,
       });
 
       if (!sessionStart?.started) {
@@ -1645,8 +2021,8 @@ export const initSignalingSocket = (io) => {
         } catch {}
 
         io.emit("host:status-changed", {
-          userId: String(hostDoc._id),
-          hostId: String(hostDoc._id),
+          userId: hostIdStr,
+          hostId: hostIdStr,
           online: true,
           isOnline: true,
           isBusy: true,
@@ -1656,9 +2032,9 @@ export const initSignalingSocket = (io) => {
       const activeSess = activeCallSessions.get(resolvedCallId);
       const acceptedPayload = {
         callId: resolvedCallId,
-        hostId: String(hostDoc._id),
+        hostId: hostIdStr,
         hostName: effectiveHostName,
-        hostAvatar: hostAvatar || hostDoc.avatar || hostDoc.image,
+        hostAvatar: safeHostAvatar,
         answer,
         callType: effectiveCallType,
         awaitingMedia: false,
@@ -1666,7 +2042,7 @@ export const initSignalingSocket = (io) => {
         billingMode: "per-second",
       };
 
-      const targetSocketId = callerSocketId || userSockets.get(String(effectiveCallerId));
+      const targetSocketId = callerSocketId || getPrimaryUserSocketId(effectiveCallerId);
       if (targetSocketId) {
         io.to(targetSocketId).emit("call:accepted", acceptedPayload);
       } else {
@@ -1674,23 +2050,25 @@ export const initSignalingSocket = (io) => {
       }
     });
 
-    // Participant signals WebRTC media/ICE has actually connected -> begin 1-second billing NOW
+    // Participant signals WebRTC ICE/media has actually connected -> begin 1-second billing NOW
     socket.on("call:media-connected", async (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
-      if (isSocketRateLimited(socket.id, "call:media-connected", 15, 10000)) return;
+      if (isSocketRateLimited(socket, "call:media-connected", 15, 10000)) return;
 
       const { callId } = data || {};
       if (!callId) return;
-      const normCallId = String(callId);
+      const normCallId = String(callId).trim();
 
-      // Idempotent: both caller and host may emit when their peer connection connects
       if (activeCallSessions.has(normCallId) || startingCallSessions.has(normCallId)) {
         return;
       }
 
       const pendingCall = pendingCalls.get(normCallId);
-      if (!pendingCall) return;
+      // Strict state gate (B-CRIT-05): ignore premature media-connected before host actually accepted!
+      if (!pendingCall || pendingCall.state !== "accepted_awaiting_media") {
+        return;
+      }
 
       const isParticipant =
         auth.role === "admin" ||
@@ -1700,11 +2078,9 @@ export const initSignalingSocket = (io) => {
 
       clearPendingCall(normCallId, { releaseBusyIfAccepted: false });
 
-      const hostSockObj =
-        (pendingCall.hostSocketId && connectedSockets.get(pendingCall.hostSocketId)) ||
-        (userSockets.get(pendingCall.hostId) &&
-          connectedSockets.get(userSockets.get(pendingCall.hostId))) ||
-        null;
+      const hostSockId =
+        pendingCall.hostSocketId || getPrimaryUserSocketId(pendingCall.hostId) || null;
+      const hostSockObj = hostSockId ? connectedSockets.get(hostSockId) || null : null;
 
       const sessionStart = await startAuthoritativeCallSession({
         callId: normCallId,
@@ -1714,8 +2090,9 @@ export const initSignalingSocket = (io) => {
         callerName: pendingCall.callerName,
         hostName: pendingCall.hostName,
         callerSocket: auth.userId === pendingCall.callerId ? socket : null,
-        callerSocketId: pendingCall.callerSocketId || userSockets.get(pendingCall.callerId),
+        callerSocketId: pendingCall.callerSocketId || getPrimaryUserSocketId(pendingCall.callerId),
         hostSocket: auth.userId === pendingCall.hostId ? socket : hostSockObj,
+        hostSocketId: auth.userId === pendingCall.hostId ? socket.id : hostSockId,
       });
 
       if (!sessionStart?.started) {
@@ -1724,102 +2101,89 @@ export const initSignalingSocket = (io) => {
     });
 
     // =========================================================================
-    // SERVER-AUTHORITATIVE CALL SESSION (Idempotent safety nudge)
+    // SERVER-AUTHORITATIVE CALL SESSION (Strictly gated on host-accepted pendingCall)
     // =========================================================================
     socket.on("call:start-session", async (sessionData) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
-      if (isSocketRateLimited(socket.id, "call:start-session", 15, 10000)) return;
+      if (isSocketRateLimited(socket, "call:start-session", 15, 10000)) return;
 
       const { callId, callerId, hostId, callType, callerName, hostName } = sessionData || {};
       if (!callId || !hostId) return;
 
-      let effectiveCallerId = callerId;
-      let callerSocket = null;
-
-      if (auth.role === "client") {
-        effectiveCallerId = auth.userId;
-        callerSocket = socket;
-
-        const normCallId = String(callId);
-        if (!activeCallSessions.has(normCallId) && !startingCallSessions.has(normCallId)) {
-          const activeUserCall = userActiveCalls.get(auth.userId);
-          if (activeUserCall && activeUserCall !== normCallId) {
-            return;
-          }
-
-          const targetHostDoc = await findHostByIdentifier(hostId).catch(() => null);
-          if (!targetHostDoc || targetHostDoc.isDeleted || targetHostDoc.status !== "active") {
-            socket.emit("call:force-disconnect", {
-              reason: "host_unavailable",
-              message: "This host is currently unavailable.",
-            });
-            return;
-          }
-          if (targetHostDoc.isBusy) {
-            socket.emit("call:force-disconnect", {
-              reason: "host_busy",
-              message: "Host is currently on another call.",
-            });
-            return;
-          }
-          const hostBlockDoc = await Host.findById(targetHostDoc._id)
-            .select("+blockedUserIds")
-            .lean()
-            .catch(() => null);
-          const blockedList = Array.isArray(hostBlockDoc?.blockedUserIds)
-            ? hostBlockDoc.blockedUserIds.map(String)
-            : [];
-          if (blockedList.includes(String(auth.userId))) {
-            socket.emit("call:force-disconnect", {
-              reason: "host_unavailable",
-              message: "This host is currently unavailable.",
-            });
-            return;
-          }
-        }
-      } else if (auth.role === "host") {
-        if (String(hostId) !== auth.userId) return;
-        const activeMatch = activeCallSessions.get(String(callId));
-        const pendingMatch = pendingCalls.get(String(callId));
-        const matchesActive =
-          activeMatch &&
-          activeMatch.hostId === auth.userId &&
-          (!callerId ||
-            activeMatch.callerId === String(callerId) ||
-            activeMatch.resolvedCallerId === String(callerId));
-        const matchesPending =
-          pendingMatch &&
-          pendingMatch.hostId === auth.userId &&
-          (!callerId || pendingMatch.callerId === String(callerId));
-        if (!matchesActive && !matchesPending) return;
-        effectiveCallerId =
-          activeMatch?.resolvedCallerId || activeMatch?.callerId || pendingMatch?.callerId;
-      } else if (auth.role === "admin") {
-        if (!effectiveCallerId) return;
-        callerSocket = socket;
-      } else {
+      const normCallId = String(callId).trim();
+      if (activeCallSessions.has(normCallId) || startingCallSessions.has(normCallId)) {
         return;
       }
 
-      await startAuthoritativeCallSession({
-        callId,
-        callerId: effectiveCallerId,
-        hostId,
-        callType,
-        callerName,
-        hostName,
-        callerSocket,
-      });
+      // CRITICAL SECURITY GATE (B-CRIT-02):
+      // Clients and hosts may ONLY start a session for a call the Host has explicitly accepted.
+      if (auth.role === "client" || auth.role === "host") {
+        const pendingMatch = pendingCalls.get(normCallId);
+        if (!pendingMatch || pendingMatch.state !== "accepted_awaiting_media") {
+          return;
+        }
+
+        if (auth.role === "client" && pendingMatch.callerId !== auth.userId) {
+          return;
+        }
+        if (auth.role === "host" && pendingMatch.hostId !== auth.userId) {
+          return;
+        }
+
+        clearPendingCall(normCallId, { releaseBusyIfAccepted: false });
+
+        const hostSockId =
+          pendingMatch.hostSocketId || getPrimaryUserSocketId(pendingMatch.hostId) || null;
+        const hostSockObj = hostSockId ? connectedSockets.get(hostSockId) || null : null;
+
+        const sessionStart = await startAuthoritativeCallSession({
+          callId: normCallId,
+          callerId: pendingMatch.callerId,
+          hostId: pendingMatch.hostId,
+          callType: pendingMatch.callType,
+          callerName: pendingMatch.callerName,
+          hostName: pendingMatch.hostName,
+          callerSocket: auth.role === "client" ? socket : null,
+          callerSocketId:
+            pendingMatch.callerSocketId || getPrimaryUserSocketId(pendingMatch.callerId),
+          hostSocket: auth.role === "host" ? socket : hostSockObj,
+          hostSocketId: auth.role === "host" ? socket.id : hostSockId,
+        });
+
+        if (!sessionStart?.started) {
+          await releaseHostBusyState(pendingMatch.hostId);
+        }
+        return;
+      }
+
+      if (auth.role === "admin") {
+        if (!callerId) return;
+        const targetHostDoc = await findHostByIdentifier(hostId).catch(() => null);
+        if (!targetHostDoc || targetHostDoc.isDeleted || targetHostDoc.status !== "active") {
+          return;
+        }
+        await startAuthoritativeCallSession({
+          callId: normCallId,
+          callerId,
+          hostId: String(targetHostDoc._id),
+          callType,
+          callerName,
+          hostName: hostName || targetHostDoc.name,
+          callerSocket: socket,
+        });
+      }
     });
 
-    // Host / Caller: Reject Call (clears pendingCalls by callId OR (hostId, callerId) fallback)
+    // Host / Caller: Reject Call (Strictly requires an existing matching pendingCall!)
     socket.on("call:reject", (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
+      if (isSocketRateLimited(socket, "call:reject", 20, 10000)) return;
 
       const { toCallerId, reason, callId } = data || {};
       let pendingCall = null;
+
       if (callId && pendingCalls.has(String(callId))) {
         const candidate = pendingCalls.get(String(callId));
         if (
@@ -1833,7 +2197,6 @@ export const initSignalingSocket = (io) => {
           return;
         }
       } else if (toCallerId) {
-        // Fallback cleanup when callId wasn't provided
         for (const [pId, candidate] of pendingCalls.entries()) {
           if (
             candidate &&
@@ -1849,12 +2212,19 @@ export const initSignalingSocket = (io) => {
         }
       }
 
-      if (!toCallerId && !pendingCall?.callerId) return;
-      const resolvedTargetId = String(toCallerId || pendingCall.callerId);
-      const targetSocketId = userSockets.get(resolvedTargetId) || pendingCall?.callerSocketId;
+      // SECURITY GATE (B-HIGH-12): Never emit call:rejected if no matching pendingCall existed!
+      if (!pendingCall) return;
+
+      const resolvedTargetId =
+        auth.userId === pendingCall.callerId ? pendingCall.hostId : pendingCall.callerId;
+      const targetSocketId =
+        (resolvedTargetId === pendingCall.callerId
+          ? pendingCall.callerSocketId
+          : pendingCall.hostSocketId) || getPrimaryUserSocketId(resolvedTargetId);
+
       const rejectPayload = {
-        reason: reason || "Call rejected",
-        callId: callId || pendingCall?.callId || null,
+        reason: String(reason || "Call rejected").slice(0, 200),
+        callId: pendingCall.callId,
         from: auth.userId,
       };
       if (targetSocketId) {
@@ -1864,79 +2234,119 @@ export const initSignalingSocket = (io) => {
       }
     });
 
-    // WebRTC: ICE Candidate Relay
+    // WebRTC: ICE Candidate Relay (Peer-verified, rate-limited, size-capped)
     socket.on("webrtc:ice-candidate", (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
+      if (isSocketRateLimited(socket, "webrtc:ice-candidate", 120, 10000)) return;
 
-      const { to, candidate } = data || {};
+      const { to, candidate, callId } = data || {};
       if (!to || !candidate) return;
-      const targetSocketId = userSockets.get(String(to));
-      const senderUserId = auth.userId;
-      const payload = { candidate, from: senderUserId };
+      if (!isValidSignalingObject(candidate, MAX_ICE_CANDIDATE_BYTES)) return;
+
+      const targetId = String(to);
+      if (auth.role !== "admin" && !areCallPeers(auth.userId, targetId, callId)) {
+        return;
+      }
+
+      const targetSocketId = getPrimaryUserSocketId(targetId);
+      const payload = {
+        candidate,
+        callId: callId ? String(callId) : null,
+        from: auth.userId,
+      };
       if (targetSocketId) {
         io.to(targetSocketId).emit("webrtc:ice-candidate", payload);
       } else {
-        io.to(`user:${to}`).emit("webrtc:ice-candidate", payload);
+        io.to(`user:${targetId}`).emit("webrtc:ice-candidate", payload);
       }
     });
 
-    // WebRTC: ICE-Restart / Renegotiation Offer Relay
+    // WebRTC: ICE-Restart / Renegotiation Offer Relay (Peer-verified, rate-limited, size-capped)
     socket.on("webrtc:renegotiate-offer", (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
+      if (isSocketRateLimited(socket, "webrtc:renegotiate", 15, 10000)) return;
 
       const { to, offer, callId, iceRestart = true } = data || {};
       if (!to || !offer) return;
-      const senderUserId = auth.userId;
+      if (!isValidSignalingObject(offer, MAX_SDP_PAYLOAD_BYTES)) return;
+
+      const targetId = String(to);
+      if (auth.role !== "admin" && !areCallPeers(auth.userId, targetId, callId)) {
+        return;
+      }
+
       const payload = {
         offer,
-        callId: callId || null,
-        from: senderUserId,
+        callId: callId ? String(callId) : null,
+        from: auth.userId,
         iceRestart: Boolean(iceRestart),
       };
-      const targetSocketId = userSockets.get(String(to));
+      const targetSocketId = getPrimaryUserSocketId(targetId);
       if (targetSocketId) {
         io.to(targetSocketId).emit("webrtc:renegotiate-offer", payload);
       } else {
-        io.to(`user:${to}`).emit("webrtc:renegotiate-offer", payload);
+        io.to(`user:${targetId}`).emit("webrtc:renegotiate-offer", payload);
       }
     });
 
-    // WebRTC: ICE-Restart / Renegotiation Answer Relay
+    // WebRTC: ICE-Restart / Renegotiation Answer Relay (Peer-verified, rate-limited, size-capped)
     socket.on("webrtc:renegotiate-answer", (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
+      if (isSocketRateLimited(socket, "webrtc:renegotiate", 15, 10000)) return;
 
       const { to, answer, callId } = data || {};
       if (!to || !answer) return;
-      const senderUserId = auth.userId;
+      if (!isValidSignalingObject(answer, MAX_SDP_PAYLOAD_BYTES)) return;
+
+      const targetId = String(to);
+      if (auth.role !== "admin" && !areCallPeers(auth.userId, targetId, callId)) {
+        return;
+      }
+
       const payload = {
         answer,
-        callId: callId || null,
-        from: senderUserId,
+        callId: callId ? String(callId) : null,
+        from: auth.userId,
       };
-      const targetSocketId = userSockets.get(String(to));
+      const targetSocketId = getPrimaryUserSocketId(targetId);
       if (targetSocketId) {
         io.to(targetSocketId).emit("webrtc:renegotiate-answer", payload);
       } else {
-        io.to(`user:${to}`).emit("webrtc:renegotiate-answer", payload);
+        io.to(`user:${targetId}`).emit("webrtc:renegotiate-answer", payload);
       }
     });
 
-    // Call End Notification (Graceful termination)
+    // Call End Notification (Graceful termination — handles active, starting, and pending calls)
     socket.on("call:end", async (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || !auth.userId) return;
+      if (isSocketRateLimited(socket, "call:end", 20, 10000)) return;
 
       const { to, callId } = data || {};
       const verifiedUserId = auth.userId;
 
       const activeCallId =
         (callId && activeCallSessions.has(String(callId)) ? String(callId) : null) ||
+        (callId && startingCallSessions.has(String(callId)) ? String(callId) : null) ||
         userActiveCalls.get(verifiedUserId) ||
+        userStartingCalls.get(verifiedUserId) ||
         (auth.role === "admin" && to ? userActiveCalls.get(String(to)) : null) ||
         (callId ? String(callId) : null);
+
+      // Handle call:end arriving mid-startup before activeCallSessions is populated (prevents zombie timer!)
+      if (activeCallId && startingCallSessions.has(activeCallId) && !activeCallSessions.has(activeCallId)) {
+        cancelledStartingCalls.add(activeCallId);
+        await startingCallSessions.get(activeCallId)?.catch?.(() => {});
+        const maybeStarted = activeCallSessions.get(activeCallId);
+        if (maybeStarted) {
+          deleteSessionMappings(activeCallId, maybeStarted);
+          await finalizeCallSession(maybeStarted, "user_ended");
+        }
+        return;
+      }
 
       const session = activeCallId ? activeCallSessions.get(activeCallId) : null;
       if (session) {
@@ -1956,7 +2366,9 @@ export const initSignalingSocket = (io) => {
             : verifiedUserId === session.hostId
             ? session.resolvedCallerId || session.callerId
             : session.hostId;
-        const targetSocketId = peerTarget ? userSockets.get(peerTarget) : null;
+        const targetSocketId =
+          (peerTarget === session.hostId ? session.hostSocketId : session.callerSocketId) ||
+          (peerTarget ? getPrimaryUserSocketId(peerTarget) : null);
         if (targetSocketId) {
           io.to(targetSocketId).emit("call:ended", {
             callId: activeCallId,
@@ -1986,8 +2398,9 @@ export const initSignalingSocket = (io) => {
         const peerTarget =
           verifiedUserId === pendingCall.hostId ? pendingCall.callerId : pendingCall.hostId;
         const targetSocketId =
-          userSockets.get(String(peerTarget)) ||
-          (peerTarget === pendingCall.callerId ? pendingCall.callerSocketId : null);
+          (peerTarget === pendingCall.callerId
+            ? pendingCall.callerSocketId
+            : pendingCall.hostSocketId) || getPrimaryUserSocketId(peerTarget);
         if (targetSocketId) {
           io.to(targetSocketId).emit("call:ended", {
             callId: activeCallId,
@@ -2002,7 +2415,7 @@ export const initSignalingSocket = (io) => {
       }
     });
 
-    // Host status toggle (Strictly restricted to verified Host own account or Admin)
+    // Host status toggle (Strictly restricted to verified active Host own account or Admin)
     socket.on("host:status-update", async (data) => {
       const auth = getSocketAuth(socket);
       if (!auth.authenticated || (auth.role !== "host" && auth.role !== "admin")) {
@@ -2012,89 +2425,103 @@ export const initSignalingSocket = (io) => {
         });
         return;
       }
+      if (isSocketRateLimited(socket, "host:status-update", 15, 10000)) return;
 
       const payloadData = data || {};
-      const hostId =
-        auth.role === "admin"
-          ? payloadData.hostId || payloadData.userId
-          : auth.userId;
-      if (hostId) {
-        const hasServiceUpdate =
-          payloadData.servicePreference !== undefined || payloadData.serviceType !== undefined;
-        const serviceFields = hasServiceUpdate
-          ? normalizeSocketServiceFields(payloadData.servicePreference, payloadData.serviceType)
-          : null;
-
-        const hasOnlineUpdate =
-          payloadData.online !== undefined || payloadData.isOnline !== undefined;
-        const nextOnlineBool =
-          payloadData.isOnline !== undefined
-            ? Boolean(payloadData.isOnline)
-            : Boolean(payloadData.online);
-
-        const payload = {
-          userId: String(hostId),
-          hostId: String(hostId),
-          ...(payloadData.name !== undefined
-            ? { name: String(payloadData.name).slice(0, 80) }
-            : {}),
-          ...(payloadData.avatar !== undefined
-            ? { avatar: sanitizeSocketAvatarUrl(payloadData.avatar) }
-            : {}),
-          ...(hasOnlineUpdate
-            ? { online: nextOnlineBool, isOnline: nextOnlineBool }
-            : {}),
-          ...serviceFields,
-        };
-
-        const dbUpdate = {};
-        if (payloadData.online !== undefined || payloadData.isOnline !== undefined) {
-          const val =
-            payloadData.isOnline !== undefined
-              ? Boolean(payloadData.isOnline)
-              : Boolean(payloadData.online);
-          dbUpdate.isOnline = val;
-          dbUpdate.online = val;
-          if (val) dbUpdate.lastOnlineAt = new Date();
-        }
-        if (serviceFields) {
-          dbUpdate.servicePreference = serviceFields.servicePreference;
-          dbUpdate.serviceType = serviceFields.serviceType;
-        }
-
-        if (Object.keys(dbUpdate).length > 0) {
-          try {
-            if (mongoose.isValidObjectId(hostId)) {
-              await Host.findByIdAndUpdate(hostId, dbUpdate);
-            } else {
-              await Host.findOneAndUpdate(
-                { $or: [{ phone: String(hostId) }, { name: String(hostId) }] },
-                dbUpdate
-              );
-            }
-          } catch {}
-        }
-
-        io.emit("host:status-changed", payload);
+      const requestedHostId = payloadData.hostId || payloadData.userId;
+      if (
+        auth.role === "host" &&
+        requestedHostId &&
+        String(requestedHostId) !== auth.userId &&
+        (!socket?.data?.auth?.phone ||
+          String(requestedHostId) !== String(socket.data.auth.phone))
+      ) {
+        socket.emit("auth:error", {
+          event: "host:status-update",
+          message: "Forbidden: You can only update your own host status.",
+        });
+        return;
       }
+      const hostId = auth.role === "admin" ? requestedHostId : auth.userId;
+      if (!hostId) return;
+
+      // Re-verify active host status in DB so suspended/deleted hosts cannot toggle back online
+      let targetHostDoc = null;
+      try {
+        targetHostDoc = await findHostByIdentifier(hostId);
+      } catch {}
+
+      if (!targetHostDoc || targetHostDoc.isDeleted || targetHostDoc.status !== "active") {
+        if (auth.role === "host") {
+          socket.emit("auth:error", {
+            event: "host:status-update",
+            message: "Host account is currently suspended or deactivated.",
+          });
+        }
+        return;
+      }
+
+      const canonicalHostId = String(targetHostDoc._id);
+      const hasServiceUpdate =
+        payloadData.servicePreference !== undefined || payloadData.serviceType !== undefined;
+      const serviceFields = hasServiceUpdate
+        ? normalizeSocketServiceFields(payloadData.servicePreference, payloadData.serviceType)
+        : null;
+
+      const hasOnlineUpdate =
+        payloadData.online !== undefined || payloadData.isOnline !== undefined;
+      const nextOnlineBool =
+        payloadData.isOnline !== undefined
+          ? parseStrictBoolean(payloadData.isOnline, false)
+          : parseStrictBoolean(payloadData.online, false);
+
+      const payload = {
+        userId: canonicalHostId,
+        hostId: canonicalHostId,
+        ...(payloadData.name !== undefined
+          ? { name: String(payloadData.name).slice(0, 80) }
+          : {}),
+        ...(payloadData.avatar !== undefined
+          ? { avatar: sanitizeBroadcastAvatar(payloadData.avatar) }
+          : {}),
+        ...(hasOnlineUpdate
+          ? { online: nextOnlineBool, isOnline: nextOnlineBool }
+          : {}),
+        ...serviceFields,
+      };
+
+      const dbUpdate = {};
+      if (hasOnlineUpdate) {
+        dbUpdate.isOnline = nextOnlineBool;
+        dbUpdate.online = nextOnlineBool;
+        if (nextOnlineBool) dbUpdate.lastOnlineAt = new Date();
+      }
+      if (serviceFields) {
+        dbUpdate.servicePreference = serviceFields.servicePreference;
+        dbUpdate.serviceType = serviceFields.serviceType;
+      }
+
+      if (Object.keys(dbUpdate).length > 0) {
+        try {
+          await Host.findByIdAndUpdate(targetHostDoc._id, dbUpdate);
+        } catch {}
+      }
+
+      io.emit("host:status-changed", payload);
     });
 
-    // Handle Disconnect (Abrupt closure / Network drop)
+    // Handle Disconnect (Multi-tab safe: ends call owned by disconnecting tab; marks host offline only when last tab closes)
     socket.on("disconnect", async () => {
       connectedSockets.delete(socket.id);
-      for (const bucketKey of socketRateBuckets.keys()) {
-        if (bucketKey.startsWith(`${socket.id}:`)) {
-          socketRateBuckets.delete(bucketKey);
-        }
-      }
+
       for (const [pendingId, entry] of pendingCalls.entries()) {
         if (entry?.callerSocketId === socket.id || entry?.hostSocketId === socket.id) {
           clearPendingCall(pendingId, { releaseBusyIfAccepted: true });
           const peerId =
             entry.callerSocketId === socket.id ? entry.hostId : entry.callerId;
           const peerSock =
-            userSockets.get(String(peerId)) ||
-            (peerId === entry.callerId ? entry.callerSocketId : entry.hostSocketId);
+            (peerId === entry.callerId ? entry.callerSocketId : entry.hostSocketId) ||
+            getPrimaryUserSocketId(peerId);
           const discReason =
             entry.callerSocketId === socket.id ? "caller_disconnected" : "host_disconnected";
           if (peerSock) {
@@ -2116,36 +2543,48 @@ export const initSignalingSocket = (io) => {
 
       if (user) {
         console.log(`[Socket Disconnected] User ${user.userId} (${user.role})`);
+        const remainingSockets = removeUserSocket(user.userId, socket.id);
 
-        // Guard against stale-socket disconnects when user already reconnected on a newer socket!
-        const isCurrentActiveSocket = userSockets.get(user.userId) === socket.id;
-        if (!isCurrentActiveSocket) {
-          return;
+        // Cancel any in-flight starting call owned by this user if no remaining sockets
+        const startingCallId = userStartingCalls.get(user.userId);
+        if (startingCallId && remainingSockets === 0) {
+          cancelledStartingCalls.add(startingCallId);
         }
 
-        userSockets.delete(user.userId);
-
-        // Check if user was in an active call session
+        // End active call if THIS disconnecting socket owns the call tab OR it was the user's last socket
         const activeCallId = userActiveCalls.get(user.userId);
         if (activeCallId && activeCallSessions.has(activeCallId)) {
           const session = activeCallSessions.get(activeCallId);
-          deleteSessionMappings(activeCallId, session);
+          const ownsCallSocket =
+            session.callerSocketId === socket.id || session.hostSocketId === socket.id;
 
-          await finalizeCallSession(session, "user_disconnected");
+          if (ownsCallSocket || remainingSockets === 0) {
+            deleteSessionMappings(activeCallId, session);
 
-          const isCaller =
-            user.userId === session.callerId || user.userId === session.resolvedCallerId;
-          const peerId = isCaller ? session.hostId : session.resolvedCallerId || session.callerId;
-          const peerSocketId = userSockets.get(String(peerId));
-          if (peerSocketId) {
-            io.to(peerSocketId).emit("call:ended", {
-              callId: activeCallId,
-              reason: "peer_disconnected",
-            });
+            await finalizeCallSession(session, "user_disconnected");
+
+            const isCaller =
+              user.userId === session.callerId || user.userId === session.resolvedCallerId;
+            const peerId = isCaller ? session.hostId : session.resolvedCallerId || session.callerId;
+            const peerSocketId =
+              (isCaller ? session.hostSocketId : session.callerSocketId) ||
+              getPrimaryUserSocketId(peerId);
+            if (peerSocketId) {
+              io.to(peerSocketId).emit("call:ended", {
+                callId: activeCallId,
+                reason: "peer_disconnected",
+              });
+            } else if (peerId) {
+              io.to(`user:${peerId}`).emit("call:ended", {
+                callId: activeCallId,
+                reason: "peer_disconnected",
+              });
+            }
           }
         }
 
-        if (user.role === "host") {
+        // Only mark Host offline in DB when ALL of the host's connected tabs have disconnected
+        if (user.role === "host" && remainingSockets === 0) {
           try {
             if (mongoose.isValidObjectId(user.userId)) {
               await Host.findByIdAndUpdate(user.userId, {
@@ -2174,25 +2613,75 @@ export const initSignalingSocket = (io) => {
     });
   });
 
-  const stopActiveCallSession = (callId) => {
+  /**
+   * Async stopActiveCallSession: halts timer, cancels startup if starting, awaits in-flight tick/finalization
+   * so REST recordCallEnd never races with an active socket tick.
+   */
+  const stopActiveCallSession = async (callId) => {
     if (!callId) return false;
     const key = String(callId);
     clearPendingCall(key, { releaseBusyIfAccepted: false });
+
+    if (startingCallSessions.has(key)) {
+      cancelledStartingCalls.add(key);
+      await startingCallSessions.get(key)?.catch?.(() => {});
+    }
+
     const session = activeCallSessions.get(key);
     if (!session) return false;
+
     session.finalizing = true;
     if (session.timer) {
       clearInterval(session.timer);
       session.timer = null;
     }
     deleteSessionMappings(key, session);
+
+    if (session.tickPromise) {
+      await session.tickPromise.catch(() => {});
+    }
+    if (session.finalizePromise) {
+      await session.finalizePromise.catch(() => {});
+    }
     return true;
+  };
+
+  /**
+   * Gracefully finalizes all active in-progress calls prior to process exit (SIGINT / SIGTERM).
+   */
+  const shutdownActiveCalls = async () => {
+    clearInterval(recoveryInterval);
+    for (const [cid, entry] of pendingCalls.entries()) {
+      if (entry?.mediaTimeout) {
+        clearTimeout(entry.mediaTimeout);
+        entry.mediaTimeout = null;
+      }
+      if (entry?.state === "accepted_awaiting_media" && entry?.hostId) {
+        await releaseHostBusyState(entry.hostId);
+      }
+      pendingCalls.delete(cid);
+    }
+
+    const activeSnapshot = Array.from(activeCallSessions.values());
+    await Promise.allSettled(
+      activeSnapshot.map((session) => {
+        deleteSessionMappings(session.callId, session);
+        return finalizeCallSession(session, "server_shutdown", {
+          skipFinalDeduction: false,
+        });
+      })
+    );
+    activeCallSessions.clear();
+    userActiveCalls.clear();
+    userStartingCalls.clear();
+    cancelledStartingCalls.clear();
   };
 
   return {
     recoverStaleCallSessions,
     activeCallSessions,
     stopActiveCallSession,
+    shutdownActiveCalls,
     cleanup: () => {
       clearInterval(recoveryInterval);
       for (const entry of pendingCalls.values()) {
@@ -2209,6 +2698,8 @@ export const initSignalingSocket = (io) => {
       }
       activeCallSessions.clear();
       userActiveCalls.clear();
+      userStartingCalls.clear();
+      cancelledStartingCalls.clear();
       pendingCalls.clear();
     },
   };

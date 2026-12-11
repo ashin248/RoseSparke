@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../models/User.js";
@@ -14,6 +15,8 @@ import {
   getMainLedger,
   computeAdminWithdrawableINR,
   reserveRewardFundINR,
+  refundRewardFundINR,
+  recordManualOfflineDepositInLedger,
 } from "../models/PlatformLedger.js";
 import {
   callPricing,
@@ -40,14 +43,27 @@ import {
   syncSinglePayoutStatusWithCashfree,
   reconcileStuckProcessingPayouts,
 } from "../services/payoutService.js";
-import { generateEncryptedInviteToken } from "../utils/cryptoHelper.js";
-import { generateToken, isWeakAdminPassword } from "../utils/tokenGenerator.js";
+import {
+  generateEncryptedInviteToken,
+  decryptBankAccount,
+} from "../utils/cryptoHelper.js";
+import {
+  generateToken,
+  verifyToken,
+  parseJwtExpiryMs,
+  isWeakAdminPassword,
+} from "../utils/tokenGenerator.js";
 import {
   DEFAULT_CLIENT_AVATAR,
   USER_CODE_REGEX,
   isSafeImageUrl,
   isValidPhoneNumber,
+  maskBankAccount,
+  parseStrictBoolean,
 } from "../utils/validationHelper.js";
+
+const DUMMY_ADMIN_BCRYPT_HASH =
+  "$2a$10$CwTycUXWue0Thq9StjUM0uJ8uX2P2jL3p3X9nH6z0Y8w2M4r1Q5mG";
 
 const getAdminActorIdentity = (req) =>
   String(
@@ -124,9 +140,8 @@ const getBootstrapAdminCredentials = async () => {
 export const getAdminLoginStatus = (req, res) => {
   return res.json({
     success: true,
-    message: "Admin Login Portal Ready. Submit POST with username and password.",
+    message: "Admin Login Portal Ready. Submit POST with credentials.",
     authMethod: "POST",
-    defaultUsername: "admin",
   });
 };
 
@@ -137,14 +152,14 @@ export const adminLogin = async (req, res, next) => {
       (typeof username === "string" ? username : "admin").trim().toLowerCase() || "admin";
     const cleanPass = typeof password === "string" ? password.trim() : "";
 
-    if (!cleanPass) {
+    if (!cleanPass || cleanPass.length > 128) {
       return res.status(401).json({
         success: false,
         message: "Invalid administrator credentials.",
       });
     }
 
-    let adminDoc = await Admin.findOne({ username: cleanUser });
+    let adminDoc = await Admin.findOne({ username: cleanUser }).select("+password +tokenVersion");
     let isMatch = false;
 
     if (adminDoc) {
@@ -164,10 +179,21 @@ export const adminLogin = async (req, res, next) => {
         cleanPass === bootstrap.password
       ) {
         isMatch = true;
+      } else {
+        await bcrypt.compare(cleanPass, DUMMY_ADMIN_BCRYPT_HASH).catch(() => {});
       }
     }
 
     if (!isMatch) {
+      await AuditLog.create({
+        userId: cleanUser,
+        userRole: "admin",
+        action: "ADMIN_LOGIN_FAILED",
+        ipAddress: req.ip || "Unknown",
+        userAgent: req.headers?.["user-agent"] || "Admin Portal",
+        details: { username: cleanUser },
+      }).catch(() => {});
+
       return res.status(401).json({
         success: false,
         message: "Invalid administrator credentials.",
@@ -191,18 +217,23 @@ export const adminLogin = async (req, res, next) => {
       id: adminDoc._id,
       role: "admin",
       username: adminDoc.username,
-      tokenVersion: adminDoc.tokenVersion || 0,
+      tokenVersion: Number(adminDoc.tokenVersion) || 0,
     });
 
+    const cookieMaxAge = parseJwtExpiryMs();
     res.cookie("rosesparke_admin_token", token, {
       ...getCookieOptions(),
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: cookieMaxAge,
     });
 
-    res.cookie("rosesparke_token", token, {
-      ...getCookieOptions(),
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    await AuditLog.create({
+      userId: String(adminDoc._id),
+      userRole: "admin",
+      action: "ADMIN_LOGIN_SUCCESS",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: { username: adminDoc.username },
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -220,7 +251,31 @@ export const adminLogin = async (req, res, next) => {
   }
 };
 
-export const adminLogout = (req, res) => {
+export const adminLogout = async (req, res) => {
+  try {
+    let token = req.cookies?.rosesparke_admin_token;
+    if (!token && req.headers?.authorization?.startsWith("Bearer ")) {
+      token = req.headers.authorization.split(" ")[1];
+    }
+    if (token) {
+      const decoded = verifyToken(token);
+      if (decoded?.role === "admin" && mongoose.isValidObjectId(decoded.id)) {
+        await Admin.findByIdAndUpdate(decoded.id, { $inc: { tokenVersion: 1 } }).catch(() => {});
+        disconnectUserSocketsSafe(req, decoded.id, "logout", "Admin session signed out.");
+        await AuditLog.create({
+          userId: String(decoded.id),
+          userRole: "admin",
+          action: "ADMIN_LOGOUT",
+          ipAddress: req.ip || "Unknown",
+          userAgent: req.headers?.["user-agent"] || "Admin Portal",
+          details: { username: decoded.username || null },
+        }).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort token revocation on logout
+  }
+
   const opts = getCookieOptions();
   res.clearCookie("rosesparke_admin_token", opts);
   res.clearCookie("rosesparke_token", opts);
@@ -261,6 +316,10 @@ export const adminChangePassword = async (req, res, next) => {
       return res.status(400).json({ success: false, message: "Current and new passwords are required." });
     }
 
+    if (cleanNew.length > 128) {
+      return res.status(400).json({ success: false, message: "New password cannot exceed 128 characters." });
+    }
+
     if (process.env.NODE_ENV === "production") {
       if (isWeakAdminPassword(cleanNew)) {
         return res.status(400).json({
@@ -275,10 +334,10 @@ export const adminChangePassword = async (req, res, next) => {
 
     let adminDoc =
       req.admin?._id && mongoose.isValidObjectId(req.admin._id)
-        ? await Admin.findById(req.admin._id)
+        ? await Admin.findById(req.admin._id).select("+password +tokenVersion")
         : null;
     if (!adminDoc) {
-      adminDoc = await Admin.findOne({ username: targetUser });
+      adminDoc = await Admin.findOne({ username: targetUser }).select("+password +tokenVersion");
     }
 
     let isMatch = false;
@@ -311,6 +370,7 @@ export const adminChangePassword = async (req, res, next) => {
         username: targetUser,
         password: hashedPassword,
         role: "admin",
+        tokenVersion: 1,
       });
     } else {
       adminDoc.password = hashedPassword;
@@ -318,7 +378,31 @@ export const adminChangePassword = async (req, res, next) => {
       await adminDoc.save();
     }
 
-    return res.json({ success: true, message: "Admin password updated successfully." });
+    const refreshedToken = generateToken({
+      id: adminDoc._id,
+      role: "admin",
+      username: adminDoc.username,
+      tokenVersion: Number(adminDoc.tokenVersion) || 0,
+    });
+    res.cookie("rosesparke_admin_token", refreshedToken, {
+      ...getCookieOptions(),
+      maxAge: parseJwtExpiryMs(),
+    });
+
+    await AuditLog.create({
+      userId: String(adminDoc._id),
+      userRole: "admin",
+      action: "ADMIN_PASSWORD_CHANGED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: { username: adminDoc.username },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: "Admin password updated successfully.",
+      token: refreshedToken,
+    });
   } catch (error) {
     next(error);
   }
@@ -326,16 +410,31 @@ export const adminChangePassword = async (req, res, next) => {
 
 export const getMetrics = async (req, res, next) => {
   try {
-    const [totalClients, totalHosts, onlineHosts, totalCalls, payments] =
+    const [totalClients, totalHosts, onlineHosts, totalCalls, revenueAgg] =
       await Promise.all([
-        User.countDocuments({ role: "client" }),
-        Host.countDocuments({ status: "active" }),
-        Host.countDocuments({ $or: [{ isOnline: true }, { online: true }] }),
+        User.countDocuments({ role: "client", isDeleted: { $ne: true } }),
+        Host.countDocuments({ status: "active", isDeleted: { $ne: true } }),
+        Host.countDocuments({
+          status: "active",
+          isDeleted: { $ne: true },
+          $or: [{ isOnline: true }, { online: true }],
+        }),
         CallTransaction.countDocuments(),
-        PaymentOrder.find({ status: "paid" }),
+        PaymentOrder.aggregate([
+          { $match: { status: "paid" } },
+          {
+            $group: {
+              _id: null,
+              gross: { $sum: { $ifNull: ["$amount", 0] } },
+              refunded: { $sum: { $ifNull: ["$refundedAmountINR", 0] } },
+            },
+          },
+        ]),
       ]);
 
-    const totalRevenue = payments.reduce((acc, p) => acc + (p.amount || 0), 0);
+    const rawGross = Number(revenueAgg?.[0]?.gross) || 0;
+    const rawRefunded = Number(revenueAgg?.[0]?.refunded) || 0;
+    const totalRevenue = round2(Math.max(0, rawGross - rawRefunded));
 
     const summaryData = {
       totalClients,
@@ -343,13 +442,18 @@ export const getMetrics = async (req, res, next) => {
       onlineHosts,
       activeHosts: onlineHosts,
       totalCalls,
-      totalRevenue: Number(totalRevenue.toFixed(2)),
+      totalRevenue,
       systemStatus: "online",
       timestamp: new Date().toISOString(),
     };
 
     return res.json({
       success: true,
+      admin: {
+        id: req.admin?._id || null,
+        username: req.admin?.username || "admin",
+        role: "admin",
+      },
       metrics: summaryData,
       dashboard: summaryData,
     });
@@ -502,16 +606,18 @@ export const getIncome = async (req, res, next) => {
     const [
       calls,
       payments,
-      allHosts,
+      activeHosts,
       mainLedger,
       walletAgg,
       pendingReviewPayoutsCount,
       periodPayouts,
       unreconciledOrdersCount,
     ] = await Promise.all([
-      CallTransaction.find(queryFilter).sort({ createdAt: -1 }),
-      PaymentOrder.find(paymentFilter).sort({ paidAt: -1, createdAt: -1 }),
-      Host.find({ status: "active" }),
+      CallTransaction.find(queryFilter).sort({ createdAt: -1 }).lean(),
+      PaymentOrder.find(paymentFilter).sort({ paidAt: -1, createdAt: -1 }).lean(),
+      Host.find({ status: "active", isDeleted: { $ne: true } })
+        .select("_id name image avatar isOnline online isBusy status ratePerMinute")
+        .lean(),
       PlatformLedger.findOne({ key: "main" }).lean(),
       User.aggregate([
         { $match: { isDeleted: { $ne: true } } },
@@ -567,11 +673,12 @@ export const getIncome = async (req, res, next) => {
 
     let clientDepositGross = 0;
     let cashfreeFeesActual = 0;
-    let clientDepositNet = 0;
+    let periodRefundedAmountINR = 0;
 
+    const recentPaymentsForList = payments.slice(0, 200);
     const depositUserObjectIds = Array.from(
       new Set(
-        payments
+        recentPaymentsForList
           .map((p) => String(p.userId || "").trim())
           .filter((id) => mongoose.isValidObjectId(id))
       )
@@ -583,8 +690,20 @@ export const getIncome = async (req, res, next) => {
       : [];
     const depositUserMap = new Map(depositUsers.map((u) => [String(u._id), u]));
 
-    const depositTransactions = payments.map((p) => {
-      const gross = round2(p.amount || 0);
+    const depositTransactions = [];
+    for (let idx = 0; idx < payments.length; idx += 1) {
+      const p = payments[idx];
+      const rawGross = round2(Math.max(0, Number(p.amount) || 0));
+      const refundedAmt = round2(
+        Math.min(
+          rawGross,
+          Math.max(
+            0,
+            Number(p.refundedAmountINR) || (p.refundStatus === "SUCCESS" ? rawGross : 0)
+          )
+        )
+      );
+      const effectiveGross = round2(Math.max(0, rawGross - refundedAmt));
       const hasExplicitNetOrReconciled =
         Boolean(p.feeReconciled) ||
         (p.netAmountINR !== undefined && p.netAmountINR !== null && p.netAmountINR > 0);
@@ -595,50 +714,60 @@ export const getIncome = async (req, res, next) => {
         p.gatewayFeeINR >= 0
           ? round2(p.gatewayFeeINR)
           : p.netAmountINR !== undefined && p.netAmountINR !== null && p.netAmountINR > 0
-          ? round2(Math.max(0, gross - p.netAmountINR))
-          : round2(gross * (activeSplitCfg.cashfreeFeePercent / 100));
-      const net =
+          ? round2(Math.max(0, rawGross - p.netAmountINR))
+          : round2(rawGross * (activeSplitCfg.cashfreeFeePercent / 100));
+      const netBeforeRefund =
         p.netAmountINR !== undefined && p.netAmountINR !== null && p.netAmountINR > 0
           ? round2(p.netAmountINR)
-          : round2(Math.max(0, gross - fee));
+          : round2(Math.max(0, rawGross - fee));
+      const effectiveNet = round2(netBeforeRefund - refundedAmt);
 
-      clientDepositGross += gross;
+      clientDepositGross += effectiveGross;
       cashfreeFeesActual += fee;
-      clientDepositNet += net;
+      periodRefundedAmountINR += refundedAmt;
 
-      const rawUserId = String(p.userId || "").trim();
-      const matchedDepositUser = depositUserMap.get(rawUserId);
-      const safeUserDisplay =
-        matchedDepositUser?.userCode ||
-        matchedDepositUser?.nickname ||
-        (rawUserId && !rawUserId.includes("@") ? rawUserId : "Client");
+      if (idx < 200) {
+        const rawUserId = String(p.userId || "").trim();
+        const matchedDepositUser = depositUserMap.get(rawUserId);
+        const safeUserDisplay =
+          matchedDepositUser?.userCode ||
+          matchedDepositUser?.nickname ||
+          (rawUserId && !rawUserId.includes("@") ? rawUserId : "Client");
 
-      return {
-        id: p.orderId,
-        user: safeUserDisplay,
-        userCode: matchedDepositUser?.userCode || null,
-        userNickname: matchedDepositUser?.nickname || null,
-        pack: `Package (${p.coins} coins)`,
-        amount: `₹${gross}`,
-        grossAmount: gross,
-        gatewayFeeINR: fee,
-        serviceChargeINR: round2(p.serviceChargeINR || 0),
-        serviceTaxINR: round2(p.serviceTaxINR || 0),
-        netAmountINR: net,
-        feeSource: p.feeSource || "estimated_pending_settlement",
-        feeReconciled: Boolean(p.feeReconciled),
-        paymentGroup: p.paymentGroup || null,
-        bankReference: p.bankReference || null,
-        gateway: p.gateway || "Cashfree",
-        paymentMethod: p.paymentMethod || "Cashfree Checkout",
-        status: p.refundStatus === "SUCCESS" ? "Refunded" : "Success",
-        timestamp: p.paidAt || p.createdAt,
-      };
-    });
+        depositTransactions.push({
+          id: p.orderId,
+          user: safeUserDisplay,
+          userCode: matchedDepositUser?.userCode || null,
+          userNickname: matchedDepositUser?.nickname || null,
+          pack: `Package (${p.coins} coins)`,
+          amount: `₹${rawGross}`,
+          grossAmount: rawGross,
+          refundedAmountINR: refundedAmt,
+          gatewayFeeINR: fee,
+          serviceChargeINR: round2(p.serviceChargeINR || 0),
+          serviceTaxINR: round2(p.serviceTaxINR || 0),
+          netAmountINR: effectiveNet,
+          feeSource: p.feeSource || "estimated_pending_settlement",
+          feeReconciled: Boolean(p.feeReconciled),
+          paymentGroup: p.paymentGroup || null,
+          bankReference: p.bankReference || null,
+          gateway: p.gateway || "Cashfree",
+          paymentMethod: p.paymentMethod || "Cashfree Checkout",
+          status:
+            refundedAmt >= rawGross && rawGross > 0
+              ? "Refunded"
+              : refundedAmt > 0
+              ? "Partially Refunded"
+              : "Success",
+          timestamp: p.paidAt || p.createdAt,
+        });
+      }
+    }
 
     clientDepositGross = round2(clientDepositGross);
     cashfreeFeesActual = round2(cashfreeFeesActual);
-    clientDepositNet = round2(clientDepositNet);
+    periodRefundedAmountINR = round2(periodRefundedAmountINR);
+    const clientDepositNet = round2(clientDepositGross - cashfreeFeesActual);
 
     const cashfreeFeesTotal = round2(cashfreeFeesActual + callGatewayFees);
     const rewardFundAvailable = round2(
@@ -648,7 +777,7 @@ export const getIncome = async (req, res, next) => {
       Math.max(0, Number(walletAgg?.[0]?.totalNetINR) || 0)
     );
 
-    // Group calls by host to compute activeHostsToday
+    // Group calls by host to compute activeHostsToday (including hosts suspended/deactivated after calls)
     const hostCallMap = new Map();
     calls.forEach((c) => {
       const hid = String(c.hostId);
@@ -658,6 +787,7 @@ export const getIncome = async (req, res, next) => {
           totalCoins: 0,
           hostEarnings: 0,
           ownerEarnings: 0,
+          fallbackHostName: c.hostName || "Host",
         });
       }
       const entry = hostCallMap.get(hid);
@@ -667,13 +797,27 @@ export const getIncome = async (req, res, next) => {
       entry.ownerEarnings += c.adminCommissionRupees || 0;
     });
 
+    const activeHostIdSet = new Set(activeHosts.map((h) => String(h._id)));
+    const missingCallHostIds = Array.from(hostCallMap.keys()).filter(
+      (hid) => !activeHostIdSet.has(hid) && mongoose.isValidObjectId(hid)
+    );
+    const extraCallHosts = missingCallHostIds.length
+      ? await Host.find({ _id: { $in: missingCallHostIds } })
+          .select("_id name image avatar isOnline online isBusy status ratePerMinute")
+          .lean()
+      : [];
+    const allHostsForIncome = [...activeHosts, ...extraCallHosts];
+    const seenHostIds = new Set();
+
     const activeHostsToday = [];
     const inactiveHostsToday = [];
 
-    allHosts.forEach((h) => {
+    allHostsForIncome.forEach((h) => {
       const hid = String(h._id);
-      const isOnline = Boolean(h.isOnline || h.online);
-      const statusStr = h.isBusy ? "busy" : isOnline ? "online" : "offline";
+      seenHostIds.add(hid);
+      const isOnline = h.status === "active" && Boolean(h.isOnline || h.online);
+      const statusStr =
+        h.status !== "active" ? h.status : h.isBusy ? "busy" : isOnline ? "online" : "offline";
 
       if (hostCallMap.has(hid)) {
         const stats = hostCallMap.get(hid);
@@ -690,7 +834,7 @@ export const getIncome = async (req, res, next) => {
           hostEarnings: round2(stats.hostEarnings),
           ownerEarnings: round2(stats.ownerEarnings),
         });
-      } else {
+      } else if (h.status === "active") {
         inactiveHostsToday.push({
           hostId: hid,
           name: h.name,
@@ -699,6 +843,24 @@ export const getIncome = async (req, res, next) => {
         });
       }
     });
+
+    // Include any historical call rows whose host document was hard-removed
+    for (const [hid, stats] of hostCallMap.entries()) {
+      if (seenHostIds.has(hid)) continue;
+      activeHostsToday.push({
+        hostId: hid,
+        name: stats.fallbackHostName || "Removed Host",
+        avatar: "/rosesparke.logoMain.png",
+        status: "deleted",
+        videoRate: Number(callPricing.videoCustomerPerMinute.toFixed(2)),
+        ratePerMinute: callPricing.videoCoinsPerMinute,
+        callCount: stats.calls.length,
+        liveCoins: stats.totalCoins,
+        coinsEarnedToday: stats.totalCoins,
+        hostEarnings: round2(stats.hostEarnings),
+        ownerEarnings: round2(stats.ownerEarnings),
+      });
+    }
 
     const adminWithdrawableINR = computeAdminWithdrawableINR(mainLedger);
     const { masked: maskedAdminPayoutAccount } = getResolvedAdminPayoutAccount(mainLedger);
@@ -723,8 +885,16 @@ export const getIncome = async (req, res, next) => {
           payoutId: mainLedger.payoutLiquidityAlert.payoutId || null,
           amountINR: round2(Number(mainLedger.payoutLiquidityAlert.amountINR) || 0),
           triggeredAt: mainLedger.payoutLiquidityAlert.triggeredAt || null,
+          updatedAt: mainLedger.payoutLiquidityAlert.updatedAt || null,
         }
-      : { active: false, message: "", payoutId: null, amountINR: 0, triggeredAt: null };
+      : {
+          active: false,
+          message: "",
+          payoutId: null,
+          amountINR: 0,
+          triggeredAt: null,
+          updatedAt: null,
+        };
     const sanitizedLedger = mainLedger
       ? {
           ...mainLedger,
@@ -738,6 +908,7 @@ export const getIncome = async (req, res, next) => {
       hostTotalIncome: round2(hostShare),
       clientDepositIncome: clientDepositGross,
       clientDepositGross,
+      periodRefundedAmountINR,
       cashfreeFeesActual,
       clientDepositNet,
       rewardFundTotal: round2(rewardsPool),
@@ -754,6 +925,8 @@ export const getIncome = async (req, res, next) => {
       totalAdminEarnedINR: round2(Number(mainLedger?.totalAdminEarnedINR) || 0),
       totalAdminWithdrawnINR: round2(Number(mainLedger?.totalAdminWithdrawnINR) || 0),
       totalAdminPendingWithdrawINR: round2(Number(mainLedger?.totalAdminPendingWithdrawINR) || 0),
+      totalAdminPendingFeeBufferINR: round2(Number(mainLedger?.totalAdminPendingFeeBufferINR) || 0),
+      totalManualOfflineDepositsINR: round2(Number(mainLedger?.totalManualOfflineDepositsINR) || 0),
       totalPayoutFeesINR: round2(Number(mainLedger?.totalPayoutFeesINR) || 0),
       totalHostWithdrawnINR: round2(Number(mainLedger?.totalHostWithdrawnINR) || 0),
       periodPayoutFeesINR,
@@ -782,30 +955,10 @@ export const getIncome = async (req, res, next) => {
         cashfreeFees: cashfreeFeesTotal,
         clientDepositGross,
         clientDepositNet,
+        periodRefundedAmountINR,
         unspentUserWalletLiabilityINR,
         totalCalls: calls.length,
       },
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-export const getRegisterLadyInfo = async (req, res, next) => {
-  try {
-    const recentInvites = await HostInvite.find({ hiddenFromAdmin: { $ne: true } })
-      .sort({ createdAt: -1 })
-      .limit(20);
-    return res.json({
-      success: true,
-      message: "Register Lady / Host Onboarding Portal Endpoint Ready. Submit POST to generate invite.",
-      schema: {
-        name: "string (optional/recommended)",
-        phone: "string (required, e.g. +919876543210)",
-        pin: "string (optional 4-digit PIN)",
-        validity: "string ('24h' | '48h' | '7d')",
-      },
-      recentInvites,
     });
   } catch (error) {
     next(error);
@@ -981,13 +1134,28 @@ export const getLadies = async (req, res, next) => {
     const hostDocs = await Host.find(filter).sort({ createdAt: -1 });
     const hostIds = hostDocs.map((h) => String(h._id));
 
-    const recentCalls = hostIds.length
-      ? await CallTransaction.find({ hostId: { $in: hostIds } })
-          .sort({ createdAt: -1 })
-          .limit(3000)
-          .lean()
-      : [];
+    const [hostCallAgg, recentCalls] = hostIds.length
+      ? await Promise.all([
+          CallTransaction.aggregate([
+            { $match: { hostId: { $in: hostIds } } },
+            {
+              $group: {
+                _id: "$hostId",
+                totalCalls: { $sum: 1 },
+                totalTalkSeconds: {
+                  $sum: { $ifNull: ["$billedSeconds", { $ifNull: ["$durationSeconds", 0] }] },
+                },
+              },
+            },
+          ]),
+          CallTransaction.find({ hostId: { $in: hostIds } })
+            .sort({ createdAt: -1 })
+            .limit(3000)
+            .lean(),
+        ])
+      : [[], []];
 
+    const statsByHost = new Map(hostCallAgg.map((row) => [String(row._id), row]));
     const callsByHost = new Map();
     for (const tx of recentCalls) {
       const hid = String(tx.hostId || "");
@@ -998,9 +1166,16 @@ export const getLadies = async (req, res, next) => {
     const ladies = hostDocs.map((doc) => {
       const hostObj = doc.toJSON();
       const hid = String(doc._id);
+      const agg = statsByHost.get(hid);
       const txs = callsByHost.get(hid) || [];
+      const totalCalls = Number(agg?.totalCalls) || txs.length;
+      const totalTalkSeconds = Number(agg?.totalTalkSeconds) || 0;
       if (txs.length === 0) {
-        return hostObj;
+        return {
+          ...hostObj,
+          totalCalls,
+          totalTalkSeconds,
+        };
       }
 
       const dayGroups = new Map();
@@ -1045,6 +1220,8 @@ export const getLadies = async (req, res, next) => {
 
       return {
         ...hostObj,
+        totalCalls,
+        totalTalkSeconds,
         shifts: aggregatedShifts,
       };
     });
@@ -1059,35 +1236,40 @@ export const updateLady = async (req, res, next) => {
   try {
     const { hostId } = req.params;
     const rawBody = req.body || {};
-    const ALLOWED_LADY_FIELDS = [
-      "name",
-      "age",
-      "bio",
-      "phone",
-      "avatar",
-      "image",
-      "images",
-      "languages",
-      "interests",
-      "servicePreference",
-      "serviceType",
-      "ratePerMinute",
-      "isOnline",
-      "online",
-      "isBusy",
-      "status",
-      "upiId",
-      "bankDetails",
-    ];
-    const updateData = {};
-    for (const key of ALLOWED_LADY_FIELDS) {
-      if (Object.prototype.hasOwnProperty.call(rawBody, key) && rawBody[key] !== undefined) {
-        updateData[key] = rawBody[key];
-      }
+
+    let host = null;
+    if (mongoose.isValidObjectId(hostId)) {
+      host = await Host.findById(hostId).select("+tokenVersion");
+    }
+    if (!host && typeof hostId === "string" && isValidPhoneNumber(hostId)) {
+      host = await Host.findOne({ phone: hostId.trim(), isDeleted: { $ne: true } }).select(
+        "+tokenVersion"
+      );
+    }
+    if (!host) {
+      return res.status(404).json({ success: false, message: "Host not found." });
     }
 
-    if (updateData.image !== undefined || updateData.avatar !== undefined) {
-      const resolvedImg = String(updateData.image || updateData.avatar || "").trim();
+    const prevStatus = host.status;
+    const prevCallWith = host.currentCallWith;
+
+    if (rawBody.name !== undefined) {
+      const cleanName = String(rawBody.name || "").trim();
+      if (!cleanName || cleanName.length > 80) {
+        return res.status(400).json({
+          success: false,
+          message: "Host name must be between 1 and 80 characters.",
+        });
+      }
+      host.name = cleanName;
+    }
+
+    if (rawBody.bio !== undefined) {
+      host.bio = String(rawBody.bio || "").trim().slice(0, 500);
+    }
+
+    if (rawBody.image !== undefined || rawBody.avatar !== undefined) {
+      const resolvedImg = String(rawBody.image ?? rawBody.avatar ?? "").trim();
       if (resolvedImg) {
         if (!isSafeImageUrl(resolvedImg)) {
           return res.status(400).json({
@@ -1095,87 +1277,199 @@ export const updateLady = async (req, res, next) => {
             message: "Invalid host photo URL format.",
           });
         }
-        updateData.image = resolvedImg;
-        updateData.avatar = resolvedImg;
+        host.image = resolvedImg;
+        host.avatar = resolvedImg;
       }
     }
 
-    if (updateData.isOnline !== undefined || updateData.online !== undefined) {
-      const onlineBool =
-        updateData.isOnline !== undefined ? Boolean(updateData.isOnline) : Boolean(updateData.online);
-      updateData.isOnline = onlineBool;
-      updateData.online = onlineBool;
+    if (rawBody.images !== undefined) {
+      if (!Array.isArray(rawBody.images) || rawBody.images.length > 10) {
+        return res.status(400).json({
+          success: false,
+          message: "images must be an array of at most 10 valid image URLs.",
+        });
+      }
+      const cleanImages = [];
+      for (const item of rawBody.images) {
+        const cleanUrl = String(item || "").trim();
+        if (!cleanUrl || !isSafeImageUrl(cleanUrl)) {
+          return res.status(400).json({
+            success: false,
+            message: "One or more host gallery photo URLs are invalid.",
+          });
+        }
+        cleanImages.push(cleanUrl);
+      }
+      host.images = cleanImages;
     }
 
-    if (updateData.servicePreference !== undefined || updateData.serviceType !== undefined) {
-      const rawPref = String(updateData.servicePreference || updateData.serviceType || "").toLowerCase();
+    if (rawBody.languages !== undefined) {
+      if (!Array.isArray(rawBody.languages)) {
+        return res.status(400).json({
+          success: false,
+          message: "languages must be an array of strings.",
+        });
+      }
+      host.languages = rawBody.languages
+        .map((item) => String(item || "").trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 20);
+    }
+
+    if (rawBody.interests !== undefined) {
+      if (!Array.isArray(rawBody.interests)) {
+        return res.status(400).json({
+          success: false,
+          message: "interests must be an array of strings.",
+        });
+      }
+      host.interests = rawBody.interests
+        .map((item) => String(item || "").trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 20);
+    }
+
+    if (rawBody.ratePerMinute !== undefined) {
+      const parsedRate = Number(rawBody.ratePerMinute);
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0 || parsedRate > 10000) {
+        return res.status(400).json({
+          success: false,
+          message: "ratePerMinute must be a positive number.",
+        });
+      }
+      host.ratePerMinute = Math.round(parsedRate);
+    }
+
+    if (rawBody.isOnline !== undefined || rawBody.online !== undefined) {
+      const parsedOnline = parseStrictBoolean(
+        rawBody.isOnline !== undefined ? rawBody.isOnline : rawBody.online
+      );
+      if (parsedOnline === null) {
+        return res.status(400).json({
+          success: false,
+          message: "isOnline must be a boolean value.",
+        });
+      }
+      host.isOnline = parsedOnline;
+      host.online = parsedOnline;
+    }
+
+    if (rawBody.isBusy !== undefined) {
+      const parsedBusy = parseStrictBoolean(rawBody.isBusy);
+      if (parsedBusy === null) {
+        return res.status(400).json({
+          success: false,
+          message: "isBusy must be a boolean value.",
+        });
+      }
+      host.isBusy = parsedBusy;
+    }
+
+    if (rawBody.servicePreference !== undefined || rawBody.serviceType !== undefined) {
+      const rawPref = String(rawBody.servicePreference ?? rawBody.serviceType ?? "")
+        .trim()
+        .toLowerCase();
       if (rawPref.includes("both") || (rawPref.includes("audio") && rawPref.includes("video"))) {
-        updateData.servicePreference = "Both";
-        updateData.serviceType = "both";
+        host.servicePreference = "Both";
+        host.serviceType = "both";
       } else if (rawPref.includes("audio") || rawPref.includes("voice")) {
-        updateData.servicePreference = "Audio Call";
-        updateData.serviceType = "audio";
+        host.servicePreference = "Audio Call";
+        host.serviceType = "audio";
       } else if (rawPref.includes("video")) {
-        updateData.servicePreference = "Video Call";
-        updateData.serviceType = "video";
+        host.servicePreference = "Video Call";
+        host.serviceType = "video";
+      } else {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid service preference. Allowed values: Audio Call, Video Call, Both.",
+        });
       }
     }
 
-    if (updateData.phone !== undefined) {
-      const cleanPhone = String(updateData.phone || "").trim();
+    if (rawBody.phone !== undefined) {
+      const cleanPhone = String(rawBody.phone || "").trim();
       if (!cleanPhone || !isValidPhoneNumber(cleanPhone)) {
         return res.status(400).json({
           success: false,
           message: "Invalid host phone number format.",
         });
       }
-      updateData.phone = cleanPhone;
+      host.phone = cleanPhone;
     }
 
-    if (updateData.age !== undefined && updateData.age !== null && String(updateData.age).trim() !== "") {
-      const parsedAge = Number(updateData.age);
+    if (rawBody.age !== undefined && rawBody.age !== null && String(rawBody.age).trim() !== "") {
+      const parsedAge = Number(rawBody.age);
       if (!Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 99) {
         return res.status(400).json({
           success: false,
           message: "Host age must be an integer between 18 and 99.",
         });
       }
-      updateData.age = parsedAge;
+      host.age = parsedAge;
     }
 
-    if (rawBody.gpayNumber !== undefined && updateData.upiId === undefined) {
-      updateData.upiId = String(rawBody.gpayNumber || "").trim();
+    if (rawBody.status !== undefined) {
+      const cleanStatus = String(rawBody.status || "").trim().toLowerCase();
+      if (!["active", "suspended", "pending", "deleted"].includes(cleanStatus)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid host status. Allowed values: active, suspended, pending, deleted.",
+        });
+      }
+      host.status = cleanStatus;
     }
 
     let payoutDetailsChanged = false;
-    if (updateData.upiId !== undefined) {
-      const nextUpi = String(updateData.upiId || "").trim();
+    const rawUpi =
+      rawBody.upiId !== undefined
+        ? rawBody.upiId
+        : rawBody.gpayNumber !== undefined
+        ? rawBody.gpayNumber
+        : undefined;
+    if (rawUpi !== undefined) {
+      const nextUpi = String(rawUpi || "").trim();
       if (nextUpi !== "" && !isValidUpiVpa(nextUpi)) {
         return res.status(400).json({
           success: false,
           message: "Invalid UPI ID format. Please enter a valid UPI ID (e.g., name@okaxis).",
         });
       }
-      updateData.upiId = nextUpi;
-      payoutDetailsChanged = true;
+      if (nextUpi !== String(host.upiId || "").trim()) {
+        payoutDetailsChanged = true;
+      }
+      host.upiId = nextUpi;
     }
 
-    if (rawBody.bankAccount !== undefined || rawBody.ifsc !== undefined || updateData.bankDetails !== undefined) {
-      const incomingBank =
-        updateData.bankDetails && typeof updateData.bankDetails === "object"
-          ? { ...updateData.bankDetails }
-          : {};
-      if (rawBody.bankAccount !== undefined) {
-        incomingBank.accountNumber = String(rawBody.bankAccount).trim();
-      }
-      if (rawBody.ifsc !== undefined) {
-        incomingBank.ifsc = String(rawBody.ifsc).trim().toUpperCase();
-      }
+    if (
+      rawBody.bankAccount !== undefined ||
+      rawBody.ifsc !== undefined ||
+      rawBody.bankDetails !== undefined ||
+      rawBody.bankAccountName !== undefined
+    ) {
+      const existingPlainAcc = decryptBankAccount(host.bankDetails?.accountNumber || "").trim();
+      const maskedExistingAcc = maskBankAccount(existingPlainAcc);
+      const existingIfsc = String(host.bankDetails?.ifsc || "").trim().toUpperCase();
+      const incomingObj =
+        rawBody.bankDetails && typeof rawBody.bankDetails === "object" ? rawBody.bankDetails : {};
 
+      const rawAccInput =
+        rawBody.bankAccount !== undefined
+          ? String(rawBody.bankAccount).trim()
+          : incomingObj.accountNumber !== undefined
+          ? String(incomingObj.accountNumber).trim()
+          : existingPlainAcc;
       const nextAcc =
-        incomingBank.accountNumber !== undefined ? String(incomingBank.accountNumber).trim() : "";
+        existingPlainAcc &&
+        (rawAccInput === maskedExistingAcc || rawAccInput.includes("•"))
+          ? existingPlainAcc
+          : rawAccInput;
+
       const nextIfsc =
-        incomingBank.ifsc !== undefined ? String(incomingBank.ifsc).trim().toUpperCase() : "";
+        rawBody.ifsc !== undefined
+          ? String(rawBody.ifsc).trim().toUpperCase()
+          : incomingObj.ifsc !== undefined
+          ? String(incomingObj.ifsc).trim().toUpperCase()
+          : existingIfsc;
 
       if (nextAcc !== "" && !isValidBankAccount(nextAcc)) {
         return res.status(400).json({
@@ -1196,17 +1490,28 @@ export const updateLady = async (req, res, next) => {
         });
       }
 
-      if (incomingBank.ifsc !== undefined) incomingBank.ifsc = nextIfsc;
-      if (incomingBank.accountNumber !== undefined) incomingBank.accountNumber = nextAcc;
-      updateData.bankDetails = incomingBank;
-      payoutDetailsChanged = true;
+      if (nextAcc !== existingPlainAcc || nextIfsc !== existingIfsc) {
+        payoutDetailsChanged = true;
+      }
+      if (!host.bankDetails) host.bankDetails = {};
+      host.bankDetails.accountNumber = nextAcc;
+      host.bankDetails.ifsc = nextIfsc;
+      const nextAccName = rawBody.bankAccountName ?? incomingObj.accountName;
+      if (nextAccName !== undefined) {
+        host.bankDetails.accountName = String(nextAccName).trim().slice(0, 120);
+        payoutDetailsChanged = true;
+      }
+      if (incomingObj.bankName !== undefined) {
+        host.bankDetails.bankName = String(incomingObj.bankName).trim().slice(0, 120);
+      }
     }
 
     if (payoutDetailsChanged) {
-      updateData.cashfreeBeneficiaryId = "";
-      updateData.cashfreeBeneficiaryHash = "";
+      host.cashfreeBeneficiaryId = "";
+      host.cashfreeBeneficiaryHash = "";
     }
 
+    let shouldRevokeTokens = false;
     if (Object.prototype.hasOwnProperty.call(rawBody, "pin")) {
       if (
         rawBody.pin !== null &&
@@ -1214,35 +1519,80 @@ export const updateLady = async (req, res, next) => {
         String(rawBody.pin).trim() !== ""
       ) {
         const cleanPin = String(rawBody.pin).trim();
-        if (cleanPin.length < 4) {
+        if (cleanPin.length < 4 || cleanPin.length > 32) {
           return res.status(400).json({
             success: false,
-            message: "Security PIN must be at least 4 characters.",
+            message: "Security PIN must be between 4 and 32 characters.",
           });
         }
-        updateData.pin = isBcryptHash(cleanPin) ? cleanPin : await bcrypt.hash(cleanPin, 10);
+        host.pin = isBcryptHash(cleanPin) ? cleanPin : await bcrypt.hash(cleanPin, 10);
+        shouldRevokeTokens = true;
       }
     }
 
-    const updateOperation = updateData.pin
-      ? { $set: updateData, $inc: { tokenVersion: 1 } }
-      : { $set: updateData };
+    const becameInactive =
+      (host.status === "suspended" || host.status === "deleted") && prevStatus !== host.status;
+    if (becameInactive) {
+      host.isOnline = false;
+      host.online = false;
+      host.isBusy = false;
+      host.currentCallWith = null;
+      if (host.status === "deleted") {
+        host.isDeleted = true;
+        host.deletedAt = host.deletedAt || new Date();
+      }
+      shouldRevokeTokens = true;
+    }
 
-    let updated = null;
-    if (mongoose.isValidObjectId(hostId)) {
-      updated = await Host.findByIdAndUpdate(hostId, updateOperation, { new: true });
+    if (shouldRevokeTokens) {
+      host.tokenVersion = (Number(host.tokenVersion) || 0) + 1;
     }
-    if (!updated) {
-      updated = await Host.findOneAndUpdate(
-        { $or: [{ phone: hostId }, { name: hostId }] },
-        updateOperation,
-        { new: true }
-      );
+
+    await host.save();
+
+    if (becameInactive) {
+      const io = req.app?.get?.("io");
+      if (io) {
+        io.emit?.("host:status-changed", {
+          userId: String(host._id),
+          hostId: String(host._id),
+          online: false,
+          isOnline: false,
+          isBusy: false,
+          status: host.status,
+        });
+        if (prevCallWith) {
+          io.to?.(`user:${prevCallWith}`)?.emit?.("call:ended", {
+            reason: "host_suspended",
+            message: "Host is no longer available.",
+          });
+        }
+        disconnectUserSocketsSafe(
+          req,
+          host._id,
+          "account_suspended",
+          "Your host account status has been updated by administration."
+        );
+      }
     }
-    if (!updated) {
-      return res.status(404).json({ success: false, message: "Host not found." });
-    }
-    return res.json({ success: true, lady: updated });
+
+    const adminIdentity = getAdminActorIdentity(req);
+    await AuditLog.create({
+      userId: adminIdentity,
+      userRole: "admin",
+      action: "ADMIN_HOST_UPDATED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: {
+        hostId: String(host._id),
+        hostName: host.name,
+        status: host.status,
+        payoutDetailsChanged,
+        pinUpdated: Boolean(rawBody.pin && String(rawBody.pin).trim()),
+      },
+    }).catch(() => {});
+
+    return res.json({ success: true, lady: host });
   } catch (error) {
     next(error);
   }
@@ -1270,9 +1620,21 @@ export const deleteLady = async (req, res, next) => {
       });
     }
 
-    const adminIdentity = String(
-      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || req.user?._id || "admin"
-    );
+    const activeProcessingPayout = await Payout.exists({
+      recipientType: "host",
+      hostId: host._id,
+      status: "processing",
+    });
+    if (activeProcessingPayout) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Cannot deactivate this host while a bank/UPI payout transfer is currently processing. Sync the payout first.",
+      });
+    }
+
+    const adminIdentity = getAdminActorIdentity(req);
+    const activePeerId = host.currentCallWith;
 
     host.isDeleted = true;
     host.deletedAt = new Date();
@@ -1281,6 +1643,7 @@ export const deleteLady = async (req, res, next) => {
     host.isOnline = false;
     host.online = false;
     host.isBusy = false;
+    host.currentCallWith = null;
     host.tokenVersion = (Number(host.tokenVersion) || 0) + 1;
     await host.save();
 
@@ -1293,6 +1656,12 @@ export const deleteLady = async (req, res, next) => {
         isOnline: false,
         isBusy: false,
       });
+      if (activePeerId) {
+        io.to?.(`user:${activePeerId}`)?.emit?.("call:ended", {
+          reason: "host_deactivated",
+          message: "Host profile was deactivated by administration.",
+        });
+      }
       disconnectUserSocketsSafe(
         req,
         host._id,
@@ -1305,8 +1674,8 @@ export const deleteLady = async (req, res, next) => {
       userId: adminIdentity,
       userRole: "admin",
       action: "HOST_DELETED",
-      ipAddress: req.ip || "127.0.0.1",
-      userAgent: req.headers["user-agent"] || "Admin Portal",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
         hostId: String(host._id),
         hostName: host.name,
@@ -1334,8 +1703,27 @@ export const getClients = async (req, res, next) => {
     const clientDocs = await User.find(filter).select("-email").sort({ createdAt: -1 });
     const clientIds = clientDocs.map((c) => String(c._id));
 
-    const [callTxs, paidOrders] = clientIds.length
+    const [callAgg, orderAgg, callTxs, paidOrders] = clientIds.length
       ? await Promise.all([
+          CallTransaction.aggregate([
+            { $match: { callerId: { $in: clientIds } } },
+            {
+              $group: {
+                _id: "$callerId",
+                totalCalls: { $sum: 1 },
+                totalSpentCoins: { $sum: { $ifNull: ["$coinsDeducted", 0] } },
+              },
+            },
+          ]),
+          PaymentOrder.aggregate([
+            { $match: { userId: { $in: clientIds }, status: "paid" } },
+            {
+              $group: {
+                _id: "$userId",
+                totalPurchasedCoins: { $sum: { $ifNull: ["$coins", 0] } },
+              },
+            },
+          ]),
           CallTransaction.find({ callerId: { $in: clientIds } })
             .sort({ createdAt: -1 })
             .limit(4000)
@@ -1345,7 +1733,10 @@ export const getClients = async (req, res, next) => {
             .limit(4000)
             .lean(),
         ])
-      : [[], []];
+      : [[], [], [], []];
+
+    const callStatsByClient = new Map(callAgg.map((row) => [String(row._id), row]));
+    const orderStatsByClient = new Map(orderAgg.map((row) => [String(row._id), row]));
 
     const callsByClient = new Map();
     for (const tx of callTxs) {
@@ -1366,10 +1757,16 @@ export const getClients = async (req, res, next) => {
       const uid = String(doc._id);
       const userCalls = callsByClient.get(uid) || [];
       const userOrders = ordersByClient.get(uid) || [];
+      const callStats = callStatsByClient.get(uid);
+      const orderStats = orderStatsByClient.get(uid);
 
-      const totalCalls = userCalls.length;
-      const totalSpentCoins = userCalls.reduce((sum, c) => sum + (Number(c.coinsDeducted) || 0), 0);
-      const totalPurchasedCoins = userOrders.reduce((sum, o) => sum + (Number(o.coins) || 0), 0);
+      const totalCalls = Number(callStats?.totalCalls) || userCalls.length;
+      const totalSpentCoins =
+        Number(callStats?.totalSpentCoins) ||
+        userCalls.reduce((sum, c) => sum + (Number(c.coinsDeducted) || 0), 0);
+      const totalPurchasedCoins =
+        Number(orderStats?.totalPurchasedCoins) ||
+        userOrders.reduce((sum, o) => sum + (Number(o.coins) || 0), 0);
 
       const eventsByDate = new Map();
       const pushEvent = (ts, eventObj) => {
@@ -1443,11 +1840,17 @@ export const getClients = async (req, res, next) => {
   }
 };
 
-const resolveAdminTargetUser = async (userId, { includeTokenVersion = false } = {}) => {
+const resolveAdminTargetUser = async (
+  userId,
+  { includeTokenVersion = false, includeLoginHistory = false } = {}
+) => {
   if (!userId) return null;
   const clean = String(userId).trim();
   if (!clean) return null;
-  const selectSpec = includeTokenVersion ? "+tokenVersion" : undefined;
+  const selects = [];
+  if (includeTokenVersion) selects.push("+tokenVersion");
+  if (includeLoginHistory) selects.push("+loginHistory");
+  const selectSpec = selects.length ? selects.join(" ") : undefined;
 
   if (mongoose.isValidObjectId(clean)) {
     const q = User.findById(clean);
@@ -1480,6 +1883,12 @@ export const updateClientCoins = async (req, res, next) => {
 
     const user = await resolveAdminTargetUser(userId);
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
+    if (user.isDeleted) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot modify coin balance for a deactivated client account.",
+      });
+    }
 
     const prevCoins = Math.max(0, Number(user.coinBalance) || 0);
     const prevTotalNet = round2(Math.max(0, Number(user.walletNetValueINR) || 0));
@@ -1487,19 +1896,23 @@ export const updateClientCoins = async (req, res, next) => {
     const prevRewardNet = round2(
       Math.min(prevTotalNet, Math.max(0, Number(user.rewardNetValueINR) || 0))
     );
+    const prevFreeCoins = Math.min(
+      Math.max(0, prevCoins - prevRewardCoins),
+      Math.max(0, Number(user.freeCoinBalance) || 0)
+    );
 
     if (coinBalance !== undefined) {
       const parsedBalance = Number(coinBalance);
-      if (!Number.isFinite(parsedBalance) || parsedBalance < 0) {
+      if (!Number.isFinite(parsedBalance) || parsedBalance < 0 || parsedBalance > 10000000) {
         return res.status(400).json({
           success: false,
-          message: "coinBalance must be a non-negative number.",
+          message: "coinBalance must be a valid non-negative number.",
         });
       }
       user.coinBalance = Math.round(parsedBalance);
     } else if (adjustment !== undefined) {
       const parsedAdjustment = Number(adjustment);
-      if (!Number.isFinite(parsedAdjustment)) {
+      if (!Number.isFinite(parsedAdjustment) || Math.abs(parsedAdjustment) > 10000000) {
         return res.status(400).json({
           success: false,
           message: "adjustment must be a valid number.",
@@ -1517,30 +1930,38 @@ export const updateClientCoins = async (req, res, next) => {
     const cleanSource = String(fundingSource || "").trim().toLowerCase();
     const adminIdentity = getAdminActorIdentity(req);
     let appliedNetINR = 0;
+    let reservedRewardBackingINR = 0;
+    let manualOfflinePaidINR = 0;
+    const hasExplicitNetInput =
+      netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "";
 
     if (user.coinBalance === 0) {
       user.walletNetValueINR = 0;
       user.rewardCoinBalance = 0;
       user.rewardNetValueINR = 0;
+      user.freeCoinBalance = 0;
     } else if (user.coinBalance < prevCoins && prevCoins > 0) {
-      // Scale walletNetValueINR & reward buckets proportionally on coin reduction so remaining coins never inflate ₹/coin
+      // Scale walletNetValueINR, reward & free buckets proportionally on coin reduction
       const ratio = user.coinBalance / prevCoins;
       const nextRewardCoins = Math.min(user.coinBalance, Math.floor(prevRewardCoins * ratio));
+      const nextFreeCoins = Math.min(
+        Math.max(0, user.coinBalance - nextRewardCoins),
+        Math.floor(prevFreeCoins * ratio)
+      );
       const nextRewardNet = round2(prevRewardNet * ratio);
       const nextTotalNet = round2(Math.max(nextRewardNet, prevTotalNet * ratio));
       user.rewardCoinBalance = nextRewardCoins;
+      user.freeCoinBalance = nextFreeCoins;
       user.rewardNetValueINR = nextRewardNet;
       user.walletNetValueINR = nextTotalNet;
     } else if (addedCoins > 0 && cleanSource === "reward") {
-      const hasExplicitNet =
-        netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "";
-      if (hasExplicitNet && (!Number.isFinite(Number(netAmountINR)) || Number(netAmountINR) <= 0)) {
+      if (hasExplicitNetInput && (!Number.isFinite(Number(netAmountINR)) || Number(netAmountINR) <= 0)) {
         return res.status(400).json({
           success: false,
           message: "netAmountINR must be a positive number for reward-backed coin credits.",
         });
       }
-      const rewardBackingINR = hasExplicitNet
+      const rewardBackingINR = hasExplicitNetInput
         ? round2(Number(netAmountINR))
         : round2(addedCoins * COIN_TO_INR_RATIO);
 
@@ -1551,35 +1972,20 @@ export const updateClientCoins = async (req, res, next) => {
           message: `Insufficient Reward Fund balance to back ${addedCoins} reward coins (requires ₹${rewardBackingINR.toFixed(2)}).`,
         });
       }
+      reservedRewardBackingINR = rewardBackingINR;
 
       user.rewardCoinBalance = Math.min(user.coinBalance, prevRewardCoins + addedCoins);
       user.rewardNetValueINR = round2(prevRewardNet + rewardBackingINR);
       user.walletNetValueINR = round2(prevTotalNet + rewardBackingINR);
       appliedNetINR = rewardBackingINR;
-
-      await AuditLog.create({
-        userId: adminIdentity,
-        userRole: "admin",
-        action: "ADMIN_MANUAL_REWARD_CREDIT",
-        ipAddress: req.ip || "127.0.0.1",
-        userAgent: req.headers["user-agent"] || "Admin Portal",
-        details: {
-          targetUserId: String(user._id),
-          targetUserCode: user.userCode || null,
-          addedCoins,
-          rewardBackingINR,
-        },
-      }).catch(() => {});
     } else if (addedCoins > 0 && cleanSource === "paid") {
-      const hasExplicitNet =
-        netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "";
-      if (hasExplicitNet && (!Number.isFinite(Number(netAmountINR)) || Number(netAmountINR) < 0)) {
+      if (hasExplicitNetInput && (!Number.isFinite(Number(netAmountINR)) || Number(netAmountINR) < 0)) {
         return res.status(400).json({
           success: false,
           message: "netAmountINR must be a non-negative number.",
         });
       }
-      const paidBackingINR = hasExplicitNet
+      const paidBackingINR = hasExplicitNetInput
         ? round2(Number(netAmountINR))
         : round2(addedCoins * COIN_TO_INR_RATIO);
 
@@ -1587,21 +1993,8 @@ export const updateClientCoins = async (req, res, next) => {
         Math.max(user.rewardNetValueINR || 0, prevTotalNet + paidBackingINR)
       );
       appliedNetINR = paidBackingINR;
-
-      await AuditLog.create({
-        userId: adminIdentity,
-        userRole: "admin",
-        action: "ADMIN_MANUAL_PAID_CREDIT",
-        ipAddress: req.ip || "127.0.0.1",
-        userAgent: req.headers["user-agent"] || "Admin Portal",
-        details: {
-          targetUserId: String(user._id),
-          targetUserCode: user.userCode || null,
-          addedCoins,
-          paidBackingINR,
-        },
-      }).catch(() => {});
-    } else if (netAmountINR !== undefined && netAmountINR !== null && String(netAmountINR).trim() !== "") {
+      manualOfflinePaidINR = paidBackingINR;
+    } else if (hasExplicitNetInput) {
       // Optional explicit cash backing when Admin credits an offline/manual bank deposit without fundingSource
       const parsedNet = Number(netAmountINR);
       if (!Number.isFinite(parsedNet) || parsedNet < 0) {
@@ -1614,9 +2007,54 @@ export const updateClientCoins = async (req, res, next) => {
         Math.max(user.rewardNetValueINR || 0, (user.walletNetValueINR || 0) + parsedNet)
       );
       appliedNetINR = round2(parsedNet);
+      manualOfflinePaidINR = appliedNetINR;
+    } else if (addedCoins > 0) {
+      // ₹0 promotional / manual bonus coins go into freeCoinBalance so paid ₹/coin valuation is never diluted
+      user.freeCoinBalance = Math.min(
+        Math.max(0, user.coinBalance - prevRewardCoins),
+        prevFreeCoins + addedCoins
+      );
     }
 
-    await user.save();
+    try {
+      await user.save();
+    } catch (saveErr) {
+      if (reservedRewardBackingINR > 0) {
+        await refundRewardFundINR(reservedRewardBackingINR).catch(() => {});
+      }
+      throw saveErr;
+    }
+
+    if (manualOfflinePaidINR > 0) {
+      await recordManualOfflineDepositInLedger(manualOfflinePaidINR).catch((err) =>
+        console.error("[PlatformLedger] recordManualOfflineDepositInLedger error:", err.message)
+      );
+    }
+
+    const auditAction =
+      addedCoins > 0 && cleanSource === "reward"
+        ? "ADMIN_MANUAL_REWARD_CREDIT"
+        : addedCoins > 0 && cleanSource === "paid"
+        ? "ADMIN_MANUAL_PAID_CREDIT"
+        : "ADMIN_MANUAL_COIN_UPDATE";
+
+    await AuditLog.create({
+      userId: adminIdentity,
+      userRole: "admin",
+      action: auditAction,
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: {
+        targetUserId: String(user._id),
+        targetUserCode: user.userCode || null,
+        previousCoins: prevCoins,
+        newCoins: user.coinBalance,
+        deltaCoins: addedCoins,
+        fundingSource: cleanSource || "manual",
+        appliedNetINR,
+      },
+    }).catch(() => {});
+
     return res.json({
       success: true,
       fundingSource: cleanSource || "manual",
@@ -1635,10 +2073,28 @@ export const banClient = async (req, res, next) => {
 
     const user = await resolveAdminTargetUser(userId, { includeTokenVersion: true });
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
+    if (user.isDeleted) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot modify ban state for a deactivated client account.",
+      });
+    }
 
-    const newBanState = isBanned !== undefined ? Boolean(isBanned) : !user.isBanned;
+    let newBanState;
+    if (isBanned !== undefined) {
+      const parsed = parseStrictBoolean(isBanned);
+      if (parsed === null) {
+        return res.status(400).json({ success: false, message: "isBanned must be a boolean." });
+      }
+      newBanState = parsed;
+    } else {
+      newBanState = !user.isBanned;
+    }
+
     user.isBanned = newBanState;
-    user.banReason = newBanState ? (reason || "Suspended by Administrator") : null;
+    user.banReason = newBanState
+      ? String(reason || "Suspended by Administrator").trim().slice(0, 300)
+      : null;
     if (newBanState) {
       user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
     }
@@ -1651,6 +2107,16 @@ export const banClient = async (req, res, next) => {
         "account_banned",
         user.banReason || "Your account has been suspended by administration."
       );
+      await Report.updateMany(
+        { reportedUserId: String(user._id), status: "pending" },
+        {
+          $set: {
+            status: "resolved",
+            actionTaken: "Account banned by Administrator",
+            resolvedAt: new Date(),
+          },
+        }
+      ).catch(() => {});
     }
 
     const adminIdentity = getAdminActorIdentity(req);
@@ -1658,8 +2124,8 @@ export const banClient = async (req, res, next) => {
       userId: adminIdentity,
       userRole: "admin",
       action: newBanState ? "CLIENT_BANNED" : "CLIENT_UNBANNED",
-      ipAddress: req.ip || "127.0.0.1",
-      userAgent: req.headers["user-agent"] || "Admin Portal",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
         targetUserId: String(user._id),
         targetUserCode: user.userCode || null,
@@ -1686,13 +2152,22 @@ const setClientWalletFreezeState = async (req, res, next, frozen) => {
     user.frozenCoins = frozen ? Math.max(0, Number(user.coinBalance) || 0) : 0;
     await user.save();
 
+    if (frozen) {
+      disconnectUserSocketsSafe(
+        req,
+        user._id,
+        "wallet_frozen",
+        "Your wallet has been frozen by administration."
+      );
+    }
+
     const adminIdentity = getAdminActorIdentity(req);
     await AuditLog.create({
       userId: adminIdentity,
       userRole: "admin",
       action: frozen ? "CLIENT_WALLET_FROZEN" : "CLIENT_WALLET_UNFROZEN",
-      ipAddress: req.ip || "127.0.0.1",
-      userAgent: req.headers["user-agent"] || "Admin Portal",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
         targetUserId: String(user._id),
         targetUserCode: user.userCode || null,
@@ -1809,14 +2284,22 @@ export const deleteClient = async (req, res, next) => {
       "Your account has been deactivated by administration."
     );
 
+    // IT Rules 2021 Rule 3(1)(h): start 180-day (+5 day buffer) post-cancellation retention clock
+    const postCancelExpiry = new Date(Date.now() + 185 * 24 * 60 * 60 * 1000);
+    await AuditLog.updateMany(
+      { userId: String(user._id), expiresAt: null },
+      { $set: { expiresAt: postCancelExpiry } }
+    ).catch(() => {});
+
     await AuditLog.create({
       userId: adminIdentity,
       userRole: "admin",
       action: "CLIENT_DEACTIVATED",
-      ipAddress: req.ip || "127.0.0.1",
-      userAgent: req.headers["user-agent"] || "Admin Portal",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
         clientId: String(user._id),
+        targetUserId: String(user._id),
         userCode: user.userCode || null,
         nickname: user.nickname,
         deletedAt: user.deletedAt,
@@ -1836,8 +2319,92 @@ export const deleteClient = async (req, res, next) => {
 
 export const getReports = async (req, res, next) => {
   try {
-    const reports = await Report.find().sort({ createdAt: -1 });
-    return res.json({ success: true, reports, data: reports });
+    const filter = {};
+    if (req.query?.status) {
+      const cleanStatus = String(req.query.status).trim().toLowerCase();
+      if (["pending", "reviewed", "resolved", "dismissed", "warned"].includes(cleanStatus)) {
+        filter.status = cleanStatus;
+      }
+    }
+
+    const page = Math.max(1, Number.parseInt(String(req.query?.page || "1"), 10) || 1);
+    const limit = Math.min(
+      500,
+      Math.max(1, Number.parseInt(String(req.query?.limit || "200"), 10) || 200)
+    );
+    const skip = (page - 1) * limit;
+
+    const [rawReports, total] = await Promise.all([
+      Report.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Report.countDocuments(filter),
+    ]);
+
+    const userIds = new Set();
+    const hostIds = new Set();
+    const callIds = new Set();
+    for (const r of rawReports) {
+      if (mongoose.isValidObjectId(r.reportedUserId)) userIds.add(String(r.reportedUserId));
+      if (r.reporterRole === "host" && mongoose.isValidObjectId(r.reporterId)) {
+        hostIds.add(String(r.reporterId));
+      } else if (mongoose.isValidObjectId(r.reporterId)) {
+        userIds.add(String(r.reporterId));
+      }
+      if (r.callId) callIds.add(String(r.callId));
+    }
+
+    const [users, hosts, calls] = await Promise.all([
+      userIds.size
+        ? User.find({ _id: { $in: Array.from(userIds) } })
+            .select("_id nickname userCode isBanned strikeCount")
+            .lean()
+        : [],
+      hostIds.size
+        ? Host.find({ _id: { $in: Array.from(hostIds) } })
+            .select("_id name phone status")
+            .lean()
+        : [],
+      callIds.size
+        ? CallTransaction.find({ callId: { $in: Array.from(callIds) } })
+            .select("callId callType durationSeconds billedSeconds hostId hostName callerName")
+            .lean()
+        : [],
+    ]);
+
+    const userMap = new Map(users.map((u) => [String(u._id), u]));
+    const hostMap = new Map(hosts.map((h) => [String(h._id), h]));
+    const callMap = new Map(calls.map((c) => [String(c.callId), c]));
+
+    const reports = rawReports.map((r) => {
+      const targetUser = userMap.get(String(r.reportedUserId || ""));
+      const reporterHost = r.reporterRole === "host" ? hostMap.get(String(r.reporterId || "")) : null;
+      const reporterUser = r.reporterRole !== "host" ? userMap.get(String(r.reporterId || "")) : null;
+      const matchedCall = r.callId ? callMap.get(String(r.callId)) : null;
+      const durationSec = Number(matchedCall?.billedSeconds ?? matchedCall?.durationSeconds) || 0;
+
+      return {
+        ...r,
+        id: String(r._id),
+        timestamp: r.createdAt,
+        hostName: reporterHost?.name || matchedCall?.hostName || (r.reporterRole === "host" ? "Host" : null),
+        reporterName: reporterHost?.name || reporterUser?.nickname || r.reporterRole || "Reporter",
+        userName: targetUser?.nickname || matchedCall?.callerName || "Client",
+        userCode: targetUser?.userCode || null,
+        targetIsBanned: Boolean(targetUser?.isBanned),
+        targetStrikeCount: Number(targetUser?.strikeCount) || 0,
+        callType: matchedCall?.callType || null,
+        callDuration: matchedCall ? formatCallClockDuration(durationSec) : null,
+      };
+    });
+
+    return res.json({
+      success: true,
+      reports,
+      data: reports,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    });
   } catch (error) {
     next(error);
   }
@@ -1860,15 +2427,35 @@ export const resolveReport = async (req, res, next) => {
       });
     }
 
+    const cleanAction =
+      actionTaken !== undefined && actionTaken !== null
+        ? String(actionTaken).trim().slice(0, 300)
+        : undefined;
+
     const report = await Report.findByIdAndUpdate(
       reportId,
-      { status: nextStatus, actionTaken, resolvedAt: new Date() },
+      { status: nextStatus, ...(cleanAction !== undefined ? { actionTaken: cleanAction } : {}), resolvedAt: new Date() },
       { new: true }
     );
 
     if (!report) {
       return res.status(404).json({ success: false, message: "Report not found." });
     }
+
+    const adminIdentity = getAdminActorIdentity(req);
+    await AuditLog.create({
+      userId: adminIdentity,
+      userRole: "admin",
+      action: "REPORT_RESOLVED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: {
+        reportId: String(report._id),
+        reportedUserId: report.reportedUserId,
+        status: nextStatus,
+        actionTaken: cleanAction || null,
+      },
+    }).catch(() => {});
 
     return res.json({ success: true, report });
   } catch (error) {
@@ -1889,34 +2476,40 @@ export const warnReport = async (req, res, next) => {
       .trim()
       .slice(0, 300);
 
-    const report = await Report.findByIdAndUpdate(
-      reportId,
-      { status: "warned", actionTaken, resolvedAt: new Date() },
+    // Atomic status: "pending" transition prevents duplicate strike stacking on repeated clicks
+    const report = await Report.findOneAndUpdate(
+      { _id: reportId, status: "pending" },
+      { $set: { status: "warned", actionTaken, resolvedAt: new Date() } },
       { new: true }
     );
 
     if (!report) {
-      return res.status(404).json({ success: false, message: "Report not found." });
+      const existing = await Report.findById(reportId).lean();
+      if (!existing) {
+        return res.status(404).json({ success: false, message: "Report not found." });
+      }
+      return res.status(400).json({
+        success: false,
+        message: `Report has already been processed with status '${existing.status}'.`,
+      });
     }
 
     const targetUser = await resolveAdminTargetUser(report.reportedUserId);
     if (targetUser && !targetUser.isDeleted) {
-      targetUser.strikeCount = (Number(targetUser.strikeCount) || 0) + 1;
-      await targetUser.save();
+      await User.findByIdAndUpdate(targetUser._id, { $inc: { strikeCount: 1 } });
     }
 
-    const adminIdentity = String(
-      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || req.user?._id || "admin"
-    );
+    const adminIdentity = getAdminActorIdentity(req);
     await AuditLog.create({
       userId: adminIdentity,
       userRole: "admin",
       action: "REPORT_WARNING_ISSUED",
-      ipAddress: req.ip || "127.0.0.1",
-      userAgent: req.headers["user-agent"] || "Admin Portal",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
         reportId: String(report._id),
         reportedUserId: report.reportedUserId,
+        targetUserId: targetUser ? String(targetUser._id) : report.reportedUserId,
         actionTaken,
       },
     }).catch((err) => console.error("[AuditLog Error] warnReport:", err.message));
@@ -1930,7 +2523,7 @@ export const warnReport = async (req, res, next) => {
 export const getUserAuditTrail = async (req, res, next) => {
   try {
     const { userId } = req.params;
-    const user = await resolveAdminTargetUser(userId);
+    const user = await resolveAdminTargetUser(userId, { includeLoginHistory: true });
 
     if (!user) {
       return res.status(404).json({ success: false, message: "User record not found." });
@@ -1949,8 +2542,8 @@ export const getUserAuditTrail = async (req, res, next) => {
       userId: userIdStr,
       userRole: "admin",
       action: "ADMIN_VIEW_LE_DOSSIER",
-      ipAddress: req.ip || "127.0.0.1",
-      userAgent: req.headers["user-agent"] || "Admin Portal",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
         adminIdentity,
         targetUserId: userIdStr,
@@ -1960,13 +2553,41 @@ export const getUserAuditTrail = async (req, res, next) => {
     }).catch((err) => console.error("[AuditLog Error] getUserAuditTrail:", err.message));
 
     const [reports, auditLogs, calls, payments] = await Promise.all([
-      Report.find({ reportedUserId: userIdStr }).sort({ createdAt: -1 }),
-      AuditLog.find({ userId: userIdStr }).sort({ createdAt: -1 }),
-      CallTransaction.find({ callerId: userIdStr }).sort({ createdAt: -1 }),
-      PaymentOrder.find({ userId: userIdStr }).sort({ createdAt: -1 }),
+      Report.find({ reportedUserId: userIdStr }).sort({ createdAt: -1 }).limit(200).lean(),
+      AuditLog.find({
+        $or: [
+          { userId: userIdStr },
+          { "details.targetUserId": userIdStr },
+          { "details.clientId": userIdStr },
+          { "details.reportedUserId": userIdStr },
+        ],
+      })
+        .sort({ createdAt: -1 })
+        .limit(500)
+        .lean(),
+      CallTransaction.find({ callerId: userIdStr }).sort({ createdAt: -1 }).limit(500).lean(),
+      PaymentOrder.find({ userId: userIdStr }).sort({ createdAt: -1 }).limit(500).lean(),
     ]);
 
-    const dossier = {
+    const legalDeclarations = [];
+    if (user.is18PlusVerified) {
+      legalDeclarations.push("Affirmative consent recorded that user is 18 years of age or older");
+    } else {
+      legalDeclarations.push("18+ age verification flag not recorded on account");
+    }
+    if (user.termsAccepted) {
+      legalDeclarations.push(
+        "Agreement recorded to RoseSparke Intermediary Guidelines & Section 79 IT Act terms"
+      );
+      legalDeclarations.push(
+        "Acknowledgment recorded that CSAM, harassment, and non-consensual recordings result in immediate law enforcement referral"
+      );
+    } else {
+      legalDeclarations.push("Platform terms acceptance flag not recorded on account");
+    }
+
+    const generatedAt = new Date().toISOString();
+    const dossierPayload = {
       complianceCertificate: {
         title: "CERTIFICATE OF COMPLIANCE & LAW ENFORCEMENT AUDIT DOSSIER",
         statutoryAuthority:
@@ -1976,8 +2597,7 @@ export const getUserAuditTrail = async (req, res, next) => {
         transmissionMode: "End-to-End P2P WebRTC (DTLS 1.2 / SRTP 128-bit AES)",
         serverMediaStorage:
           "ZERO (No raw audio/video frames are stored, recorded, or intercepted by RoseSparke servers)",
-        generatedAt: new Date().toISOString(),
-        custodyHash: Buffer.from(`${userIdStr}-${Date.now()}`).toString("base64"),
+        generatedAt,
       },
       userRegistration: {
         userId: user._id,
@@ -1993,19 +2613,18 @@ export const getUserAuditTrail = async (req, res, next) => {
         strikeCount: user.strikeCount || 0,
       },
       legalConsentAndAgeVerification: {
-        is18PlusVerified: user.is18PlusVerified,
-        termsAccepted: user.termsAccepted,
-        termsAcceptedAt: user.termsAcceptedAt,
-        signupIpAddress: user.signupIpAddress || user.ipAddress || "127.0.0.1",
-        legalDeclarations: [
-          "Affirmative consent that user is 18 years of age or older",
-          "Agreement to RoseSparke Intermediary Guidelines & Section 79 IT Act terms",
-          "Explicit agreement that CSAM, harassment, and non-consensual recordings result in immediate law enforcement referral",
-        ],
+        is18PlusVerified: Boolean(user.is18PlusVerified),
+        termsAccepted: Boolean(user.termsAccepted),
+        termsAcceptedAt: user.termsAcceptedAt || null,
+        signupIpAddress: user.signupIpAddress || user.ipAddress || "Not Recorded",
+        legalDeclarations,
       },
-      accessAndLoginHistory: user.loginHistory || [],
+      accessAndLoginHistory: Array.isArray(user.loginHistory) ? user.loginHistory : [],
       securityAuditTrail: auditLogs,
-      incidentReportsAgainstUser: reports,
+      incidentReportsAgainstUser: reports.map((r) => ({
+        ...r,
+        timestamp: r.createdAt,
+      })),
       callTransactionRecords: calls.map((c) => ({
         callId: c.callId,
         hostId: c.hostId,
@@ -2030,6 +2649,19 @@ export const getUserAuditTrail = async (req, res, next) => {
         status: p.status,
         timestamp: p.createdAt,
       })),
+    };
+
+    const custodyHash = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(dossierPayload))
+      .digest("hex");
+
+    const dossier = {
+      ...dossierPayload,
+      complianceCertificate: {
+        ...dossierPayload.complianceCertificate,
+        custodyHash: `sha256:${custodyHash}`,
+      },
     };
 
     return res.json({ success: true, dossier });
@@ -2065,6 +2697,21 @@ export const getAdminPayoutSettings = async (req, res, next) => {
 export const updateAdminPayoutSettingsController = async (req, res, next) => {
   try {
     const updated = await updateAdminPayoutSettings(req.body || {});
+    const adminIdentity = getAdminActorIdentity(req);
+    await AuditLog.create({
+      userId: adminIdentity,
+      userRole: "admin",
+      action: "ADMIN_PAYOUT_SETTINGS_UPDATED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: {
+        autoPayoutsPaused: updated.autoPayoutsPaused,
+        autoPayoutsPausedReason: updated.autoPayoutsPausedReason || null,
+        preferredMethod: updated.adminPayoutAccount?.preferredMethod || null,
+        bankAccountMasked: updated.adminPayoutAccount?.bankAccount || null,
+      },
+    }).catch(() => {});
+
     return res.json({
       success: true,
       message: "Admin payout settings updated successfully.",
@@ -2261,10 +2908,20 @@ export const updatePayoutStatus = async (req, res, next) => {
       return res.json({ success: true, payout });
     }
 
+    // Never allow manually downgrading or cancelling an in-flight gateway 'processing' payout without live Cashfree sync
+    if (
+      previousStatus === "processing" &&
+      ["pending", "rejected", "failed", "reversed"].includes(cleanStatus)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Cannot manually override an in-flight 'processing' payout. Run Live Cashfree Sync first so the gateway confirms whether the transfer failed or succeeded.",
+      });
+    }
+
     const io = req.app?.get?.("io");
-    const adminIdentity = String(
-      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || "admin"
-    );
+    const adminIdentity = getAdminActorIdentity(req);
 
     if (["rejected", "failed", "reversed"].includes(cleanStatus)) {
       const refundRes = await refundPayoutAtomically(payout._id, {
@@ -2279,6 +2936,24 @@ export const updatePayoutStatus = async (req, res, next) => {
           message: `Payout could not be updated from status '${refundRes.payout?.status}'.`,
         });
       }
+
+      await AuditLog.create({
+        userId: adminIdentity,
+        userRole: "admin",
+        action: "ADMIN_MANUAL_PAYOUT_REFUNDED",
+        ipAddress: req.ip || "Unknown",
+        userAgent: req.headers?.["user-agent"] || "Admin Portal",
+        details: {
+          payoutId: refundRes.payout.payoutId,
+          recipientType: refundRes.payout.recipientType,
+          amount: refundRes.payout.amount,
+          previousStatus,
+          nextStatus: cleanStatus,
+          wasCompletedReversal: Boolean(refundRes.wasCompletedReversal),
+          adminNotes: adminNotes || null,
+        },
+      }).catch(() => {});
+
       return res.json({
         success: true,
         refunded: true,
@@ -2324,8 +2999,8 @@ export const updatePayoutStatus = async (req, res, next) => {
         userId: adminIdentity,
         userRole: "admin",
         action: "ADMIN_MANUAL_PAYOUT_COMPLETED",
-        ipAddress: req.ip || "127.0.0.1",
-        userAgent: req.headers["user-agent"] || "Admin Portal",
+        ipAddress: req.ip || "Unknown",
+        userAgent: req.headers?.["user-agent"] || "Admin Portal",
         details: {
           payoutId: completeRes.payout.payoutId,
           recipientType: completeRes.payout.recipientType,
@@ -2361,18 +3036,23 @@ export default {
   updateAdminPayoutSettingsController,
   adminWithdraw,
   triggerAdminPayout,
-  getRegisterLadyInfo,
   registerLady,
+  getHostInvites,
+  revokeHostInvite,
+  deleteHostInvite,
   getLadies,
   updateLady,
   deleteLady,
   getClients,
   updateClientCoins,
   banClient,
+  freezeClientWallet,
+  unfreezeClientWallet,
   deleteClient,
   getClientIdentity,
   getReports,
   resolveReport,
+  warnReport,
   getUserAuditTrail,
   getAdminPayouts,
   syncAdminPayoutStatus,

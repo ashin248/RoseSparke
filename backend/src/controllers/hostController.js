@@ -6,6 +6,7 @@ import { HostInvite } from "../models/HostInvite.js";
 import { CallTransaction } from "../models/CallTransaction.js";
 import { User } from "../models/User.js";
 import { Payout } from "../models/Payout.js";
+import { AuditLog } from "../models/AuditLog.js";
 import { creditLedgerFromCall, getMainLedger } from "../models/PlatformLedger.js";
 import {
   callPricing,
@@ -26,16 +27,19 @@ import {
   deductUserCoinsAndNetValue,
   createCappedCallReward,
 } from "../services/billingService.js";
-import { generateToken, verifyToken } from "../utils/tokenGenerator.js";
-import { decryptInviteToken } from "../utils/cryptoHelper.js";
+import { generateToken, verifyToken, parseJwtExpiryMs } from "../utils/tokenGenerator.js";
+import { decryptBankAccount, getBankAccountLast4 } from "../utils/cryptoHelper.js";
 import {
   isSafeImageUrl,
   isValidPhoneNumber,
   maskBankAccount,
+  parseStrictBoolean,
   phonesMatch,
 } from "../utils/validationHelper.js";
 
 const BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$/;
+const DUMMY_HOST_BCRYPT_HASH =
+  "$2a$10$CwTycUXWue0Thq9StjUM0uJ8uX2P2jL3p3X9nH6z0Y8w2M4r1Q5mG";
 const isBcryptHash = (value) => typeof value === "string" && BCRYPT_HASH_REGEX.test(value);
 const hashPin = (plainPin) => bcrypt.hash(String(plainPin).trim(), 10);
 
@@ -72,8 +76,15 @@ const getCookieOptions = () => ({
   path: "/",
 });
 
-const normalizeServiceFields = (servicePreference, serviceType) => {
-  const raw = String(servicePreference ?? serviceType ?? "Both").trim().toLowerCase();
+const normalizeServiceFields = (servicePreference, serviceType, { strict = false } = {}) => {
+  const rawInput =
+    servicePreference !== undefined && servicePreference !== null && String(servicePreference).trim() !== ""
+      ? servicePreference
+      : serviceType;
+  const raw = String(rawInput ?? (strict ? "" : "Both")).trim().toLowerCase();
+  if (!raw && strict) {
+    return null;
+  }
   if (raw.includes("both") || (raw.includes("audio") && raw.includes("video"))) {
     return { servicePreference: "Both", serviceType: "both" };
   }
@@ -83,7 +94,7 @@ const normalizeServiceFields = (servicePreference, serviceType) => {
   if (raw.includes("video")) {
     return { servicePreference: "Video Call", serviceType: "video" };
   }
-  return { servicePreference: "Both", serviceType: "both" };
+  return strict ? null : { servicePreference: "Both", serviceType: "both" };
 };
 
 const getIstStartOfToday = () => {
@@ -95,17 +106,9 @@ const getIstStartOfToday = () => {
   );
 };
 
-export const getHostLoginStatus = (req, res) => {
-  return res.json({
-    success: true,
-    message: "Host Login Portal Ready. Submit POST with identifier (phone or name) and password (PIN).",
-    authMethod: "POST",
-  });
-};
-
 export const verifyInvite = async (req, res, next) => {
   try {
-    const token = req.query.invite || req.query.token || req.body?.token;
+    const token = String(req.query.invite || req.query.token || req.body?.token || "").trim();
     if (!token) {
       return res.status(400).json({
         success: false,
@@ -113,26 +116,9 @@ export const verifyInvite = async (req, res, next) => {
       });
     }
 
-    // 1. Check in database HostInvite collection
+    // Strictly require a server-issued database HostInvite record (no stateless bypass)
     const invite = await HostInvite.findOne({ token });
     if (!invite) {
-      // 2. Cryptographic AES-256 fallback decryption
-      const dec = decryptInviteToken(token);
-      if (dec.success && dec.payload) {
-        if (dec.payload.expires_at && Date.now() > Number(dec.payload.expires_at)) {
-          return res.status(400).json({ success: false, message: "This invitation link has expired." });
-        }
-        return res.json({
-          success: true,
-          valid: true,
-          invite: {
-            phone: dec.payload.phone,
-            name: dec.payload.name,
-            validity: dec.payload.validity || "24h",
-            expiresAt: new Date(dec.payload.expires_at),
-          },
-        });
-      }
       return res.status(404).json({ success: false, message: "Invalid or unrecognized invite token." });
     }
 
@@ -165,8 +151,23 @@ export const verifyInvite = async (req, res, next) => {
 
 export const joinHostWithInvite = async (req, res, next) => {
   try {
-    const { token, name, phone, pin, languages, age, bio, avatar, image, upiId, bankDetails, gpayNumber, bankAccount, ifsc } = req.body;
-    const inviteToken = token || req.query.invite || req.query.token;
+    const {
+      token,
+      name,
+      phone,
+      pin,
+      languages,
+      age,
+      bio,
+      avatar,
+      image,
+      upiId,
+      bankDetails,
+      gpayNumber,
+      bankAccount,
+      ifsc,
+    } = req.body;
+    const inviteToken = String(token || req.query.invite || req.query.token || "").trim();
 
     if (!inviteToken) {
       return res.status(400).json({
@@ -175,49 +176,27 @@ export const joinHostWithInvite = async (req, res, next) => {
       });
     }
 
-    let invite = null;
-    let invitePhone = "";
-    let inviteName = "";
-    let invitePin = "";
-    let inviteValidity = "24h";
-    let inviteExpiresAt = null;
-
-    invite = await HostInvite.findOne({ token: inviteToken }).select("+pin");
-    if (invite) {
-      if (invite.isRevoked) {
-        return res.status(400).json({ success: false, message: "This invitation link has been revoked." });
-      }
-      if (invite.isUsed) {
-        return res.status(400).json({ success: false, message: "This invitation link has already been used." });
-      }
-      if (invite.expiresAt && new Date() > invite.expiresAt) {
-        return res.status(400).json({ success: false, message: "This invitation link has expired." });
-      }
-      invitePhone = invite.phone;
-      inviteName = invite.name;
-      invitePin = invite.pin;
-      inviteValidity = invite.validity || "24h";
-      inviteExpiresAt = invite.expiresAt || null;
-    } else {
-      const dec = decryptInviteToken(inviteToken);
-      if (!dec.success || !dec.payload) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid or unrecognized invite token.",
-        });
-      }
-      if (dec.payload.expires_at && Date.now() > Number(dec.payload.expires_at)) {
-        return res.status(400).json({
-          success: false,
-          message: "This invitation link has expired.",
-        });
-      }
-      invitePhone = dec.payload.phone;
-      inviteName = dec.payload.name;
-      invitePin = dec.payload.pin;
-      inviteValidity = dec.payload.validity || "24h";
-      inviteExpiresAt = dec.payload.expires_at ? new Date(Number(dec.payload.expires_at)) : new Date(Date.now() + 24 * 60 * 60 * 1000);
+    // Strictly require a server-issued database HostInvite record (no stateless bypass)
+    const invite = await HostInvite.findOne({ token: inviteToken }).select("+pin");
+    if (!invite) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or unrecognized invite token.",
+      });
     }
+    if (invite.isRevoked) {
+      return res.status(400).json({ success: false, message: "This invitation link has been revoked." });
+    }
+    if (invite.isUsed) {
+      return res.status(400).json({ success: false, message: "This invitation link has already been used." });
+    }
+    if (invite.expiresAt && new Date() > invite.expiresAt) {
+      return res.status(400).json({ success: false, message: "This invitation link has expired." });
+    }
+
+    const invitePhone = invite.phone;
+    const inviteName = invite.name;
+    const invitePin = invite.pin;
 
     if (phone && !phonesMatch(phone, invitePhone)) {
       return res.status(400).json({
@@ -233,27 +212,31 @@ export const joinHostWithInvite = async (req, res, next) => {
         message: "Invited host phone number is invalid.",
       });
     }
-    if (!cleanPhone) {
-      return res.status(400).json({ success: false, message: "Phone number is required to join as host." });
-    }
 
     const cleanName = String(name || inviteName || "Host").trim();
+    if (!cleanName || cleanName.length > 80) {
+      return res.status(400).json({
+        success: false,
+        message: "Host name must be between 1 and 80 characters.",
+      });
+    }
+
     const suppliedPin = pin !== undefined && pin !== null ? String(pin).trim() : "";
     const rawInvitePin = invitePin !== undefined && invitePin !== null ? String(invitePin).trim() : "";
 
     let hashedPin = null;
     if (suppliedPin) {
-      if (suppliedPin.length < 4) {
+      if (suppliedPin.length < 4 || suppliedPin.length > 32) {
         return res.status(400).json({
           success: false,
-          message: "Security PIN must be at least 4 characters.",
+          message: "Security PIN must be between 4 and 32 characters.",
         });
       }
       hashedPin = await hashPin(suppliedPin);
     } else if (rawInvitePin) {
       if (isBcryptHash(rawInvitePin)) {
         hashedPin = rawInvitePin;
-      } else if (rawInvitePin.length >= 4) {
+      } else if (rawInvitePin.length >= 4 && rawInvitePin.length <= 32) {
         hashedPin = await hashPin(rawInvitePin);
       } else {
         return res.status(400).json({
@@ -268,10 +251,42 @@ export const joinHostWithInvite = async (req, res, next) => {
       });
     }
 
-    // Check if phone already registered
+    // Validate optional payout details before consuming invite
+    const cleanUpi = String(upiId ?? gpayNumber ?? "").trim();
+    if (cleanUpi !== "" && !isValidUpiVpa(cleanUpi)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid UPI ID format. Please enter a valid UPI ID (e.g., name@okaxis).",
+      });
+    }
+
+    const rawBankObj = bankDetails && typeof bankDetails === "object" ? bankDetails : {};
+    const cleanBankAcc = String(bankAccount ?? rawBankObj.accountNumber ?? "").trim();
+    const cleanIfsc = String(ifsc ?? rawBankObj.ifsc ?? "").trim().toUpperCase();
+    if (cleanBankAcc !== "" && !isValidBankAccount(cleanBankAcc)) {
+      return res.status(400).json({
+        success: false,
+        message: "Bank account number must be 9 to 18 digits.",
+      });
+    }
+    if (cleanIfsc !== "" && !isValidIfsc(cleanIfsc)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid bank IFSC code format (e.g., UBIN0567035).",
+      });
+    }
+    if ((cleanBankAcc && !cleanIfsc) || (!cleanBankAcc && cleanIfsc)) {
+      return res.status(400).json({
+        success: false,
+        message: "Both Bank Account Number and IFSC code are required together.",
+      });
+    }
+
+    // Check if phone is already registered on an active (non-deleted) host
     const digitsOnly = cleanPhone.replace(/\D/g, "");
     const last10 = digitsOnly.slice(-10);
     const existing = await Host.findOne({
+      isDeleted: { $ne: true },
       $or: [
         { phone: cleanPhone },
         ...(last10.length >= 10 ? [{ phone: { $regex: last10 + "$" } }] : []),
@@ -305,49 +320,36 @@ export const joinHostWithInvite = async (req, res, next) => {
       }
     }
 
+    const cleanLanguages =
+      Array.isArray(languages) && languages.length > 0
+        ? languages.map((l) => String(l || "").trim().slice(0, 40)).filter(Boolean).slice(0, 20)
+        : ["English", "Hindi"];
+    const resolvedLanguages = cleanLanguages.length > 0 ? cleanLanguages : ["English", "Hindi"];
+    const cleanBio =
+      bio !== undefined && bio !== null && String(bio).trim() !== ""
+        ? String(bio).trim().slice(0, 500)
+        : `Verified creator fluent in ${resolvedLanguages.join(", ")}.`;
+
     // Atomically lock/consume the invite BEFORE creating the host to block concurrent replays
-    let consumedInviteDoc = null;
-    if (invite) {
-      consumedInviteDoc = await HostInvite.findOneAndUpdate(
-        {
-          _id: invite._id,
-          isUsed: { $ne: true },
-          isRevoked: { $ne: true },
-          $or: [
-            { expiresAt: { $exists: false } },
-            { expiresAt: null },
-            { expiresAt: { $gt: new Date() } },
-          ],
-        },
-        { $set: { isUsed: true, usedAt: new Date() } },
-        { new: true }
-      );
-      if (!consumedInviteDoc) {
-        return res.status(400).json({
-          success: false,
-          message: "This invitation link has already been used, revoked, or expired.",
-        });
-      }
-    } else {
-      try {
-        consumedInviteDoc = await HostInvite.create({
-          phone: cleanPhone,
-          name: cleanName,
-          token: String(inviteToken),
-          validity: inviteValidity,
-          expiresAt: inviteExpiresAt,
-          isUsed: true,
-          usedAt: new Date(),
-        });
-      } catch (claimErr) {
-        if (claimErr?.code === 11000) {
-          return res.status(400).json({
-            success: false,
-            message: "This invitation link has already been used.",
-          });
-        }
-        throw claimErr;
-      }
+    const consumedInviteDoc = await HostInvite.findOneAndUpdate(
+      {
+        _id: invite._id,
+        isUsed: { $ne: true },
+        isRevoked: { $ne: true },
+        $or: [
+          { expiresAt: { $exists: false } },
+          { expiresAt: null },
+          { expiresAt: { $gt: new Date() } },
+        ],
+      },
+      { $set: { isUsed: true, usedAt: new Date() } },
+      { new: true }
+    );
+    if (!consumedInviteDoc) {
+      return res.status(400).json({
+        success: false,
+        message: "This invitation link has already been used, revoked, or expired.",
+      });
     }
 
     let host;
@@ -356,56 +358,55 @@ export const joinHostWithInvite = async (req, res, next) => {
         name: cleanName,
         phone: cleanPhone,
         pin: hashedPin,
-        languages: Array.isArray(languages) && languages.length > 0 ? languages : ["English", "Hindi"],
+        languages: resolvedLanguages,
         servicePreference: serviceFields.servicePreference,
         serviceType: serviceFields.serviceType,
         age: Number(age) || 23,
-        bio: bio || `Verified creator fluent in ${(languages || ["English", "Hindi"]).join(", ")}.`,
+        bio: cleanBio,
         avatar: resolvedPhoto,
         image: resolvedPhoto,
-        upiId: upiId || gpayNumber || "",
-        bankDetails: bankDetails || {
-          accountNumber: bankAccount || "",
-          ifsc: ifsc ? ifsc.toUpperCase() : "",
-          accountName: cleanName,
+        upiId: cleanUpi,
+        bankDetails: {
+          accountNumber: cleanBankAcc,
+          ifsc: cleanIfsc,
+          accountName: String(rawBankObj.accountName || cleanName).trim().slice(0, 120),
+          bankName: String(rawBankObj.bankName || "").trim().slice(0, 120),
         },
         status: "active",
         isOnline: false,
         online: false,
       });
     } catch (createErr) {
-      if (invite && consumedInviteDoc) {
-        await HostInvite.findByIdAndUpdate(consumedInviteDoc._id, {
-          $set: { isUsed: false },
-          $unset: { usedAt: "" },
-        }).catch(() => {});
-      } else if (!invite && consumedInviteDoc) {
-        await HostInvite.findByIdAndDelete(consumedInviteDoc._id).catch(() => {});
-      }
+      await HostInvite.findByIdAndUpdate(consumedInviteDoc._id, {
+        $set: { isUsed: false },
+        $unset: { usedAt: "" },
+      }).catch(() => {});
       throw createErr;
     }
 
-    if (consumedInviteDoc) {
-      consumedInviteDoc.createdHostId = host._id;
-      await consumedInviteDoc.save().catch(() => {});
-    }
+    consumedInviteDoc.createdHostId = host._id;
+    await consumedInviteDoc.save().catch(() => {});
 
     const authToken = generateToken({
       id: host._id,
       role: "host",
       phone: host.phone,
-      tokenVersion: host.tokenVersion || 0,
-    });
-
-    res.cookie("rosesparke_token", authToken, {
-      ...getCookieOptions(),
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      tokenVersion: Number(host.tokenVersion) || 0,
     });
 
     res.cookie("rosesparke_host_token", authToken, {
       ...getCookieOptions(),
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: parseJwtExpiryMs(),
     });
+
+    await AuditLog.create({
+      userId: String(host._id),
+      userRole: "host",
+      action: "HOST_JOINED_VIA_INVITE",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Host Portal",
+      details: { inviteId: String(consumedInviteDoc._id), phone: host.phone },
+    }).catch(() => {});
 
     return res.status(201).json({
       success: true,
@@ -427,9 +428,10 @@ export const joinHostWithInvite = async (req, res, next) => {
         earningsTotal: host.earningsTotal,
         totalEarned: host.earningsTotal,
         walletBalance: host.walletBalance,
-        gpayNumber: host.gpayNumber,
-        bankAccount: host.bankAccount,
-        ifsc: host.ifsc,
+        upiId: host.upiId || "",
+        gpayNumber: host.upiId || "",
+        bankAccount: maskBankAccount(host.bankDetails?.accountNumber),
+        ifsc: host.bankDetails?.ifsc || "",
       },
     });
   } catch (error) {
@@ -490,9 +492,16 @@ export const getHostDashboard = async (req, res, next) => {
     const [todayCalls, recentCalls, recentPayouts] = await Promise.all([
       CallTransaction.find({
         hostId: String(host._id),
-        createdAt: { $gte: startOfToday },
         status: { $in: ["completed", "interrupted"] },
-        $or: [{ isSettled: true }, { isSettled: { $exists: false } }],
+        $and: [
+          {
+            $or: [
+              { settledAt: { $gte: startOfToday } },
+              { settledAt: null, createdAt: { $gte: startOfToday } },
+            ],
+          },
+          { $or: [{ isSettled: true }, { isSettled: { $exists: false } }] },
+        ],
       }).sort({ createdAt: -1 }),
       CallTransaction.find({
         hostId: String(host._id),
@@ -540,9 +549,9 @@ export const getHostDashboard = async (req, res, next) => {
         upiId: host.upiId || "",
         gpayNumber: host.upiId || "",
         bankAccount: maskBankAccount(host.bankDetails?.accountNumber),
-        bankAccountLast4: host.bankDetails?.accountNumber
-          ? String(host.bankDetails.accountNumber).slice(-4)
-          : "",
+        bankAccountLast4:
+          host.bankDetails?.accountNumberLast4 ||
+          getBankAccountLast4(host.bankDetails?.accountNumber),
         bankAccountName: host.bankDetails?.accountName || host.name || "",
         ifsc: host.bankDetails?.ifsc || "",
         preferredPayoutMethod:
@@ -605,21 +614,21 @@ export const getHosts = async (req, res, next) => {
 export const getHost = async (req, res, next) => {
   try {
     const { hostId } = req.params;
+    // Public host lookup strictly accepts MongoDB ObjectId to prevent phone/name deanonymization
+    if (!mongoose.isValidObjectId(hostId)) {
+      return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
     const callerId = extractOptionalCallerId(req);
     const projection = callerId
       ? `${PUBLIC_HOST_PROJECTION} +blockedUserIds`
       : PUBLIC_HOST_PROJECTION;
 
-    let host = null;
-    if (mongoose.isValidObjectId(hostId)) {
-      host = await Host.findOne({ _id: hostId, isDeleted: { $ne: true } }).select(projection);
-    }
-    if (!host) {
-      host = await Host.findOne({
-        isDeleted: { $ne: true },
-        $or: [{ phone: hostId }, { name: hostId }],
-      }).select(projection);
-    }
+    const host = await Host.findOne({
+      _id: hostId,
+      status: "active",
+      isDeleted: { $ne: true },
+    }).select(projection);
 
     if (!host) {
       return res.status(404).json({ success: false, message: "Host not found." });
@@ -647,19 +656,30 @@ export const login = async (req, res, next) => {
     if (!cleanId || !cleanPass) {
       return res.status(400).json({ success: false, message: "Identifier and PIN are required." });
     }
+    if (cleanPass.length > 64) {
+      return res.status(401).json({ success: false, message: "Invalid host credentials." });
+    }
 
     const digitsOnly = cleanId.replace(/\D/g, "");
     const last10 = digitsOnly.slice(-10);
 
-    const orConditions = [{ phone: cleanId }, { name: cleanId }];
+    const phoneConditions = [{ phone: cleanId }];
     if (last10.length >= 10) {
-      orConditions.push({ phone: { $regex: last10 + "$" } });
+      phoneConditions.push({ phone: { $regex: last10 + "$" } });
     }
 
-    const host = await Host.findOne({ $or: orConditions }).select("+pin");
+    // Prefer exact/suffix phone match on active hosts first, falling back to deleted/suspended phone match
+    let host = await Host.findOne({
+      isDeleted: { $ne: true },
+      $or: phoneConditions,
+    }).select("+pin +tokenVersion");
+    if (!host) {
+      host = await Host.findOne({ $or: phoneConditions }).select("+pin +tokenVersion");
+    }
 
     if (!host) {
-      return res.status(404).json({ success: false, message: "Host account not found." });
+      await bcrypt.compare(cleanPass, DUMMY_HOST_BCRYPT_HASH).catch(() => {});
+      return res.status(401).json({ success: false, message: "Invalid host credentials." });
     }
 
     if (host.isDeleted || host.status !== "active") {
@@ -686,6 +706,14 @@ export const login = async (req, res, next) => {
     }
 
     if (!isPinMatch) {
+      await AuditLog.create({
+        userId: String(host._id),
+        userRole: "host",
+        action: "HOST_LOGIN_FAILED",
+        ipAddress: req.ip || "Unknown",
+        userAgent: req.headers?.["user-agent"] || "Host Portal",
+        details: { hostId: String(host._id) },
+      }).catch(() => {});
       return res.status(401).json({
         success: false,
         message: "Incorrect Host Security PIN.",
@@ -715,18 +743,22 @@ export const login = async (req, res, next) => {
       id: host._id,
       role: "host",
       phone: host.phone,
-      tokenVersion: host.tokenVersion || 0,
-    });
-
-    res.cookie("rosesparke_token", token, {
-      ...getCookieOptions(),
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      tokenVersion: Number(host.tokenVersion) || 0,
     });
 
     res.cookie("rosesparke_host_token", token, {
       ...getCookieOptions(),
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: parseJwtExpiryMs(),
     });
+
+    await AuditLog.create({
+      userId: String(host._id),
+      userRole: "host",
+      action: "HOST_LOGIN_SUCCESS",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Host Portal",
+      details: { hostId: String(host._id) },
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -764,11 +796,14 @@ export const logout = async (req, res, next) => {
         const decoded = verifyToken(token);
         if (decoded?.role === "host" && mongoose.isValidObjectId(decoded.id)) {
           await Host.findByIdAndUpdate(decoded.id, {
-            isOnline: false,
-            online: false,
-            isBusy: false,
-            currentCallWith: null,
-            lastOnlineAt: new Date(),
+            $set: {
+              isOnline: false,
+              online: false,
+              isBusy: false,
+              currentCallWith: null,
+              lastOnlineAt: new Date(),
+            },
+            $inc: { tokenVersion: 1 },
           });
           const io = req.app?.get?.("io");
           io?.emit?.("host:status-changed", {
@@ -778,9 +813,18 @@ export const logout = async (req, res, next) => {
             isOnline: false,
             isBusy: false,
           });
+          io?.in?.(`user:${decoded.id}`)?.disconnectSockets?.(true);
+          await AuditLog.create({
+            userId: String(decoded.id),
+            userRole: "host",
+            action: "HOST_LOGOUT",
+            ipAddress: req.ip || "Unknown",
+            userAgent: req.headers?.["user-agent"] || "Host Portal",
+            details: { hostId: String(decoded.id) },
+          }).catch(() => {});
         }
       } catch {
-        // Best-effort offline sync on logout
+        // Best-effort offline sync & token revocation on logout
       }
     }
 
@@ -795,10 +839,37 @@ export const logout = async (req, res, next) => {
 
 export const registerHost = async (req, res, next) => {
   try {
-    const { name, phone, pin, languages, servicePreference, serviceType, age, bio, avatar, image, upiId, gpayNumber, bankDetails, bankAccount, ifsc } = req.body;
+    const {
+      name,
+      phone,
+      pin,
+      languages,
+      servicePreference,
+      serviceType,
+      age,
+      bio,
+      avatar,
+      image,
+      upiId,
+      gpayNumber,
+      bankDetails,
+      bankAccount,
+      ifsc,
+    } = req.body;
 
-    if (!name || !phone) {
+    const cleanName = String(name || "").trim();
+    const cleanPhone = String(phone || "").trim();
+    if (!cleanName || !cleanPhone) {
       return res.status(400).json({ success: false, message: "Name and phone are required." });
+    }
+    if (cleanName.length > 80) {
+      return res.status(400).json({ success: false, message: "Name cannot exceed 80 characters." });
+    }
+    if (!isValidPhoneNumber(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid phone number (10-15 digits) is required.",
+      });
     }
 
     if (age !== undefined && age !== null && String(age).trim() !== "") {
@@ -812,19 +883,49 @@ export const registerHost = async (req, res, next) => {
     }
 
     const cleanPin = pin !== undefined && pin !== null ? String(pin).trim() : "";
-    if (!cleanPin || cleanPin.length < 4) {
+    if (!cleanPin || cleanPin.length < 4 || cleanPin.length > 32) {
       return res.status(400).json({
         success: false,
-        message: "A valid security PIN (at least 4 characters) is required.",
+        message: "A valid security PIN (4 to 32 characters) is required.",
       });
     }
     const hashedPin = await hashPin(cleanPin);
 
-    const cleanPhone = String(phone).trim();
+    const cleanUpi = String(upiId ?? gpayNumber ?? "").trim();
+    if (cleanUpi !== "" && !isValidUpiVpa(cleanUpi)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid UPI ID format. Please enter a valid UPI ID (e.g., name@okaxis).",
+      });
+    }
+
+    const rawBankObj = bankDetails && typeof bankDetails === "object" ? bankDetails : {};
+    const cleanBankAcc = String(bankAccount ?? rawBankObj.accountNumber ?? "").trim();
+    const cleanIfsc = String(ifsc ?? rawBankObj.ifsc ?? "").trim().toUpperCase();
+    if (cleanBankAcc !== "" && !isValidBankAccount(cleanBankAcc)) {
+      return res.status(400).json({
+        success: false,
+        message: "Bank account number must be 9 to 18 digits.",
+      });
+    }
+    if (cleanIfsc !== "" && !isValidIfsc(cleanIfsc)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid bank IFSC code format (e.g., UBIN0567035).",
+      });
+    }
+    if ((cleanBankAcc && !cleanIfsc) || (!cleanBankAcc && cleanIfsc)) {
+      return res.status(400).json({
+        success: false,
+        message: "Both Bank Account Number and IFSC code are required together.",
+      });
+    }
+
     const digitsOnly = cleanPhone.replace(/\D/g, "");
     const last10 = digitsOnly.slice(-10);
 
     const existing = await Host.findOne({
+      isDeleted: { $ne: true },
       $or: [
         { phone: cleanPhone },
         ...(last10.length >= 10 ? [{ phone: { $regex: last10 + "$" } }] : []),
@@ -844,23 +945,28 @@ export const registerHost = async (req, res, next) => {
     }
     const resolvedPhoto = (rawPhoto && String(rawPhoto).trim()) || "/rosesparke.logoMain.png";
     const serviceFields = normalizeServiceFields(servicePreference, serviceType);
+    const cleanLanguages =
+      Array.isArray(languages) && languages.length > 0
+        ? languages.map((l) => String(l || "").trim().slice(0, 40)).filter(Boolean).slice(0, 20)
+        : ["English", "Hindi"];
 
     const host = await Host.create({
-      name: String(name).trim(),
+      name: cleanName,
       phone: cleanPhone,
       pin: hashedPin,
-      languages: Array.isArray(languages) && languages.length > 0 ? languages : ["English", "Hindi"],
+      languages: cleanLanguages.length > 0 ? cleanLanguages : ["English", "Hindi"],
       servicePreference: serviceFields.servicePreference,
       serviceType: serviceFields.serviceType,
       age: Number(age) || 23,
-      bio: bio || "Hey! Let's vibe together ✨",
+      bio: bio !== undefined ? String(bio).trim().slice(0, 500) : "Hey! Let's vibe together ✨",
       avatar: resolvedPhoto,
       image: resolvedPhoto,
-      upiId: upiId || gpayNumber || "",
-      bankDetails: bankDetails || {
-        accountNumber: bankAccount || "",
-        ifsc: ifsc ? ifsc.toUpperCase() : "",
-        accountName: String(name).trim(),
+      upiId: cleanUpi,
+      bankDetails: {
+        accountNumber: cleanBankAcc,
+        ifsc: cleanIfsc,
+        accountName: String(rawBankObj.accountName || cleanName).trim().slice(0, 120),
+        bankName: String(rawBankObj.bankName || "").trim().slice(0, 120),
       },
       status: "active",
       isOnline: false,
@@ -871,20 +977,20 @@ export const registerHost = async (req, res, next) => {
       id: host._id,
       role: "host",
       phone: host.phone,
-      tokenVersion: host.tokenVersion || 0,
+      tokenVersion: Number(host.tokenVersion) || 0,
     });
 
-    if (!req.admin && req.userRole !== "admin") {
-      res.cookie("rosesparke_token", token, {
-        ...getCookieOptions(),
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      });
-
-      res.cookie("rosesparke_host_token", token, {
-        ...getCookieOptions(),
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      });
-    }
+    const adminIdentity = String(
+      req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || "admin"
+    );
+    await AuditLog.create({
+      userId: adminIdentity,
+      userRole: "admin",
+      action: "ADMIN_HOST_CREATED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Admin Portal",
+      details: { hostId: String(host._id), hostName: host.name, phone: host.phone },
+    }).catch(() => {});
 
     return res.status(201).json({ success: true, token, host });
   } catch (error) {
@@ -905,6 +1011,7 @@ export const updateHostProfile = async (req, res, next) => {
       servicePreference,
       serviceType,
       pin,
+      currentPin,
       upiId,
       gpayNumber,
       bankDetails,
@@ -915,17 +1022,30 @@ export const updateHostProfile = async (req, res, next) => {
 
     let host = null;
     if (mongoose.isValidObjectId(hostId)) {
-      host = await Host.findById(hostId);
+      host = await Host.findById(hostId).select("+pin +tokenVersion");
     }
-    if (!host) {
-      host = await Host.findOne({ $or: [{ phone: hostId }, { name: hostId }] });
+    if (!host && typeof hostId === "string" && isValidPhoneNumber(hostId)) {
+      host = await Host.findOne({ phone: hostId.trim(), isDeleted: { $ne: true } }).select(
+        "+pin +tokenVersion"
+      );
     }
 
     if (!host) {
       return res.status(404).json({ success: false, message: "Host not found." });
     }
 
-    if (name !== undefined) host.name = String(name).trim() || host.name;
+    if (name !== undefined) {
+      const cleanName = String(name || "").trim();
+      if (cleanName) {
+        if (cleanName.length > 80) {
+          return res.status(400).json({
+            success: false,
+            message: "Host name cannot exceed 80 characters.",
+          });
+        }
+        host.name = cleanName;
+      }
+    }
     if (age !== undefined && age !== null && String(age).trim() !== "") {
       const parsedAge = Number(age);
       if (!Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 99) {
@@ -936,21 +1056,55 @@ export const updateHostProfile = async (req, res, next) => {
       }
       host.age = parsedAge;
     }
-    if (bio !== undefined) host.bio = String(bio);
-    if (languages !== undefined && Array.isArray(languages)) host.languages = languages;
+    if (bio !== undefined) host.bio = String(bio).trim().slice(0, 500);
+    if (languages !== undefined && Array.isArray(languages)) {
+      host.languages = languages
+        .map((l) => String(l || "").trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 20);
+    }
     if (servicePreference !== undefined || serviceType !== undefined) {
-      const serviceFields = normalizeServiceFields(servicePreference, serviceType);
+      const serviceFields = normalizeServiceFields(servicePreference, serviceType, { strict: true });
+      if (!serviceFields) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid service preference. Allowed values: Audio Call, Video Call, Both.",
+        });
+      }
       host.servicePreference = serviceFields.servicePreference;
       host.serviceType = serviceFields.serviceType;
     }
     let pinUpdated = false;
     if (pin !== undefined && pin !== null && String(pin).trim() !== "") {
       const cleanPin = String(pin).trim();
-      if (cleanPin.length < 4) {
+      if (cleanPin.length < 4 || cleanPin.length > 32) {
         return res.status(400).json({
           success: false,
-          message: "Security PIN must be at least 4 characters.",
+          message: "Security PIN must be between 4 and 32 characters.",
         });
+      }
+      // Require currentPin verification when a host changes their own PIN
+      if (req.userRole === "host") {
+        const cleanCurrentPin =
+          currentPin !== undefined && currentPin !== null ? String(currentPin).trim() : "";
+        if (!cleanCurrentPin) {
+          return res.status(400).json({
+            success: false,
+            message: "Current security PIN is required to set a new PIN.",
+          });
+        }
+        const storedPin = typeof host.pin === "string" ? host.pin.trim() : "";
+        const currentMatches = storedPin
+          ? isBcryptHash(storedPin)
+            ? await bcrypt.compare(cleanCurrentPin, storedPin)
+            : storedPin === cleanCurrentPin
+          : false;
+        if (!currentMatches) {
+          return res.status(400).json({
+            success: false,
+            message: "Current security PIN is incorrect.",
+          });
+        }
       }
       host.pin = await hashPin(cleanPin);
       host.tokenVersion = (Number(host.tokenVersion) || 0) + 1;
@@ -994,17 +1148,18 @@ export const updateHostProfile = async (req, res, next) => {
       req.body.accountName !== undefined
     ) {
       if (!host.bankDetails) host.bankDetails = {};
+      const existingPlainAccount = decryptBankAccount(host.bankDetails.accountNumber || "").trim();
       const rawAccountInput =
         bankAccount !== undefined
           ? String(bankAccount).trim()
           : bankDetails?.accountNumber !== undefined
           ? String(bankDetails.accountNumber).trim()
-          : String(host.bankDetails.accountNumber || "").trim();
-      const maskedCurrent = maskBankAccount(host.bankDetails.accountNumber);
+          : existingPlainAccount;
+      const maskedCurrent = maskBankAccount(existingPlainAccount);
       const nextAccount =
-        host.bankDetails.accountNumber &&
+        existingPlainAccount &&
         (rawAccountInput === maskedCurrent || rawAccountInput.includes("•"))
-          ? String(host.bankDetails.accountNumber || "").trim()
+          ? existingPlainAccount
           : rawAccountInput;
 
       const nextIfsc =
@@ -1034,7 +1189,7 @@ export const updateHostProfile = async (req, res, next) => {
       }
 
       if (
-        nextAccount !== String(host.bankDetails.accountNumber || "").trim() ||
+        nextAccount !== existingPlainAccount ||
         nextIfsc !== String(host.bankDetails.ifsc || "").trim().toUpperCase()
       ) {
         payoutDetailsChanged = true;
@@ -1046,11 +1201,11 @@ export const updateHostProfile = async (req, res, next) => {
       const incomingAccName =
         req.body.bankAccountName ?? req.body.accountName ?? bankDetails?.accountName;
       if (incomingAccName !== undefined) {
-        host.bankDetails.accountName = String(incomingAccName).trim();
+        host.bankDetails.accountName = String(incomingAccName).trim().slice(0, 120);
         payoutDetailsChanged = true;
       }
       if (bankDetails?.bankName !== undefined) {
-        host.bankDetails.bankName = String(bankDetails.bankName).trim();
+        host.bankDetails.bankName = String(bankDetails.bankName).trim().slice(0, 120);
       }
     }
 
@@ -1071,20 +1226,33 @@ export const updateHostProfile = async (req, res, next) => {
 
     await host.save();
 
+    await AuditLog.create({
+      userId: String(
+        req.userRole === "admin"
+          ? req.admin?._id || req.admin?.username || "admin"
+          : host._id
+      ),
+      userRole: req.userRole === "admin" ? "admin" : "host",
+      action: pinUpdated ? "HOST_PIN_CHANGED" : "HOST_PROFILE_UPDATED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Host Portal",
+      details: {
+        hostId: String(host._id),
+        pinUpdated,
+        payoutDetailsChanged,
+      },
+    }).catch(() => {});
+
     if (pinUpdated && req.userRole === "host") {
       const refreshedToken = generateToken({
         id: host._id,
         role: "host",
         phone: host.phone,
-        tokenVersion: host.tokenVersion || 0,
-      });
-      res.cookie("rosesparke_token", refreshedToken, {
-        ...getCookieOptions(),
-        maxAge: 7 * 24 * 60 * 60 * 1000,
+        tokenVersion: Number(host.tokenVersion) || 0,
       });
       res.cookie("rosesparke_host_token", refreshedToken, {
         ...getCookieOptions(),
-        maxAge: 7 * 24 * 60 * 60 * 1000,
+        maxAge: parseJwtExpiryMs(),
       });
       return res.json({ success: true, host, token: refreshedToken });
     }
@@ -1102,23 +1270,42 @@ export const updateStatus = async (req, res, next) => {
 
     let host = null;
     if (mongoose.isValidObjectId(hostId)) {
-      host = await Host.findById(hostId);
+      host = await Host.findById(hostId).select("+tokenVersion");
     }
-    if (!host) {
-      host = await Host.findOne({ $or: [{ phone: hostId }, { name: hostId }] });
+    if (!host && typeof hostId === "string" && isValidPhoneNumber(hostId)) {
+      host = await Host.findOne({ phone: hostId.trim(), isDeleted: { $ne: true } }).select(
+        "+tokenVersion"
+      );
     }
 
     if (!host) {
       return res.status(404).json({ success: false, message: "Host not found." });
     }
 
+    const prevStatus = host.status;
     if (online !== undefined || isOnline !== undefined) {
-      const val = isOnline !== undefined ? Boolean(isOnline) : Boolean(online);
+      const val = parseStrictBoolean(isOnline !== undefined ? isOnline : online);
+      if (val === null) {
+        return res.status(400).json({ success: false, message: "isOnline must be a boolean." });
+      }
+      if (val && (host.isDeleted || host.status !== "active")) {
+        return res.status(403).json({
+          success: false,
+          message: "Suspended or deactivated host accounts cannot go online.",
+        });
+      }
       host.isOnline = val;
       host.online = val;
       if (val) host.lastOnlineAt = new Date();
     }
-    if (isBusy !== undefined) host.isBusy = Boolean(isBusy);
+    if (isBusy !== undefined) {
+      const parsedBusy = parseStrictBoolean(isBusy);
+      if (parsedBusy === null) {
+        return res.status(400).json({ success: false, message: "isBusy must be a boolean." });
+      }
+      host.isBusy = parsedBusy;
+    }
+    let becameInactive = false;
     if (status !== undefined) {
       if (!req.isAdmin && req.userRole !== "admin") {
         return res.status(403).json({
@@ -1134,9 +1321,27 @@ export const updateStatus = async (req, res, next) => {
         });
       }
       host.status = cleanStatus;
+      if ((cleanStatus === "suspended" || cleanStatus === "deleted") && prevStatus !== cleanStatus) {
+        host.isOnline = false;
+        host.online = false;
+        host.isBusy = false;
+        host.currentCallWith = null;
+        if (cleanStatus === "deleted") {
+          host.isDeleted = true;
+          host.deletedAt = host.deletedAt || new Date();
+        }
+        host.tokenVersion = (Number(host.tokenVersion) || 0) + 1;
+        becameInactive = true;
+      }
     }
     if (servicePreference !== undefined || serviceType !== undefined) {
-      const serviceFields = normalizeServiceFields(servicePreference, serviceType);
+      const serviceFields = normalizeServiceFields(servicePreference, serviceType, { strict: true });
+      if (!serviceFields) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid service preference. Allowed values: Audio Call, Video Call, Both.",
+        });
+      }
       host.servicePreference = serviceFields.servicePreference;
       host.serviceType = serviceFields.serviceType;
     }
@@ -1147,6 +1352,7 @@ export const updateStatus = async (req, res, next) => {
       online !== undefined ||
       isOnline !== undefined ||
       isBusy !== undefined ||
+      status !== undefined ||
       servicePreference !== undefined ||
       serviceType !== undefined
     ) {
@@ -1157,9 +1363,13 @@ export const updateStatus = async (req, res, next) => {
         online: Boolean(host.isOnline || host.online),
         isOnline: Boolean(host.isOnline || host.online),
         isBusy: Boolean(host.isBusy),
+        status: host.status,
         servicePreference: host.servicePreference,
         serviceType: host.serviceType,
       });
+      if (becameInactive) {
+        io?.in?.(`user:${host._id}`)?.disconnectSockets?.(true);
+      }
     }
 
     return res.json({ success: true, host });
@@ -1369,6 +1579,9 @@ export const recordCallEnd = async (req, res, next) => {
       callerName ||
       "Client";
 
+    // Stop and drain any active socket heartbeat timer / in-flight tick BEFORE reading & locking CallTransaction
+    await req.app?.get?.("signaling")?.stopActiveCallSession?.(effectiveCallId);
+
     // Acquire atomic `isSettled: { $ne: true } -> true` lock FIRST
     const now = new Date();
     const preLockDoc = await CallTransaction.findOneAndUpdate(
@@ -1438,15 +1651,8 @@ export const recordCallEnd = async (req, res, next) => {
       }
     }
 
-    // Exclusive lock holder from this point onward — immediately stop any active socket heartbeat timer
-    req.app?.get?.("signaling")?.stopActiveCallSession?.(effectiveCallId);
-
     const alreadyDeducted = preLockDoc ? Number(preLockDoc.coinsDeducted) || 0 : 0;
     const alreadyRewardCoins = preLockDoc ? Number(preLockDoc.rewardCoinsDeducted) || 0 : 0;
-    const alreadyPaidCoins =
-      preLockDoc && preLockDoc.paidCoinsDeducted !== undefined && preLockDoc.paidCoinsDeducted !== null
-        ? Number(preLockDoc.paidCoinsDeducted) || 0
-        : Math.max(0, alreadyDeducted - alreadyRewardCoins);
 
     const alreadyNetINR = preLockDoc
       ? round2(Math.max(0, Number(preLockDoc.netBilledRupees) || 0))
@@ -1461,6 +1667,14 @@ export const recordCallEnd = async (req, res, next) => {
       (preLockDoc.paidNetBilledRupees > 0 || alreadyRewardNetINR > 0)
         ? round2(Math.max(0, Number(preLockDoc.paidNetBilledRupees) || 0))
         : round2(Math.max(0, alreadyNetINR - alreadyRewardNetINR));
+
+    const alreadyPaidCoins =
+      preLockDoc &&
+      preLockDoc.paidCoinsDeducted !== undefined &&
+      preLockDoc.paidCoinsDeducted !== null &&
+      (preLockDoc.paidCoinsDeducted > 0 || alreadyRewardCoins > 0 || alreadyPaidNetINR <= 0)
+        ? Number(preLockDoc.paidCoinsDeducted) || 0
+        : Math.max(0, alreadyDeducted - alreadyRewardCoins);
 
     let serverElapsedSeconds = parsedDuration;
     if (preLockDoc && !isAdminRequester) {
@@ -1563,39 +1777,67 @@ export const recordCallEnd = async (req, res, next) => {
       { new: true }
     );
 
-    const updatedHost = await Host.findByIdAndUpdate(
-      host._id,
-      [
-        {
-          $set: {
-            isBusy: false,
-            currentCallWith: null,
-            earningsTotal: {
-              $round: [
-                { $add: [{ $ifNull: ["$earningsTotal", 0] }, split.hostEarningsRupees] },
-                2,
-              ],
-            },
-            earningsPending: {
-              $round: [
-                { $add: [{ $ifNull: ["$earningsPending", 0] }, split.hostEarningsRupees] },
-                2,
-              ],
+    // Idempotent host credit guarded by hostCredited flag
+    let updatedHost = null;
+    const hostCreditClaim = await CallTransaction.findOneAndUpdate(
+      { _id: transaction._id, hostCredited: { $ne: true } },
+      { $set: { hostCredited: true } },
+      { new: true }
+    );
+    if (hostCreditClaim) {
+      updatedHost = await Host.findByIdAndUpdate(
+        host._id,
+        [
+          {
+            $set: {
+              isBusy: false,
+              currentCallWith: null,
+              earningsTotal: {
+                $round: [
+                  { $add: [{ $ifNull: ["$earningsTotal", 0] }, split.hostEarningsRupees] },
+                  2,
+                ],
+              },
+              earningsPending: {
+                $round: [
+                  { $add: [{ $ifNull: ["$earningsPending", 0] }, split.hostEarningsRupees] },
+                  2,
+                ],
+              },
             },
           },
-        },
-      ],
-      { new: true, updatePipeline: true }
-    );
+        ],
+        { new: true, updatePipeline: true }
+      );
+    } else {
+      updatedHost = await Host.findByIdAndUpdate(
+        host._id,
+        { $set: { isBusy: false, currentCallWith: null } },
+        { new: true }
+      );
+    }
 
-    await creditLedgerFromCall({
-      hostEarningsRupees: split.hostEarningsRupees,
-      adminCommissionRupees: split.adminCommissionRupees,
-      rewardsRupees: split.rewardsRupees,
-    });
+    const ledgerCreditClaim = await CallTransaction.findOneAndUpdate(
+      { _id: transaction._id, ledgerCredited: { $ne: true } },
+      { $set: { ledgerCredited: true } },
+      { new: true }
+    );
+    if (ledgerCreditClaim) {
+      await creditLedgerFromCall({
+        hostEarningsRupees: split.hostEarningsRupees,
+        adminCommissionRupees: split.adminCommissionRupees,
+        rewardsRupees: split.rewardsRupees,
+      });
+    }
 
     let reward = null;
-    if (finalBilledSeconds >= 60 && callerUser?._id && !preLockDoc?.rewardIssued) {
+    if (
+      finalBilledSeconds >= 60 &&
+      finalPaidCoins > 0 &&
+      split.paidNetSpentINR > 0 &&
+      callerUser?._id &&
+      !preLockDoc?.rewardIssued
+    ) {
       reward = await createCappedCallReward({
         userId: callerUser._id,
         callId: effectiveCallId,
@@ -1603,15 +1845,19 @@ export const recordCallEnd = async (req, res, next) => {
         billedMinutes: finalBilledMinutes,
         billedSeconds: finalBilledSeconds,
         coinsDeducted: finalCoins,
+        paidCoinsDeducted: finalPaidCoins,
+        paidNetSpentINR: split.paidNetSpentINR,
       }).catch((err) => {
         console.error("[recordCallEnd] Reward creation error:", err.message);
         return null;
       });
-      await CallTransaction.updateOne(
-        { _id: transaction._id },
-        { $set: { rewardIssued: true } }
-      ).catch(() => {});
-      transaction.rewardIssued = true;
+      if (reward) {
+        await CallTransaction.updateOne(
+          { _id: transaction._id },
+          { $set: { rewardIssued: true } }
+        ).catch(() => {});
+        transaction.rewardIssued = true;
+      }
     }
 
     const io = req.app?.get?.("io");
@@ -1757,7 +2003,6 @@ export const getPayouts = async (req, res, next) => {
 };
 
 export default {
-  getHostLoginStatus,
   verifyInvite,
   joinHostWithInvite,
   getHostDashboard,

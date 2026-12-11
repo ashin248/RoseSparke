@@ -101,12 +101,16 @@ export function useHostPayouts({
   }, [showEditPayoutModal]);
 
   useEffect(() => {
-    if (Number(storeConfig?.payoutMinAmount) > 0) {
-      setPayoutMinAmount(Number(storeConfig.payoutMinAmount));
-    }
-    if (Number(storeConfig?.dailyAutoLimitINR) > 0) {
-      setDailyAutoLimitINR(Number(storeConfig.dailyAutoLimitINR));
-    }
+      if (Number(storeConfig?.payoutMinAmount) > 0) {
+        setPayoutMinAmount(Number(storeConfig.payoutMinAmount));
+      }
+      if (
+        storeConfig?.dailyAutoLimitINR !== undefined &&
+        storeConfig?.dailyAutoLimitINR !== null &&
+        Number.isFinite(Number(storeConfig.dailyAutoLimitINR))
+      ) {
+        setDailyAutoLimitINR(Number(storeConfig.dailyAutoLimitINR));
+      }
   }, [storeConfig?.payoutMinAmount, storeConfig?.dailyAutoLimitINR]);
 
   // Load Host payout history (and optionally balance/profile on post-withdrawal refresh)
@@ -255,7 +259,6 @@ export function useHostPayouts({
             ? activeHost.gpayNumber
             : "")
       ).trim();
-      const ifsc = String(activeHost?.ifsc || "").trim();
 
       if (!bankAccount && !upiVpa) {
         setWithdrawError(
@@ -301,16 +304,14 @@ export function useHostPayouts({
       triggerHaptic([20, 40]);
       const preferUpi =
         activeHost?.preferredPayoutMethod === "upi" && Boolean(upiVpa);
-      const methodDesc =
-        !preferUpi && bankAccount
-          ? `Bank Account: ••••${bankAccount.slice(-4)}${ifsc ? ` (${ifsc})` : ""}`
-          : `UPI: ${upiVpa}`;
+      // Send strict "bank" or "upi" enum so backend resolves verified stored payout destination cleanly
+      const methodEnum = !preferUpi && bankAccount ? "bank" : "upi";
 
       isSubmittingPayoutRef.current = true;
       setIsSubmittingPayout(true);
 
       try {
-        const res = await hostWithdraw(activeHost.id, requestedNum, methodDesc);
+        const res = await hostWithdraw(activeHost.id, requestedNum, methodEnum);
 
         if (res?.payout) {
           const card = formatPayoutForCard(res.payout);

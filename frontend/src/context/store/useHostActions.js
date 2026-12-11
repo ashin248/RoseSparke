@@ -29,7 +29,12 @@ function isOnAdminRoute() {
 /**
  * Custom hook for Host Presence, Management, and Authentication actions.
  */
-export function useHostActions({ hosts, setHosts, setCurrentHost }) {
+export function useHostActions({
+  hosts,
+  setHosts,
+  setCurrentHost,
+  isAdminAuthenticated = false,
+}) {
   const [isHostAuthLoading, setIsHostAuthLoading] = useState(true);
 
   // Real-time synchronization of Host Presence & Service Preference via Socket.io
@@ -64,6 +69,7 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
           ? Boolean(data.isOnline)
           : undefined;
       const isBusy = data.isBusy !== undefined ? Boolean(data.isBusy) : undefined;
+      const hostStatus = typeof data.status === "string" ? data.status : undefined;
       const servicePref =
         data.servicePreference ||
         (data.serviceType
@@ -82,6 +88,7 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
             ...updated[index],
             ...(hasOnlineField ? { online: isOnline, isOnline: isOnline } : {}),
             ...(isBusy !== undefined ? { isBusy } : {}),
+            ...(hostStatus ? { status: hostStatus } : {}),
             ...(servicePref
               ? { servicePreference: servicePref, serviceType: data.serviceType || "both" }
               : {}),
@@ -244,15 +251,15 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
           : prev
       );
     },
-    [setHosts, setCurrentHost]
+    [setHosts, setCurrentHost, isAdminAuthenticated]
   );
 
-  // 2. Add Host Directly from Admin Panel (strictly via adminApi)
+  // 2. Add Host Directly from Admin Panel (strictly via POST /api/hosts)
   const addHostDirectly = useCallback(
     async (hostData) => {
       let res = null;
       try {
-        res = await adminApi.registerLady({
+        res = await adminApi.createHost({
           ...hostData,
           isApproved: true,
           online: false,
@@ -345,7 +352,8 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
       };
 
       try {
-        const useAdminAuth = isOnAdminRoute() && Boolean(adminTokenStorage.get());
+        const useAdminAuth =
+          isOnAdminRoute() && (Boolean(adminTokenStorage.get()) || Boolean(isAdminAuthenticated));
         const res = useAdminAuth
           ? await adminApi.updateHostStatus(hostId, { isOnline: nextOnline, online: nextOnline })
           : await hostApi.updateStatus(hostId, { isOnline: nextOnline, online: nextOnline });
@@ -374,7 +382,7 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
         };
       }
     },
-    [hosts, setHosts, setCurrentHost]
+    [hosts, setHosts, setCurrentHost, isAdminAuthenticated]
   );
 
   // 4. Update Host Profile (strictly routed by active portal)
@@ -398,7 +406,8 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
       }
 
       try {
-        const useAdminAuth = isOnAdminRoute() && Boolean(adminTokenStorage.get());
+        const useAdminAuth =
+          isOnAdminRoute() && (Boolean(adminTokenStorage.get()) || Boolean(isAdminAuthenticated));
         const res = useAdminAuth
           ? await adminApi.updateLady(hostId, normalized)
           : await hostApi.updateProfile(hostId, normalized);
@@ -459,7 +468,7 @@ export function useHostActions({ hosts, setHosts, setCurrentHost }) {
         };
       }
     },
-    [setHosts, setCurrentHost]
+    [setHosts, setCurrentHost, isAdminAuthenticated]
   );
 
   // 5. Remove Host (Admin — surgical rollback on failure)

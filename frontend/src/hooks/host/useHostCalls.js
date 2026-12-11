@@ -246,18 +246,14 @@ export function useHostCalls({
     handleTimeoutMissedCallRef.current?.();
   }, [activeCallEvent?.status, activeCallEvent?.callId, ringingCountdown]);
 
-  // Live call timer counting seconds when connected (synced to serverStartTime when available)
+  // Live call timer counting seconds only after serverStartTime confirms real connected billing
   useEffect(() => {
     if (activeCallEvent?.status === "connected") {
       playConnectedSound();
       triggerHaptic(20);
-      const localStartMs = Date.now();
       callTimerRef.current = setInterval(() => {
         if (serverStartTimeRef.current) {
           const elapsed = Math.max(0, Math.floor((Date.now() - serverStartTimeRef.current) / 1000));
-          setCallSeconds(elapsed);
-        } else {
-          const elapsed = Math.max(0, Math.floor((Date.now() - localStartMs) / 1000));
           setCallSeconds(elapsed);
         }
       }, 1000);
@@ -407,33 +403,43 @@ export function useHostCalls({
     isEndingCallRef.current = true;
 
     const isRemoteEnd = options?.fromRemote === true;
+    const isUnconnectedTimeout =
+      options?.reason === "media_connect_timeout" ||
+      (options?.reason === "cancelled" && liveServerEarnings === null && callSeconds === 0);
     const nowIso = new Date().toISOString();
 
     triggerHaptic([20, 50, 20]);
-    const earned =
-      liveServerEarnings !== null ? liveServerEarnings : currentBillingOnCall.providerAmount;
-    const durationFormatted = formatTimerDisplay(callSeconds);
+    const earned = isUnconnectedTimeout
+      ? 0
+      : liveServerEarnings !== null
+      ? liveServerEarnings
+      : callSeconds > 0
+      ? currentBillingOnCall.providerAmount
+      : 0;
+    const durationFormatted = formatTimerDisplay(isUnconnectedTimeout ? 0 : callSeconds);
     const callId = activeCallEvent?.callId || `call_${Date.now()}`;
     const callerName = activeCallEvent?.callerName || "Caller";
     const callerAvatar = DEFAULT_APP_AVATAR;
     const callType = activeCallEvent?.type || "video";
 
-    const newRecord = {
-      id: callId,
-      callId,
-      callerName,
-      callerAvatar,
-      time: "Today, Just now",
-      timestamp: nowIso,
-      type: callType,
-      duration: durationFormatted,
-      durationSec: callSeconds,
-      earnings: earned,
-      status: "completed",
-    };
+    if (!isUnconnectedTimeout) {
+      const newRecord = {
+        id: callId,
+        callId,
+        callerName,
+        callerAvatar,
+        time: "Today, Just now",
+        timestamp: nowIso,
+        type: callType,
+        duration: durationFormatted,
+        durationSec: callSeconds,
+        earnings: earned,
+        status: "completed",
+      };
 
-    if (onCallLedgerUpdate) {
-      onCallLedgerUpdate(newRecord);
+      if (onCallLedgerUpdate) {
+        onCallLedgerUpdate(newRecord);
+      }
     }
 
     // Signal call end to caller and finalize server session (when initiated locally)
@@ -452,13 +458,17 @@ export function useHostCalls({
       endIncomingCall(activeHost?.id);
     }
 
+    if (isUnconnectedTimeout) {
+      return;
+    }
+
     if (Number(earned) > 0) {
       playCoinPurchaseSound();
     }
     setCallSummaryModal({
       callId,
-      callerName: newRecord.callerName,
-      duration: newRecord.duration,
+      callerName,
+      duration: durationFormatted,
       earned,
     });
   }, [

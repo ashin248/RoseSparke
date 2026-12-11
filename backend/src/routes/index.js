@@ -1,4 +1,5 @@
 import { Router } from "express";
+import mongoose from "mongoose";
 import authRoutes from "./authRoutes.js";
 import hostRoutes from "./hostRoutes.js";
 import adminRoutes from "./adminRoutes.js";
@@ -6,6 +7,7 @@ import paymentRoutes from "./paymentRoutes.js";
 import rewardRoutes from "./rewardRoutes.js";
 import webrtcRoutes from "./webrtcRoutes.js";
 import configRoutes from "./configRoutes.js";
+import { publicReadLimiter } from "../middlewares/rateLimiter.js";
 
 const router = Router();
 
@@ -20,7 +22,7 @@ router.use("/webrtc", webrtcRoutes);
 router.use("/config", configRoutes);
 
 // Base API index - responding to GET /api
-router.get("/", (req, res) => {
+router.get("/", publicReadLimiter, (_req, res) => {
   res.json({
     success: true,
     message: "🚀 RoseSparke Backend API Gateway is active",
@@ -40,10 +42,12 @@ router.get("/", (req, res) => {
   });
 });
 
-// Health check endpoint
-router.get("/health", (req, res) => {
-  res.json({
-    status: "ok",
+// Health check endpoint with database readiness verification
+router.get("/health", (_req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  return res.status(dbReady ? 200 : 503).json({
+    status: dbReady ? "ok" : "degraded",
+    db: dbReady ? "connected" : "disconnected",
     app: "RoseSparke Backend API",
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),

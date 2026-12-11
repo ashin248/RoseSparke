@@ -105,6 +105,19 @@ export const otpSendLimiter = createRateLimiter({
   message: "Too many OTP requests for this email.",
 });
 
+// 1b. Per-Email-Only OTP Rate Limit (prevents cross-IP distributed email bombing of one inbox)
+export const otpEmailBurstLimiter = createRateLimiter({
+  name: "otp-email-burst",
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  envLimitKey: "RATE_LIMIT_OTP_EMAIL_MAX",
+  keyGenerator: (req) => {
+    const cleanEmail = getCleanBodyString(req.body?.email).toLowerCase();
+    return cleanEmail || getNormalizedIp(req);
+  },
+  message: "Too many OTP requests for this email address.",
+});
+
 // 2. OTP Verification & Password Reset
 export const otpVerifyLimiter = createRateLimiter({
   name: "otp-verify",
@@ -138,6 +151,7 @@ export const authLoginLimiter = createRateLimiter({
 });
 
 // 4. Host PIN Login (protects 4-digit Host PINs against brute force)
+// Keys strictly on `identifier` (matching hostController.login) so ignored body fields cannot rotate keys.
 export const hostPinLoginLimiter = createRateLimiter({
   name: "host-pin-login",
   windowMs: 15 * 60 * 1000,
@@ -146,14 +160,44 @@ export const hostPinLoginLimiter = createRateLimiter({
   skipSuccessfulRequests: true,
   keyGenerator: (req) => {
     const ip = getNormalizedIp(req);
-    const rawIdentifier =
-      getCleanBodyString(req.body?.phone) ||
-      getCleanBodyString(req.body?.identifier);
+    const rawIdentifier = getCleanBodyString(req.body?.identifier);
     const digitsOnly = rawIdentifier.replace(/\D/g, "").slice(-10);
-    const cleanPhone = digitsOnly || rawIdentifier.toLowerCase();
-    return `${ip}:${cleanPhone}`;
+    const cleanKey = digitsOnly || rawIdentifier.toLowerCase();
+    return `${ip}:${cleanKey}`;
   },
   message: "Too many incorrect Host PIN attempts.",
+});
+
+// 4b. IP-only burst guard for Host PIN login (blocks credential stuffing / identifier rotation from one IP)
+export const hostPinIpBurstLimiter = createRateLimiter({
+  name: "host-pin-ip-burst",
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  envLimitKey: "RATE_LIMIT_HOST_PIN_IP_MAX",
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => getNormalizedIp(req),
+  message: "Too many failed Host PIN attempts from this IP address.",
+});
+
+// 4c. IP-only burst guard for Client Auth / Google / Invite endpoints
+export const authIpBurstLimiter = createRateLimiter({
+  name: "auth-ip-burst",
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  envLimitKey: "RATE_LIMIT_AUTH_IP_MAX",
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => getNormalizedIp(req),
+  message: "Too many authentication attempts from this IP address.",
+});
+
+// 4d. IP-only burst guard for OTP Verification & Password Reset
+export const otpVerifyIpBurstLimiter = createRateLimiter({
+  name: "otp-verify-ip-burst",
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  envLimitKey: "RATE_LIMIT_OTP_VERIFY_IP_MAX",
+  keyGenerator: (req) => getNormalizedIp(req),
+  message: "Too many verification attempts from this IP address.",
 });
 
 // 5. Admin Login
@@ -235,19 +279,52 @@ export const nicknameCheckLimiter = createRateLimiter({
   message: "Too many nickname availability checks.",
 });
 
+// 12. Authenticated Profile / Safety / Logout Action Limiter
+export const accountActionLimiter = createRateLimiter({
+  name: "account-action",
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  envLimitKey: "RATE_LIMIT_ACCOUNT_ACTION_MAX",
+  keyGenerator: (req) =>
+    String(
+      req.user?._id ||
+        req.hostUser?._id ||
+        req.admin?._id ||
+        getNormalizedIp(req)
+    ),
+  message: "Too many account requests.",
+});
+
+// 13. Payment Order Status Polling Limiter
+export const orderStatusLimiter = createRateLimiter({
+  name: "order-status",
+  windowMs: 60 * 1000,
+  max: 40,
+  envLimitKey: "RATE_LIMIT_ORDER_STATUS_MAX",
+  keyGenerator: (req) =>
+    String(req.user?._id || getNormalizedIp(req)),
+  message: "Too many payment status checks.",
+});
+
 export default {
   getRequestIp,
   createRateLimiter,
   resetAllRateLimiters,
   otpSendLimiter,
+  otpEmailBurstLimiter,
   otpIpBurstLimiter,
   otpVerifyLimiter,
+  otpVerifyIpBurstLimiter,
   authLoginLimiter,
+  authIpBurstLimiter,
   hostPinLoginLimiter,
+  hostPinIpBurstLimiter,
   adminLoginLimiter,
   financialActionLimiter,
   webrtcIceLimiter,
   publicReadLimiter,
   grievanceLimiter,
   nicknameCheckLimiter,
+  accountActionLimiter,
+  orderStatusLimiter,
 };

@@ -12,6 +12,8 @@ import {
   generateToken,
   generatePendingGoogleToken,
   verifyPendingGoogleToken,
+  verifyToken,
+  parseJwtExpiryMs,
   PENDING_GOOGLE_TOKEN_TTL_SECONDS,
 } from "../utils/tokenGenerator.js";
 import { sendOtpEmail } from "../services/emailService.js";
@@ -24,7 +26,97 @@ import {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_OTP_PURPOSES = new Set(["verification", "login", "forgot-password"]);
+const VERIFY_OTP_ALLOWED_PURPOSES = new Set(["verification", "login"]);
 const MAX_OTP_FAILED_ATTEMPTS = 5;
+const MAX_PASSWORD_LENGTH = 128;
+const MAX_LOGIN_HISTORY = 20;
+const DUMMY_BCRYPT_HASH = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+let cachedOAuthClient = null;
+let cachedOAuthClientId = "";
+const getGoogleOAuthClient = (clientId) => {
+  if (!cachedOAuthClient || cachedOAuthClientId !== clientId) {
+    cachedOAuthClient = new OAuth2Client(clientId);
+    cachedOAuthClientId = clientId;
+  }
+  return cachedOAuthClient;
+};
+
+// Single-use jti tracker for Google registration pendingTokens (auto-pruned)
+const consumedPendingGoogleJtis = new Map();
+const isPendingGoogleJtiConsumed = (jti) => {
+  if (!jti) return false;
+  const now = Date.now();
+  if (consumedPendingGoogleJtis.size > 5000) {
+    for (const [k, exp] of consumedPendingGoogleJtis.entries()) {
+      if (now > exp) consumedPendingGoogleJtis.delete(k);
+    }
+  }
+  const exp = consumedPendingGoogleJtis.get(jti);
+  if (!exp) return false;
+  if (now > exp) {
+    consumedPendingGoogleJtis.delete(jti);
+    return false;
+  }
+  return true;
+};
+const markPendingGoogleJtiConsumed = (jti) => {
+  if (!jti) return;
+  consumedPendingGoogleJtis.set(
+    jti,
+    Date.now() + (PENDING_GOOGLE_TOKEN_TTL_SECONDS + 60) * 1000
+  );
+};
+
+const serializeAuthUser = (user) => {
+  if (!user) return null;
+  const isClient = user.role !== "admin";
+  return {
+    id: user._id ? String(user._id) : user.id,
+    _id: user._id,
+    userCode: user.userCode || null,
+    email: user.email,
+    nickname: user.nickname,
+    avatar: isClient ? DEFAULT_CLIENT_AVATAR : user.avatar || DEFAULT_CLIENT_AVATAR,
+    role: user.role || "client",
+    coinBalance: Number(user.coinBalance) || 0,
+    rewardCoinBalance: Number(user.rewardCoinBalance) || 0,
+    freeCoinBalance: Number(user.freeCoinBalance) || 0,
+    isWalletFrozen: Boolean(user.isWalletFrozen),
+    is18PlusVerified: Boolean(user.is18PlusVerified),
+    termsAccepted: Boolean(user.termsAccepted),
+    termsAcceptedAt: user.termsAcceptedAt || null,
+    authProvider: user.authProvider || "email",
+    emailVerified: Boolean(user.emailVerified),
+    createdAt: user.createdAt || null,
+  };
+};
+
+const appendLoginHistory = (user, entry) => {
+  const history = Array.isArray(user.loginHistory) ? user.loginHistory : [];
+  history.push(entry);
+  if (history.length > MAX_LOGIN_HISTORY) {
+    user.loginHistory = history.slice(-MAX_LOGIN_HISTORY);
+  } else {
+    user.loginHistory = history;
+  }
+};
+
+const isDuplicateNicknameError = (err) =>
+  err?.code === 11000 &&
+  (Boolean(err?.keyPattern?.nicknameLower) ||
+    String(err?.message || "").includes("nicknameLower"));
+
+const disconnectUserSockets = (req, userId) => {
+  try {
+    const io = req.app?.get?.("io");
+    if (io && userId) {
+      io.in(`user:${String(userId)}`).disconnectSockets(true);
+    }
+  } catch {
+    // Ignore disconnect errors in mock/test environments
+  }
+};
 
 const asScalarString = (value) => {
   if (typeof value === "string") return value;
@@ -85,6 +177,7 @@ const verifyOtpAttempt = async ({ email, otp, purposeFilter }) => {
     email,
     ...purposeFilter,
     isVerified: false,
+    invalidatedAt: null,
   }).sort({ createdAt: -1 });
 
   if (!record || (record.expiresAt && new Date() > record.expiresAt)) {
@@ -96,10 +189,9 @@ const verifyOtpAttempt = async ({ email, otp, purposeFilter }) => {
   }
 
   if ((record.failedAttempts || 0) >= MAX_OTP_FAILED_ATTEMPTS) {
-    if (!record.isVerified) {
-      record.isVerified = true;
-      await record.save();
-    }
+    await OtpVerification.findByIdAndUpdate(record._id, {
+      $set: { invalidatedAt: new Date() },
+    });
     return {
       ok: false,
       status: 429,
@@ -112,7 +204,14 @@ const verifyOtpAttempt = async ({ email, otp, purposeFilter }) => {
     };
   }
 
-  if (record.otp !== otp) {
+  const isValidOtp = OtpVerification.verifyOtp(
+    record.otp,
+    email,
+    record.purpose,
+    otp
+  );
+
+  if (!isValidOtp) {
     const updated = await OtpVerification.findByIdAndUpdate(
       record._id,
       { $inc: { failedAttempts: 1 } },
@@ -123,7 +222,7 @@ const verifyOtpAttempt = async ({ email, otp, purposeFilter }) => {
 
     if (attempts >= MAX_OTP_FAILED_ATTEMPTS) {
       await OtpVerification.findByIdAndUpdate(record._id, {
-        $set: { isVerified: true },
+        $set: { invalidatedAt: new Date() },
       });
       return {
         ok: false,
@@ -151,6 +250,19 @@ const verifyOtpAttempt = async ({ email, otp, purposeFilter }) => {
   return { ok: true, record };
 };
 
+const claimOtpRecordAtomically = async (recordId) => {
+  return OtpVerification.findOneAndUpdate(
+    {
+      _id: recordId,
+      isVerified: false,
+      invalidatedAt: null,
+      expiresAt: { $gt: new Date() },
+    },
+    { $set: { isVerified: true } },
+    { new: true }
+  );
+};
+
 const getCookieOptions = () => ({
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
@@ -162,14 +274,14 @@ const getClientIp = (req) => {
   return (
     req.ip ||
     req.socket?.remoteAddress ||
-    "127.0.0.1"
+    "unknown"
   );
 };
 
 const setAuthCookie = (res, token) => {
   res.cookie("rosesparke_token", token, {
     ...getCookieOptions(),
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: parseJwtExpiryMs(),
   });
 };
 
@@ -181,9 +293,9 @@ export const getAuthStatus = (req, res) => {
     endpoints: {
       login: "POST /auth/login",
       register: "POST /auth/register",
-      quickConnect: "POST /auth/browser-quick-connect",
       otp: "POST /auth/send-otp",
       verifyOtp: "POST /auth/verify-otp",
+      google: "POST /auth/google",
       me: "GET /auth/me",
       profile: "PUT /auth/profile",
     },
@@ -216,8 +328,11 @@ export const register = async (req, res, next) => {
     if (!EMAIL_REGEX.test(cleanEmail)) {
       return res.status(400).json({ success: false, message: "Please provide a valid email address." });
     }
-    if (cleanPassword.length < 6) {
-      return res.status(400).json({ success: false, message: "Password must be at least 6 characters." });
+    if (cleanPassword.length < 6 || cleanPassword.length > MAX_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        message: `Password must be between 6 and ${MAX_PASSWORD_LENGTH} characters.`,
+      });
     }
     if (!cleanOtp) {
       return res.status(400).json({
@@ -269,38 +384,55 @@ export const register = async (req, res, next) => {
     if (!otpCheck.ok) {
       return res.status(otpCheck.status).json(otpCheck.body);
     }
-    const record = otpCheck.record;
-    record.isVerified = true;
-    await record.save();
+
+    const claimedOtp = await claimOtpRecordAtomically(otpCheck.record._id);
+    if (!claimedOtp) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or already used OTP.",
+      });
+    }
 
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(cleanPassword, salt);
     const clientIp = getClientIp(req);
 
-    const user = await createUserWithUniqueCode({
-      email: cleanEmail,
-      password: hashedPassword,
-      nickname: nickCheck.nickname,
-      avatar: DEFAULT_CLIENT_AVATAR,
-      role: "client",
-      coinBalance: 0,
-      authProvider: "email",
-      emailVerified: true,
-      is18PlusVerified: true,
-      termsAccepted: true,
-      termsAcceptedAt: new Date(),
-      signupIpAddress: clientIp,
-      ipAddress: clientIp,
-      loginHistory: [
-        {
-          ip: clientIp,
-          timestamp: new Date(),
-          userAgent: req.headers["user-agent"] || "Unknown Device",
-        },
-      ],
-    });
+    let user;
+    try {
+      user = await createUserWithUniqueCode({
+        email: cleanEmail,
+        password: hashedPassword,
+        nickname: nickCheck.nickname,
+        avatar: DEFAULT_CLIENT_AVATAR,
+        role: "client",
+        coinBalance: 0,
+        authProvider: "email",
+        emailVerified: true,
+        is18PlusVerified: true,
+        termsAccepted: true,
+        termsAcceptedAt: new Date(),
+        signupIpAddress: clientIp,
+        ipAddress: clientIp,
+        loginHistory: [
+          {
+            ip: clientIp,
+            timestamp: new Date(),
+            userAgent: req.headers["user-agent"] || "Unknown Device",
+          },
+        ],
+      });
+    } catch (createErr) {
+      if (isDuplicateNicknameError(createErr)) {
+        return res.status(409).json({
+          success: false,
+          code: "NICKNAME_TAKEN",
+          message: "This nickname is already taken. Please choose another.",
+        });
+      }
+      throw createErr;
+    }
 
-    // Record compliance audit log for registration (180-day retention)
+    // Record compliance audit log for registration (retained until account cancellation + 185 days)
     await AuditLog.create({
       userId: user._id.toString(),
       userRole: user.role,
@@ -328,131 +460,8 @@ export const register = async (req, res, next) => {
     return res.status(201).json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        userCode: user.userCode,
-        email: user.email,
-        nickname: user.nickname,
-        avatar: DEFAULT_CLIENT_AVATAR,
-        role: user.role,
-        coinBalance: user.coinBalance,
-        is18PlusVerified: user.is18PlusVerified,
-        termsAccepted: user.termsAccepted,
-        termsAcceptedAt: user.termsAcceptedAt,
-        signupIpAddress: user.signupIpAddress,
-      },
+      user: serializeAuthUser(user),
     });
-  } catch (error) {
-    next(error);
-  }
-};
-
-export const browserQuickConnect = async (req, res, next) => {
-  try {
-    if (process.env.NODE_ENV === "production") {
-      return res.status(403).json({
-        success: false,
-        code: "QUICK_CONNECT_DISABLED",
-        message:
-          "Quick connect is disabled in production. Please sign in with Email OTP, Password, or Google.",
-      });
-    }
-
-    const { email, nickname, is18PlusVerified, termsAccepted } = req.body;
-
-    const rawEmail = asScalarString(email).toLowerCase().trim();
-    const cleanEmail = rawEmail || `guest_${Date.now()}@rosesparke.internal`;
-    const cleanNickname = asScalarString(nickname).trim();
-    const clientIp = getClientIp(req);
-
-    let user = await User.findOne({ email: cleanEmail });
-    if (user && (user.isBanned || user.isDeleted)) {
-      return res.status(403).json({
-        success: false,
-        message: `Account is suspended: ${user.banReason || "Violation"}`,
-      });
-    }
-
-    if (!user) {
-      if (!hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
-        return res.status(400).json({
-          success: false,
-          code: "TERMS_REQUIRED",
-          message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
-        });
-      }
-
-      const nickCheck = validateNickname(cleanNickname);
-      if (!nickCheck.valid) {
-        return res.status(400).json({
-          success: false,
-          code: nickCheck.code,
-          message: nickCheck.message,
-        });
-      }
-      if (await isNicknameTaken(nickCheck.nicknameLower)) {
-        return res.status(409).json({
-          success: false,
-          code: "NICKNAME_TAKEN",
-          message: "This nickname is already taken. Please choose another.",
-        });
-      }
-
-      user = await createUserWithUniqueCode({
-        email: cleanEmail,
-        nickname: nickCheck.nickname,
-        avatar: DEFAULT_CLIENT_AVATAR,
-        authProvider: "browser-quick-connect",
-        is18PlusVerified: true,
-        termsAccepted: true,
-        termsAcceptedAt: new Date(),
-        signupIpAddress: clientIp,
-        ipAddress: clientIp,
-        loginHistory: [
-          {
-            ip: clientIp,
-            timestamp: new Date(),
-            userAgent: req.headers["user-agent"] || "Unknown Device",
-          },
-        ],
-      });
-
-      await AuditLog.create({
-        userId: user._id.toString(),
-        userRole: user.role,
-        action: "USER_REGISTER",
-        ipAddress: clientIp,
-        userAgent: req.headers["user-agent"] || "Unknown Device",
-        details: { authProvider: "browser-quick-connect", userCode: user.userCode },
-      }).catch((err) => console.error("[AuditLog Error]:", err.message));
-    } else {
-      if (user.role !== "admin") {
-        user.avatar = DEFAULT_CLIENT_AVATAR;
-      }
-      user.is18PlusVerified = true;
-      user.termsAccepted = true;
-      user.lastActive = new Date();
-      user.ipAddress = clientIp;
-      user.loginHistory.push({
-        ip: clientIp,
-        timestamp: new Date(),
-        userAgent: req.headers["user-agent"] || "Unknown Device",
-      });
-      await user.save();
-
-      await AuditLog.create({
-        userId: user._id.toString(),
-        userRole: user.role,
-        action: "USER_LOGIN",
-        ipAddress: clientIp,
-        userAgent: req.headers["user-agent"] || "Unknown Device",
-        details: { authProvider: "browser-quick-connect", userCode: user.userCode },
-      }).catch((err) => console.error("[AuditLog Error]:", err.message));
-    }
-
-    const token = generateToken({ id: user._id, email: user.email, role: user.role });
-    setAuthCookie(res, token);
-    return res.json({ success: true, token, user });
   } catch (error) {
     next(error);
   }
@@ -494,7 +503,8 @@ export const sendOtp = async (req, res, next) => {
       if (existingUser.isBanned || existingUser.isDeleted) {
         return res.status(403).json({
           success: false,
-          message: `Account is suspended: ${existingUser.banReason || "Violation"}`,
+          code: "ACCOUNT_SUSPENDED",
+          message: "This account is currently suspended. Please contact support.",
         });
       }
     }
@@ -505,7 +515,8 @@ export const sendOtp = async (req, res, next) => {
         if (existingUser.isBanned || existingUser.isDeleted) {
           return res.status(403).json({
             success: false,
-            message: `Account is suspended: ${existingUser.banReason || "Violation"}`,
+            code: "ACCOUNT_SUSPENDED",
+            message: "This account is currently suspended. Please contact support.",
           });
         }
         return res.status(409).json({
@@ -522,8 +533,8 @@ export const sendOtp = async (req, res, next) => {
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
     await OtpVerification.updateMany(
-      { email: cleanEmail, purpose: cleanPurpose, isVerified: false },
-      { $set: { isVerified: true } }
+      { email: cleanEmail, purpose: cleanPurpose, isVerified: false, invalidatedAt: null },
+      { $set: { invalidatedAt: new Date() } }
     );
 
     const createdOtp = await OtpVerification.create({
@@ -534,11 +545,11 @@ export const sendOtp = async (req, res, next) => {
       failedAttempts: 0,
     });
 
-    // Dispatch branded verification email via Gmail SMTP (or fallback to console)
+    // Dispatch branded verification email via HTTPS Email API / SMTP
     const emailResult = await sendOtpEmail(cleanEmail, otp, cleanPurpose);
 
     if (emailResult && emailResult.success === false) {
-      createdOtp.isVerified = true;
+      createdOtp.invalidatedAt = new Date();
       await createdOtp.save().catch(() => {});
       return res.status(502).json({
         success: false,
@@ -550,7 +561,7 @@ export const sendOtp = async (req, res, next) => {
     }
 
     if (process.env.NODE_ENV !== "production") {
-      console.log(`[OTP Sent] To: ${cleanEmail} | Code: ${otp} (for ${cleanPurpose})`);
+      console.log(`[OTP Sent] To: ${maskEmailHint(cleanEmail)} | Code: ${otp} (for ${cleanPurpose})`);
     }
 
     return res.json({
@@ -574,10 +585,14 @@ export const verifyOtp = async (req, res, next) => {
     if (!cleanEmail || !cleanOtp) {
       return res.status(400).json({ success: false, message: "Email and OTP are required." });
     }
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: "Please provide a valid email address." });
+    }
 
     const cleanPurpose = purpose !== undefined ? asScalarString(purpose).trim() : "";
-    if (cleanPurpose && !ALLOWED_OTP_PURPOSES.has(cleanPurpose)) {
-      return res.status(400).json({ success: false, message: "Invalid OTP purpose." });
+    // Strictly forbid "forgot-password" OTPs from being used to sign in or register
+    if (cleanPurpose && !VERIFY_OTP_ALLOWED_PURPOSES.has(cleanPurpose)) {
+      return res.status(400).json({ success: false, message: "Invalid OTP purpose for sign-in." });
     }
 
     const otpCheck = await verifyOtpAttempt({
@@ -590,11 +605,11 @@ export const verifyOtp = async (req, res, next) => {
     if (!otpCheck.ok) {
       return res.status(otpCheck.status).json(otpCheck.body);
     }
-    const record = otpCheck.record;
 
     const clientIp = getClientIp(req);
 
-    let user = await User.findOne({ email: cleanEmail });
+    // Select +tokenVersion and +loginHistory so revocations never lock out legitimate sign-ins
+    let user = await User.findOne({ email: cleanEmail }).select("+tokenVersion +loginHistory");
     if (!user && mode === "login") {
       return res.status(404).json({
         success: false,
@@ -649,29 +664,46 @@ export const verifyOtp = async (req, res, next) => {
       validatedNick = nickCheck.nickname;
     }
 
-    record.isVerified = true;
-    await record.save();
+    // Atomically claim the OTP so concurrent verifyOtp requests cannot replay it
+    const claimedOtp = await claimOtpRecordAtomically(otpCheck.record._id);
+    if (!claimedOtp) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or already used OTP.",
+      });
+    }
 
     if (!user) {
-      user = await createUserWithUniqueCode({
-        email: cleanEmail,
-        nickname: validatedNick,
-        avatar: DEFAULT_CLIENT_AVATAR,
-        authProvider: "email",
-        emailVerified: true,
-        is18PlusVerified: true,
-        termsAccepted: true,
-        termsAcceptedAt: new Date(),
-        signupIpAddress: clientIp,
-        ipAddress: clientIp,
-        loginHistory: [
-          {
-            ip: clientIp,
-            timestamp: new Date(),
-            userAgent: req.headers["user-agent"] || "Unknown Device",
-          },
-        ],
-      });
+      try {
+        user = await createUserWithUniqueCode({
+          email: cleanEmail,
+          nickname: validatedNick,
+          avatar: DEFAULT_CLIENT_AVATAR,
+          authProvider: "email",
+          emailVerified: true,
+          is18PlusVerified: true,
+          termsAccepted: true,
+          termsAcceptedAt: new Date(),
+          signupIpAddress: clientIp,
+          ipAddress: clientIp,
+          loginHistory: [
+            {
+              ip: clientIp,
+              timestamp: new Date(),
+              userAgent: req.headers["user-agent"] || "Unknown Device",
+            },
+          ],
+        });
+      } catch (createErr) {
+        if (isDuplicateNicknameError(createErr)) {
+          return res.status(409).json({
+            success: false,
+            code: "NICKNAME_TAKEN",
+            message: "This nickname is already taken. Please choose another.",
+          });
+        }
+        throw createErr;
+      }
 
       await AuditLog.create({
         userId: user._id.toString(),
@@ -689,11 +721,16 @@ export const verifyOtp = async (req, res, next) => {
         user.avatar = DEFAULT_CLIENT_AVATAR;
       }
       user.emailVerified = true;
-      user.is18PlusVerified = true;
-      user.termsAccepted = true;
+      if (hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
+        user.is18PlusVerified = true;
+        user.termsAccepted = true;
+        if (!user.termsAcceptedAt) {
+          user.termsAcceptedAt = new Date();
+        }
+      }
       user.lastActive = new Date();
       user.ipAddress = clientIp;
-      user.loginHistory.push({
+      appendLoginHistory(user, {
         ip: clientIp,
         timestamp: new Date(),
         userAgent: req.headers["user-agent"] || "Unknown Device",
@@ -714,17 +751,13 @@ export const verifyOtp = async (req, res, next) => {
       id: user._id,
       email: user.email,
       role: user.role,
-      tokenVersion: user.tokenVersion || 0,
+      tokenVersion: Number(user.tokenVersion) || 0,
     });
     setAuthCookie(res, token);
-    return res.json({ success: true, token, user });
+    return res.json({ success: true, token, user: serializeAuthUser(user) });
   } catch (error) {
     next(error);
   }
-};
-
-export const resendOtp = async (req, res, next) => {
-  return sendOtp(req, res, next);
 };
 
 /**
@@ -746,6 +779,7 @@ export const googleAuth = async (req, res, next) => {
     const cleanPendingToken = asScalarString(pendingToken).trim();
     const cleanNickname = asScalarString(nickname).trim();
     let cleanEmail = "";
+    let pendingJti = null;
     const isPendingCompletion = Boolean(cleanPendingToken);
 
     if (isPendingCompletion) {
@@ -759,6 +793,14 @@ export const googleAuth = async (req, res, next) => {
             : "Invalid Google verification session. Please continue with Google again.",
         });
       }
+      pendingJti = pendingCheck.payload?.jti || null;
+      if (pendingJti && isPendingGoogleJtiConsumed(pendingJti)) {
+        return res.status(401).json({
+          success: false,
+          code: "INVALID_PENDING_TOKEN",
+          message: "This Google verification session has already been used. Please sign in with Google again.",
+        });
+      }
       cleanEmail = pendingCheck.payload.email.toLowerCase().trim();
     } else {
       const googleClientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
@@ -766,7 +808,7 @@ export const googleAuth = async (req, res, next) => {
       if (!googleClientId || googleClientId.includes("your_google_client_id")) {
         return res.status(503).json({
           success: false,
-          message: "Google Sign-In is not configured on the server yet. Set GOOGLE_CLIENT_ID in backend/.env.",
+          message: "Google Sign-In is currently unavailable. Please sign in with Email OTP.",
         });
       }
 
@@ -777,7 +819,7 @@ export const googleAuth = async (req, res, next) => {
         });
       }
 
-      const oauthClient = new OAuth2Client(googleClientId);
+      const oauthClient = getGoogleOAuthClient(googleClientId);
       let payload;
       try {
         const ticket = await oauthClient.verifyIdToken({
@@ -793,7 +835,7 @@ export const googleAuth = async (req, res, next) => {
         });
       }
 
-      if (!payload?.email || payload.email_verified === false) {
+      if (!payload?.email || payload.email_verified !== true) {
         return res.status(401).json({
           success: false,
           message: "Your Google account email is not verified.",
@@ -806,7 +848,8 @@ export const googleAuth = async (req, res, next) => {
     const clientIp = getClientIp(req);
     const userAgent = req.headers["user-agent"] || "Unknown Device";
 
-    let user = await User.findOne({ email: cleanEmail });
+    // Select +tokenVersion and +loginHistory so session revocations never lock out Google logins
+    let user = await User.findOne({ email: cleanEmail }).select("+tokenVersion +loginHistory");
 
     if (user && (user.isBanned || user.isDeleted)) {
       return res.status(403).json({
@@ -822,9 +865,6 @@ export const googleAuth = async (req, res, next) => {
       const nickCheck = validateNickname(cleanNickname);
       const nickTaken = nickCheck.valid ? await isNicknameTaken(nickCheck.nicknameLower) : false;
 
-      // On first Google popup (no pendingToken yet), if user came from Sign In tab or hasn't
-      // provided a valid unique nickname + accepted Terms yet, return a 15-min pendingToken
-      // so they can complete profile setup in-place without a second Google popup!
       if (!isPendingCompletion && (mode === "login" || !consentValid || !nickCheck.valid || nickTaken)) {
         const issuedPendingToken = generatePendingGoogleToken({ email: cleanEmail });
         const promptMessage =
@@ -873,25 +913,40 @@ export const googleAuth = async (req, res, next) => {
         });
       }
 
-      user = await createUserWithUniqueCode({
-        email: cleanEmail,
-        nickname: nickCheck.nickname,
-        avatar: DEFAULT_CLIENT_AVATAR,
-        authProvider: "google",
-        emailVerified: true,
-        is18PlusVerified: true,
-        termsAccepted: true,
-        termsAcceptedAt: new Date(),
-        signupIpAddress: clientIp,
-        ipAddress: clientIp,
-        loginHistory: [
-          {
-            ip: clientIp,
-            timestamp: new Date(),
-            userAgent,
-          },
-        ],
-      });
+      try {
+        user = await createUserWithUniqueCode({
+          email: cleanEmail,
+          nickname: nickCheck.nickname,
+          avatar: DEFAULT_CLIENT_AVATAR,
+          authProvider: "google",
+          emailVerified: true,
+          is18PlusVerified: true,
+          termsAccepted: true,
+          termsAcceptedAt: new Date(),
+          signupIpAddress: clientIp,
+          ipAddress: clientIp,
+          loginHistory: [
+            {
+              ip: clientIp,
+              timestamp: new Date(),
+              userAgent,
+            },
+          ],
+        });
+      } catch (createErr) {
+        if (isDuplicateNicknameError(createErr)) {
+          return res.status(409).json({
+            success: false,
+            code: "NICKNAME_TAKEN",
+            message: "This nickname is already taken. Please choose another.",
+          });
+        }
+        throw createErr;
+      }
+
+      if (pendingJti) {
+        markPendingGoogleJtiConsumed(pendingJti);
+      }
 
       isNewUser = true;
 
@@ -904,7 +959,16 @@ export const googleAuth = async (req, res, next) => {
         details: { authProvider: "google", email: cleanEmail, userCode: user.userCode },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
     } else {
-      if (mode === "register" && !isPendingCompletion) {
+      // Never allow a pendingToken (registration completion token) to mint a session for an existing account
+      if (isPendingCompletion) {
+        return res.status(409).json({
+          success: false,
+          code: "ACCOUNT_ALREADY_EXISTS",
+          message: "This account is already registered. Please sign in with Google directly.",
+        });
+      }
+
+      if (mode === "register") {
         return res.status(409).json({
           success: false,
           code: "ACCOUNT_ALREADY_EXISTS",
@@ -917,15 +981,20 @@ export const googleAuth = async (req, res, next) => {
         user.password = undefined;
       }
       user.emailVerified = true;
-      user.is18PlusVerified = true;
-      user.termsAccepted = true;
+      if (hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
+        user.is18PlusVerified = true;
+        user.termsAccepted = true;
+        if (!user.termsAcceptedAt) {
+          user.termsAcceptedAt = new Date();
+        }
+      }
       user.lastActive = new Date();
       user.ipAddress = clientIp;
       // Privacy enforcement: NEVER adopt Google profile picture; enforce website logo for all clients.
       if (user.role !== "admin") {
         user.avatar = DEFAULT_CLIENT_AVATAR;
       }
-      user.loginHistory.push({
+      appendLoginHistory(user, {
         ip: clientIp,
         timestamp: new Date(),
         userAgent,
@@ -946,10 +1015,10 @@ export const googleAuth = async (req, res, next) => {
       id: user._id,
       email: user.email,
       role: user.role,
-      tokenVersion: user.tokenVersion || 0,
+      tokenVersion: Number(user.tokenVersion) || 0,
     });
     setAuthCookie(res, token);
-    return res.json({ success: true, token, user, isNewUser });
+    return res.json({ success: true, token, user: serializeAuthUser(user), isNewUser });
   } catch (error) {
     next(error);
   }
@@ -963,10 +1032,15 @@ export const login = async (req, res, next) => {
     if (!cleanEmail || !cleanPassword) {
       return res.status(400).json({ success: false, message: "Email and password are required." });
     }
+    if (cleanPassword.length > MAX_PASSWORD_LENGTH) {
+      return res.status(400).json({ success: false, message: "Invalid email or password." });
+    }
 
-    const user = await User.findOne({ email: cleanEmail }).select("+password +tokenVersion");
+    const user = await User.findOne({ email: cleanEmail }).select("+password +tokenVersion +loginHistory");
 
     if (!user || !user.password) {
+      // Constant-time dummy comparison prevents email existence timing oracle
+      await bcrypt.compare(cleanPassword, DUMMY_BCRYPT_HASH);
       return res.status(400).json({ success: false, message: "Invalid email or password." });
     }
 
@@ -988,7 +1062,7 @@ export const login = async (req, res, next) => {
     user.lastActive = new Date();
     const clientIp = getClientIp(req);
     user.ipAddress = clientIp;
-    user.loginHistory.push({
+    appendLoginHistory(user, {
       ip: clientIp,
       timestamp: new Date(),
       userAgent: req.headers["user-agent"] || "Unknown Device",
@@ -1008,10 +1082,10 @@ export const login = async (req, res, next) => {
       id: user._id,
       email: user.email,
       role: user.role,
-      tokenVersion: user.tokenVersion || 0,
+      tokenVersion: Number(user.tokenVersion) || 0,
     });
     setAuthCookie(res, token);
-    return res.json({ success: true, token, user });
+    return res.json({ success: true, token, user: serializeAuthUser(user) });
   } catch (error) {
     next(error);
   }
@@ -1019,6 +1093,24 @@ export const login = async (req, res, next) => {
 
 export const logout = async (req, res, next) => {
   try {
+    // Revoke JWT server-side (increment tokenVersion) and disconnect active sockets if a valid token was presented
+    const authHeader = req.headers?.authorization;
+    const bearer =
+      typeof authHeader === "string" && /^Bearer\s+/i.test(authHeader.trim())
+        ? authHeader.trim().slice(7).trim()
+        : null;
+    const rawToken = bearer || req.cookies?.rosesparke_token || null;
+    const decoded = rawToken ? verifyToken(rawToken) : null;
+
+    if (decoded?.id && mongoose.isValidObjectId(decoded.id)) {
+      if (decoded.role === "host") {
+        await Host.updateOne({ _id: decoded.id }, { $inc: { tokenVersion: 1 } }).catch(() => {});
+      } else if (decoded.role !== "admin") {
+        await User.updateOne({ _id: decoded.id }, { $inc: { tokenVersion: 1 } }).catch(() => {});
+      }
+      disconnectUserSockets(req, decoded.id);
+    }
+
     res.clearCookie("rosesparke_token", getCookieOptions());
     return res.json({ success: true, message: "Logged out successfully." });
   } catch (error) {
@@ -1028,7 +1120,8 @@ export const logout = async (req, res, next) => {
 
 export const getMe = async (req, res, next) => {
   try {
-    if (req.user && req.userRole !== "host" && req.user.role !== "admin") {
+    const isHost = req.userRole === "host";
+    if (req.user && !isHost && req.user.role !== "admin") {
       let dirty = false;
       if (req.user.avatar !== DEFAULT_CLIENT_AVATAR) {
         req.user.avatar = DEFAULT_CLIENT_AVATAR;
@@ -1042,7 +1135,12 @@ export const getMe = async (req, res, next) => {
         await req.user.save().catch(() => {});
       }
     }
-    return res.json({ success: true, user: req.user });
+    const safeUser = isHost
+      ? typeof req.user?.toJSON === "function"
+        ? req.user.toJSON()
+        : req.user
+      : serializeAuthUser(req.user);
+    return res.json({ success: true, user: safeUser });
   } catch (error) {
     next(error);
   }
@@ -1058,11 +1156,70 @@ export const getCallHistory = async (req, res, next) => {
       return res.status(401).json({ success: false, message: "Authentication required." });
     }
 
-    const filter = req.userRole === "host" ? { hostId: actorId } : { callerId: actorId };
+    const isHost = req.userRole === "host";
+    const filter = isHost ? { hostId: actorId } : { callerId: actorId };
     const txs = await CallTransaction.find(filter)
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
+
+    const formatMmSs = (sec) => {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const mins = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+    };
+
+    if (isHost) {
+      const callerObjectIds = Array.from(
+        new Set(
+          txs
+            .map((t) => String(t.callerId || "").trim())
+            .filter((id) => mongoose.isValidObjectId(id))
+        )
+      );
+      const callerDocs = callerObjectIds.length
+        ? await User.find({ _id: { $in: callerObjectIds } })
+            .select("_id nickname userCode")
+            .lean()
+        : [];
+      const callerMap = new Map(callerDocs.map((u) => [String(u._id), u]));
+
+      const history = txs.map((tx) => {
+        const callerDoc = callerMap.get(String(tx.callerId || "").trim());
+        const durationSec = Number(tx.durationSeconds) || 0;
+        const formattedTime = tx.createdAt
+          ? new Date(tx.createdAt).toLocaleString("en-IN", {
+              day: "2-digit",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              timeZone: "Asia/Kolkata",
+            })
+          : "";
+        return {
+          id: String(tx._id),
+          _id: String(tx._id),
+          callId: tx.callId || String(tx._id),
+          callerId: String(tx.callerId || ""),
+          callerName: callerDoc?.nickname || tx.callerName || "Client",
+          callerCode: callerDoc?.userCode || null,
+          name: callerDoc?.nickname || tx.callerName || "Client",
+          avatar: DEFAULT_CLIENT_AVATAR,
+          callType: tx.callType === "video" ? "video" : "audio",
+          time: formattedTime,
+          duration: formatMmSs(durationSec),
+          durationSeconds: durationSec,
+          billedMinutes: Number(tx.billedMinutes) || 0,
+          hostEarnings: Number(tx.hostEarningsRupees) || 0,
+          earnings: Number(tx.hostEarningsRupees) || 0,
+          createdAt: tx.createdAt,
+          timestamp: tx.createdAt,
+        };
+      });
+
+      return res.json({ success: true, history, data: history });
+    }
 
     const hostObjectIds = Array.from(
       new Set(
@@ -1078,13 +1235,6 @@ export const getCallHistory = async (req, res, next) => {
           .lean()
       : [];
     const hostMap = new Map(hostDocs.map((h) => [String(h._id), h]));
-
-    const formatMmSs = (sec) => {
-      const s = Math.max(0, Math.floor(Number(sec) || 0));
-      const mins = Math.floor(s / 60);
-      const rem = s % 60;
-      return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-    };
 
     const history = txs.map((tx) => {
       const hostDoc = hostMap.get(String(tx.hostId || "").trim());
@@ -1196,9 +1346,25 @@ export const updateProfile = async (req, res, next) => {
       req.user.avatar = DEFAULT_CLIENT_AVATAR;
     }
 
-    await req.user.save();
+    try {
+      await req.user.save();
+    } catch (saveErr) {
+      if (isDuplicateNicknameError(saveErr)) {
+        return res.status(409).json({
+          success: false,
+          code: "NICKNAME_TAKEN",
+          message: "This nickname is already taken. Please choose another.",
+        });
+      }
+      throw saveErr;
+    }
 
-    return res.json({ success: true, user: req.user });
+    const safeUser = isHost
+      ? typeof req.user?.toJSON === "function"
+        ? req.user.toJSON()
+        : req.user
+      : serializeAuthUser(req.user);
+    return res.json({ success: true, user: safeUser });
   } catch (error) {
     next(error);
   }
@@ -1230,8 +1396,32 @@ export const checkNickname = async (req, res, next) => {
 };
 
 export const forgotPassword = async (req, res, next) => {
-  req.body.purpose = "forgot-password";
-  return sendOtp(req, res, next);
+  try {
+    const cleanEmail = asScalarString(req.body?.email).toLowerCase().trim();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid email address.",
+      });
+    }
+
+    // Prevent emailing arbitrary non-existent/banned inboxes while avoiding email enumeration
+    const existingUser = await User.findOne({ email: cleanEmail })
+      .select("_id isBanned isDeleted")
+      .lean();
+    if (!existingUser || existingUser.isBanned || existingUser.isDeleted) {
+      return res.json({
+        success: true,
+        message: "If an active account exists for this email, a password reset code has been sent.",
+        remainingSeconds: 60,
+      });
+    }
+
+    req.body.purpose = "forgot-password";
+    return sendOtp(req, res, next);
+  } catch (error) {
+    next(error);
+  }
 };
 
 export const resetPassword = async (req, res, next) => {
@@ -1247,10 +1437,10 @@ export const resetPassword = async (req, res, next) => {
         message: "Email, OTP, and new password are required.",
       });
     }
-    if (cleanPassword.length < 6) {
+    if (cleanPassword.length < 6 || cleanPassword.length > MAX_PASSWORD_LENGTH) {
       return res.status(400).json({
         success: false,
-        message: "New password must be at least 6 characters.",
+        message: `New password must be between 6 and ${MAX_PASSWORD_LENGTH} characters.`,
       });
     }
 
@@ -1262,7 +1452,6 @@ export const resetPassword = async (req, res, next) => {
     if (!otpCheck.ok) {
       return res.status(otpCheck.status).json(otpCheck.body);
     }
-    const record = otpCheck.record;
 
     const user = await User.findOne({ email: cleanEmail }).select("+tokenVersion");
     if (!user) return res.status(404).json({ success: false, message: "User not found." });
@@ -1273,14 +1462,30 @@ export const resetPassword = async (req, res, next) => {
       });
     }
 
+    const claimedOtp = await claimOtpRecordAtomically(otpCheck.record._id);
+    if (!claimedOtp) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or already used OTP.",
+      });
+    }
+
     const salt = await bcrypt.genSalt(10);
     user.password = await bcrypt.hash(cleanPassword, salt);
     user.emailVerified = true;
     user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
     await user.save();
 
-    record.isVerified = true;
-    await record.save();
+    disconnectUserSockets(req, user._id);
+
+    await AuditLog.create({
+      userId: user._id.toString(),
+      userRole: user.role,
+      action: "PASSWORD_RESET",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers["user-agent"] || "Unknown Device",
+      details: { userCode: user.userCode, email: user.email },
+    }).catch((err) => console.error("[AuditLog Error] resetPassword:", err.message));
 
     return res.json({ success: true, message: "Password reset successful." });
   } catch (error) {
@@ -1291,7 +1496,7 @@ export const resetPassword = async (req, res, next) => {
 export const blockUser = async (req, res, next) => {
   try {
     const { userId, reason } = req.body;
-    const cleanTargetId = String(userId || "").trim();
+    const cleanTargetId = asScalarString(userId).trim();
     if (!cleanTargetId) {
       return res.status(400).json({ success: false, message: "userId is required." });
     }
@@ -1306,6 +1511,17 @@ export const blockUser = async (req, res, next) => {
     const actorId = isAdminActor
       ? String(req.admin?._id || "admin_moderator")
       : String(actorHost._id);
+
+    const user = mongoose.isValidObjectId(cleanTargetId)
+      ? await User.findById(cleanTargetId).select("+tokenVersion")
+      : null;
+
+    if (user && user.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Administrator accounts cannot be blocked through this endpoint.",
+      });
+    }
 
     if (!isAdminActor) {
       const hostIdentifiers = Array.from(
@@ -1339,45 +1555,60 @@ export const blockUser = async (req, res, next) => {
       });
     }
 
-    const user = mongoose.isValidObjectId(cleanTargetId)
-      ? await User.findById(cleanTargetId)
-      : null;
+    const cleanReason = asScalarString(reason || "Caller blocked during call")
+      .trim()
+      .slice(0, 500) || "Caller blocked during call";
 
-    // Record the block report
+    // Record the block report with verified source tag
     await Report.create({
       reporterId: actorId,
       reporterRole: isAdminActor ? "admin" : "host",
+      source: isAdminActor ? "admin" : "host_block",
       reportedUserId: cleanTargetId,
-      reason: String(reason || "Caller blocked during call").slice(0, 500),
+      reason: cleanReason,
+      reasonTag: isAdminActor ? "Admin Block" : "Host Block",
       ipAddress: clientIp,
       status: "resolved",
       actionTaken: isAdminActor ? "Blocked by Admin" : "Blocked by Host",
+      resolvedAt: new Date(),
     });
 
     let autoBanned = false;
     if (user) {
       const distinctReporters = await Report.distinct("reporterId", {
         reportedUserId: cleanTargetId,
+        source: { $in: ["in_call_report", "host_block", "admin"] },
+        status: { $ne: "dismissed" },
       });
       user.strikeCount = Math.max(user.strikeCount || 0, distinctReporters.length);
 
       if (isAdminActor || (user.strikeCount >= 3 && !user.isBanned)) {
         user.isBanned = true;
         user.banReason = isAdminActor
-          ? String(reason || "Blocked by admin moderation")
+          ? cleanReason
           : "Auto-suspended: 3 independent reports/blocks filed against user";
+        user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
         autoBanned = true;
       }
       await user.save();
 
+      if (autoBanned) {
+        disconnectUserSockets(req, user._id);
+      }
+
       await AuditLog.create({
         userId: user._id.toString(),
         userRole: user.role,
-        action: autoBanned ? "STRIKE_AUTO_BAN" : "HOST_BLOCK_USER",
+        action: isAdminActor
+          ? "ADMIN_BLOCK_USER"
+          : autoBanned
+          ? "STRIKE_AUTO_BAN"
+          : "HOST_BLOCK_USER",
         ipAddress: clientIp,
         userAgent: req.headers["user-agent"] || "Host System",
         details: {
-          reason: String(reason || "Caller blocked during call").slice(0, 500),
+          targetUserId: user._id.toString(),
+          reason: cleanReason,
           strikeCount: user.strikeCount,
           autoBanned,
           reportedBy: actorId,
@@ -1401,22 +1632,29 @@ export const blockUser = async (req, res, next) => {
 
 /**
  * Report Incident (Caller or Host in-call report)
- * Implements Rule 3(2) 3-Strike Automated Moderation
+ * Implements Rule 3(2) 3-Strike Automated Moderation (only verified call-interaction reports count toward auto-ban).
  */
 export const reportIncident = async (req, res, next) => {
   try {
-    const { reporterId, reportedUserId, reason, callId, notes } = req.body;
+    const { reportedUserId, reason, callId, notes } = req.body;
     const clientIp = getClientIp(req);
-    const cleanReportedId = String(reportedUserId || "").trim();
-    const cleanReason = String(reason || "").trim();
+    const cleanReportedId = asScalarString(reportedUserId).trim();
+    const cleanReason = asScalarString(reason).trim().slice(0, 300);
+    const cleanNotes = asScalarString(notes).trim().slice(0, 1000);
+    const cleanCallId = asScalarString(callId).trim().slice(0, 128) || null;
 
     if (!cleanReportedId || !cleanReason) {
       return res.status(400).json({ success: false, message: "reportedUserId and reason are required." });
     }
 
-    const derivedReporterId = req.user?._id
-      ? String(req.user._id)
-      : String(reporterId || "anonymous");
+    const derivedReporterId = req.user?._id ? String(req.user._id) : null;
+    if (!derivedReporterId) {
+      return res.status(401).json({ success: false, message: "Authentication required to file a report." });
+    }
+    if (derivedReporterId === cleanReportedId) {
+      return res.status(400).json({ success: false, message: "You cannot report your own account." });
+    }
+
     const derivedReporterRole =
       req.userRole === "host"
         ? "host"
@@ -1424,50 +1662,117 @@ export const reportIncident = async (req, res, next) => {
         ? "admin"
         : "client";
 
+    const targetUser = mongoose.isValidObjectId(cleanReportedId)
+      ? await User.findById(cleanReportedId).select("+tokenVersion")
+      : null;
+    if (targetUser && targetUser.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "This account cannot be reported via automated moderation.",
+      });
+    }
+
+    // Verify genuine call interaction between reporter and reported party before granting automated strike weight
+    let hasVerifiedInteraction = derivedReporterRole === "admin";
+    if (!hasVerifiedInteraction) {
+      const peerQueries =
+        derivedReporterRole === "host"
+          ? [
+              CallTransaction.exists({
+                hostId: derivedReporterId,
+                callerId: cleanReportedId,
+                ...(cleanCallId ? { callId: cleanCallId } : {}),
+              }),
+              Host.exists({ _id: derivedReporterId, currentCallWith: cleanReportedId }),
+            ]
+          : [
+              CallTransaction.exists({
+                callerId: derivedReporterId,
+                hostId: cleanReportedId,
+                ...(cleanCallId ? { callId: cleanCallId } : {}),
+              }),
+              mongoose.isValidObjectId(cleanReportedId)
+                ? Host.exists({ _id: cleanReportedId, currentCallWith: derivedReporterId })
+                : Promise.resolve(null),
+            ];
+      const [hasTx, hasActive] = await Promise.all(peerQueries);
+      hasVerifiedInteraction = Boolean(hasTx || hasActive);
+    }
+
+    const reportSource = hasVerifiedInteraction ? "in_call_report" : "grievance";
+
     const report = await Report.create({
       reporterId: derivedReporterId,
       reporterRole: derivedReporterRole,
+      source: reportSource,
       reportedUserId: cleanReportedId,
-      reason: notes ? `${cleanReason} - ${notes}` : cleanReason,
-      callId,
+      reason: cleanNotes ? `${cleanReason} - ${cleanNotes}` : cleanReason,
+      reasonTag: cleanReason,
+      notes: cleanNotes,
+      callId: cleanCallId,
       ipAddress: clientIp,
       status: "pending",
     });
 
-    const user = mongoose.isValidObjectId(cleanReportedId)
-      ? await User.findById(cleanReportedId)
-      : null;
     let autoBanned = false;
 
-    if (user) {
-      // Check count of unique reporters for this user
-      const distinctReporters = await Report.distinct("reporterId", {
-        reportedUserId: cleanReportedId,
-      });
-      user.strikeCount = distinctReporters.length;
+    if (targetUser) {
+      if (hasVerifiedInteraction) {
+        const distinctReporters = await Report.distinct("reporterId", {
+          reportedUserId: cleanReportedId,
+          source: { $in: ["in_call_report", "host_block", "admin"] },
+          status: { $ne: "dismissed" },
+        });
+        targetUser.strikeCount = Math.max(targetUser.strikeCount || 0, distinctReporters.length);
 
-      // Rule 3(2) IT Rules: 3 distinct strikes = Auto suspension
-      if (user.strikeCount >= 3 && !user.isBanned) {
-        user.isBanned = true;
-        user.banReason = "Auto-suspended: 3 independent reports filed against user (IT Rules 2021 3-Strike Policy)";
-        autoBanned = true;
+        // Rule 3(2) IT Rules: 3 distinct verified strikes = Auto suspension
+        if (targetUser.strikeCount >= 3 && !targetUser.isBanned) {
+          targetUser.isBanned = true;
+          targetUser.banReason =
+            "Auto-suspended: 3 independent reports filed against user (IT Rules 2021 3-Strike Policy)";
+          targetUser.tokenVersion = (Number(targetUser.tokenVersion) || 0) + 1;
+          autoBanned = true;
+        }
+        await targetUser.save();
+
+        if (autoBanned) {
+          disconnectUserSockets(req, targetUser._id);
+        }
       }
-      await user.save();
 
       await AuditLog.create({
-        userId: user._id.toString(),
-        userRole: user.role,
+        userId: targetUser._id.toString(),
+        userRole: targetUser.role,
         action: autoBanned ? "STRIKE_AUTO_BAN" : "USER_REPORTED",
         ipAddress: clientIp,
         userAgent: req.headers["user-agent"] || "Unknown Device",
         details: {
+          targetUserId: targetUser._id.toString(),
           reportId: report._id,
           reason: cleanReason,
           reporterId: derivedReporterId,
-          strikeCount: user.strikeCount,
+          verifiedInteraction: hasVerifiedInteraction,
+          strikeCount: targetUser.strikeCount,
           autoBanned,
         },
       }).catch((err) => console.error("[AuditLog Error]:", err.message));
+    } else if (mongoose.isValidObjectId(cleanReportedId)) {
+      const targetHost = await Host.findById(cleanReportedId).select("_id name").lean();
+      if (targetHost) {
+        await AuditLog.create({
+          userId: String(targetHost._id),
+          userRole: "host",
+          action: "HOST_REPORTED",
+          ipAddress: clientIp,
+          userAgent: req.headers["user-agent"] || "Unknown Device",
+          details: {
+            reportId: report._id,
+            reason: cleanReason,
+            reporterId: derivedReporterId,
+            verifiedInteraction: hasVerifiedInteraction,
+          },
+        }).catch((err) => console.error("[AuditLog Error]:", err.message));
+      }
     }
 
     return res.json({
@@ -1476,8 +1781,8 @@ export const reportIncident = async (req, res, next) => {
       report,
       message: autoBanned
         ? "Report filed. User reached 3 strikes and has been automatically suspended."
-        : `Report filed successfully. Current strikes: ${user ? user.strikeCount : 1}/3.`,
-      strikeCount: user ? user.strikeCount : 1,
+        : "Report filed successfully and queued for safety review.",
+      strikeCount: targetUser ? targetUser.strikeCount : 0,
       autoBanned,
     });
   } catch (error) {
@@ -1487,12 +1792,34 @@ export const reportIncident = async (req, res, next) => {
 
 /**
  * Official Grievance Redressal Submission (Rule 3(2) IT Rules 2021)
+ * Tagged source="grievance" so unauthenticated submissions NEVER trigger automated 3-strike bans.
  */
 export const submitGrievance = async (req, res, next) => {
   try {
-    const { complainantName, complainantEmail, phone, incidentType, reportedUserId, description } = req.body;
-    const cleanEmail = String(complainantEmail || "").toLowerCase().trim();
-    const cleanDescription = String(description || "").trim();
+    const {
+      complainantName,
+      complainantEmail,
+      phone,
+      incidentType,
+      reportedUserId,
+      description,
+      declaration,
+    } = req.body;
+    const cleanEmail = asScalarString(complainantEmail).toLowerCase().trim();
+    const cleanDescription = asScalarString(description).trim().slice(0, 2000);
+    const cleanComplainantName = asScalarString(complainantName).trim().slice(0, 120);
+    const cleanPhone = asScalarString(phone).trim().slice(0, 30) || null;
+    const cleanIncidentType =
+      asScalarString(incidentType).trim().slice(0, 100) || "General Grievance";
+    const cleanReportedUserId =
+      asScalarString(reportedUserId).trim().slice(0, 120) || "unspecified";
+
+    if (declaration === false) {
+      return res.status(400).json({
+        success: false,
+        message: "You must accept the truthfulness declaration to submit a grievance.",
+      });
+    }
 
     if (!EMAIL_REGEX.test(cleanEmail) || !cleanDescription) {
       return res.status(400).json({
@@ -1501,31 +1828,36 @@ export const submitGrievance = async (req, res, next) => {
       });
     }
 
-    const ticketNumber = `GRV-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+    const ticketNumber = `GRV-${Date.now().toString().slice(-6)}-${crypto.randomInt(100, 1000)}`;
     const clientIp = getClientIp(req);
 
     const report = await Report.create({
       reporterId: cleanEmail,
       reporterRole: "client",
-      reportedUserId: reportedUserId || "unspecified",
-      reason: `[${ticketNumber}] [${incidentType || "General Grievance"}] ${cleanDescription}`,
+      source: "grievance",
+      reportedUserId: cleanReportedUserId,
+      reason: `[${ticketNumber}] [${cleanIncidentType}] ${cleanDescription}`,
+      reasonTag: cleanIncidentType,
+      notes: cleanDescription,
       ipAddress: clientIp,
       status: "pending",
     });
 
     await AuditLog.create({
-      userId: reportedUserId || "grievance_desk",
+      userId: cleanReportedUserId !== "unspecified" ? cleanReportedUserId : "grievance_desk",
       userRole: "client",
       action: "GRIEVANCE_FILED",
       ipAddress: clientIp,
       userAgent: req.headers["user-agent"] || "Web Browser",
       details: {
         ticketNumber,
-        complainantName,
-        complainantEmail,
-        phone: phone || null,
-        incidentType,
-        description,
+        complainantName: cleanComplainantName || null,
+        complainantEmail: cleanEmail,
+        phone: cleanPhone,
+        incidentType: cleanIncidentType,
+        reportedUserId: cleanReportedUserId,
+        declaration: Boolean(declaration),
+        description: cleanDescription,
         reportId: report._id,
       },
     }).catch((err) => console.error("[AuditLog Error]:", err.message));

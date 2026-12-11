@@ -1,3 +1,5 @@
+import { decryptBankAccount } from "./cryptoHelper.js";
+
 /**
  * validationHelper.js
  * -------------------
@@ -44,7 +46,6 @@ const RESERVED_NICKNAME_EXACT = new Set([
 ]);
 
 const RESERVED_NICKNAME_SUBSTRINGS = [
-  "admin",
   "support",
   "rosesparke",
   "moderator",
@@ -53,6 +54,9 @@ const RESERVED_NICKNAME_SUBSTRINGS = [
   "grievance",
   "helpdesk",
 ];
+
+// Word-boundary admin check (blocks admin, admin123, admin_rs, rs_admin without blocking Padmini/badminton)
+const RESERVED_ADMIN_BOUNDARY_REGEX = /^admin\d*$|^admin_|_admin\d*$/i;
 
 const RESERVED_NICKNAME_TOKENS = new Set([
   "admin",
@@ -112,6 +116,7 @@ export function validateNickname(rawValue) {
   const isReserved =
     RESERVED_NICKNAME_EXACT.has(lower) ||
     RESERVED_NICKNAME_EXACT.has(compact) ||
+    RESERVED_ADMIN_BOUNDARY_REGEX.test(lower) ||
     RESERVED_NICKNAME_SUBSTRINGS.some((word) => compact.includes(word)) ||
     tokens.some((token) => {
       const strippedDigits = token.replace(/\d+$/, "");
@@ -138,10 +143,18 @@ export function validateNickname(rawValue) {
 
 const SAFE_DATA_IMAGE_REGEX =
   /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-const SAFE_RELATIVE_PATH_REGEX = /^\/[a-zA-Z0-9_\-./]+$/;
+const SAFE_RELATIVE_ASSET_ALLOWLIST = new Set([
+  "/rosesparke.logoMain.png",
+  "/rosesparke-email-logo.png",
+]);
+const SAFE_UPLOAD_RELATIVE_REGEX =
+  /^\/uploads\/[a-zA-Z0-9_\-./]+\.(png|jpe?g|webp|gif)$/i;
 
-const MAX_AVATAR_URL_LENGTH = 2 * 1024 * 1024; // 2MB encoded max for inline raster data URLs
-const MAX_SOCKET_AVATAR_LENGTH = 512 * 1024; // 512KB max for socket signaling metadata
+const PRIVATE_OR_LOOPBACK_HOST_REGEX =
+  /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i;
+
+const MAX_AVATAR_URL_LENGTH = 512 * 1024; // 512KB encoded max for inline raster data URLs
+const MAX_SOCKET_AVATAR_LENGTH = 256 * 1024; // 256KB max for socket signaling metadata
 
 function hasControlChars(str) {
   for (let i = 0; i < str.length; i++) {
@@ -153,8 +166,8 @@ function hasControlChars(str) {
 
 /**
  * Validates that an image / avatar URL uses a safe scheme and format.
- * Explicitly blocks javascript:, vbscript:, data:text/*, and data:image/svg+xml
- * to prevent stored XSS and oversized payload abuse.
+ * Explicitly blocks javascript:, vbscript:, data:text/*, data:image/svg+xml,
+ * /api/* internal relative paths, and private/loopback hosts in production.
  */
 export function isSafeImageUrl(value, { maxLength = MAX_AVATAR_URL_LENGTH } = {}) {
   if (typeof value !== "string") return false;
@@ -163,8 +176,9 @@ export function isSafeImageUrl(value, { maxLength = MAX_AVATAR_URL_LENGTH } = {}
   if (hasControlChars(raw)) return false;
 
   if (raw.startsWith("/")) {
-    if (raw.startsWith("//") || raw.includes("..")) return false;
-    return SAFE_RELATIVE_PATH_REGEX.test(raw);
+    if (raw.startsWith("//") || raw.includes("..") || raw.includes("\\")) return false;
+    if (SAFE_RELATIVE_ASSET_ALLOWLIST.has(raw)) return true;
+    return SAFE_UPLOAD_RELATIVE_REGEX.test(raw);
   }
 
   const lower = raw.toLowerCase();
@@ -175,7 +189,14 @@ export function isSafeImageUrl(value, { maxLength = MAX_AVATAR_URL_LENGTH } = {}
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
     try {
       const parsed = new URL(raw);
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
+      const isProd = process.env.NODE_ENV === "production";
+      if (isProd) {
+        if (parsed.protocol !== "https:") return false;
+        if (PRIVATE_OR_LOOPBACK_HOST_REGEX.test(parsed.hostname)) return false;
+      } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return false;
+      }
+      return Boolean(parsed.hostname);
     } catch {
       return false;
     }
@@ -233,10 +254,29 @@ export function phonesMatch(phoneA, phoneB) {
 }
 
 /**
- * Masks sensitive bank account numbers, showing only the last 4 digits.
+ * Safely parses boolean inputs without suffering JS's Boolean("false") === true trap.
+ */
+export function parseStrictBoolean(value, fallback = false) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (value === 1) return true;
+    if (value === 0) return false;
+    return fallback;
+  }
+  if (typeof value === "string") {
+    const clean = value.trim().toLowerCase();
+    if (clean === "true" || clean === "1" || clean === "yes") return true;
+    if (clean === "false" || clean === "0" || clean === "no") return false;
+  }
+  return fallback;
+}
+
+/**
+ * Masks sensitive bank account numbers (plaintext or encrypted at rest), showing only the last 4 digits.
  */
 export function maskBankAccount(accountNumber) {
-  const raw = String(accountNumber || "").trim();
+  const decrypted = decryptBankAccount(accountNumber);
+  const raw = String(decrypted || "").trim();
   if (!raw) return "";
   if (raw.includes("•")) return raw;
   if (raw.length <= 4) return "•".repeat(raw.length);

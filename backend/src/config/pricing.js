@@ -76,12 +76,12 @@ export const VIDEO_COINS_PER_MINUTE = 90;
 
 export const rechargePackages = [
   { id: 1, priceINR: 29, coins: 150, audioMinutes: 3, videoMinutes: 1.67, label: "Starter" },
-  { id: 2, priceINR: 59, coins: 320, audioMinutes: 6.4, videoMinutes: 3.55, label: "Basic" },
-  { id: 3, priceINR: 99, coins: 580, audioMinutes: 11.6, videoMinutes: 6.43, label: "Popular", highlight: true },
-  { id: 4, priceINR: 199, coins: 1250, audioMinutes: 25, videoMinutes: 13.88, label: "Value" },
+  { id: 2, priceINR: 59, coins: 320, audioMinutes: 6.4, videoMinutes: 3.56, label: "Basic" },
+  { id: 3, priceINR: 99, coins: 580, audioMinutes: 11.6, videoMinutes: 6.44, label: "Popular", highlight: true },
+  { id: 4, priceINR: 199, coins: 1250, audioMinutes: 25, videoMinutes: 13.89, label: "Value" },
   { id: 5, priceINR: 499, coins: 3300, audioMinutes: 66, videoMinutes: 36.67, label: "Pro" },
   { id: 6, priceINR: 999, coins: 7200, audioMinutes: 144, videoMinutes: 80, label: "VIP" },
-  { id: 7, priceINR: 1999, coins: 16000, audioMinutes: 320, videoMinutes: 177.77, label: "Elite" },
+  { id: 7, priceINR: 1999, coins: 16000, audioMinutes: 320, videoMinutes: 177.78, label: "Elite" },
 ];
 
 export function findRechargePackage(packId) {
@@ -188,9 +188,10 @@ export function calculateNetAmountSplit(netSpentINR, { gatewayFeeShareINR = 0 } 
   const gatewayRupees = round2(Math.max(0, Number(gatewayFeeShareINR) || 0));
   const { hostPercent, rewardsPercent } = getSplitConfig();
 
-  const hostEarningsRupees = round2(net * (hostPercent / 100));
-  const rewardsRupees = round2(net * (rewardsPercent / 100));
-  const adminCommissionRupees = round2(net - hostEarningsRupees - rewardsRupees);
+  const hostEarningsRupees = round2(Math.min(net, net * (hostPercent / 100)));
+  const remainingAfterHost = round2(Math.max(0, net - hostEarningsRupees));
+  const rewardsRupees = round2(Math.min(remainingAfterHost, net * (rewardsPercent / 100)));
+  const adminCommissionRupees = round2(Math.max(0, net - hostEarningsRupees - rewardsRupees));
 
   return {
     netSpentINR: net,
@@ -297,69 +298,70 @@ export function getMaxSecondsForCoins(coinBalance, callType = "voice", customRat
   return Math.floor((balance * 60) / ratePerMin);
 }
 
-const audioRefBreakdown = calculatePaymentNetBreakdown(500);
-const audioRefSplit = calculateNetAmountSplit(audioRefBreakdown.netAmountINR, {
-  gatewayFeeShareINR: audioRefBreakdown.gatewayFeeINR,
-});
-const videoRefBreakdown = calculatePaymentNetBreakdown(840);
-const videoRefSplit = calculateNetAmountSplit(videoRefBreakdown.netAmountINR, {
-  gatewayFeeShareINR: videoRefBreakdown.gatewayFeeINR,
-});
+export function buildCallPricing() {
+  const liveSplit = getSplitConfig();
+  const audioRefBreakdown = calculatePaymentNetBreakdown(500);
+  const audioRefSplit = calculateNetAmountSplit(audioRefBreakdown.netAmountINR, {
+    gatewayFeeShareINR: audioRefBreakdown.gatewayFeeINR,
+  });
+  const videoRefBreakdown = calculatePaymentNetBreakdown(840);
+  const videoRefSplit = calculateNetAmountSplit(videoRefBreakdown.netAmountINR, {
+    gatewayFeeShareINR: videoRefBreakdown.gatewayFeeINR,
+  });
 
-export const callPricing = {
-  billingMode: "per-second",
-  audioCoinsPerMinute: AUDIO_COINS_PER_MINUTE,
-  videoCoinsPerMinute: VIDEO_COINS_PER_MINUTE,
-  audioCoinsPerSecond: getCallCoinsPerSecond("audio"),
-  videoCoinsPerSecond: getCallCoinsPerSecond("video"),
-  audioMinCoinsToStart: getMinCoinsToStartCall("audio"),
-  videoMinCoinsToStart: getMinCoinsToStartCall("video"),
+  const audioMinStart = getMinCoinsToStartCall("audio");
+  const videoMinStart = getMinCoinsToStartCall("video");
 
-  audio3MinCoins: AUDIO_COINS_PER_MINUTE * 3,
-  video3MinCoins: VIDEO_COINS_PER_MINUTE * 3,
+  return {
+    billingMode: "per-second",
+    audioCoinsPerMinute: AUDIO_COINS_PER_MINUTE,
+    videoCoinsPerMinute: VIDEO_COINS_PER_MINUTE,
+    audioCoinsPerSecond: getCallCoinsPerSecond("audio"),
+    videoCoinsPerSecond: getCallCoinsPerSecond("video"),
+    audioMinCoinsToStart: audioMinStart,
+    videoMinCoinsToStart: videoMinStart,
+    audioMinStartCoins: audioMinStart,
+    videoMinStartCoins: videoMinStart,
 
-  standardPackPriceINR: 99,
-  standardPackCoins: 580,
+    audio3MinCoins: AUDIO_COINS_PER_MINUTE * 3,
+    video3MinCoins: VIDEO_COINS_PER_MINUTE * 3,
 
-  coinToRupeeRatio: COIN_TO_INR_RATIO,
-  rupeeToCoinRatio: INR_TO_COIN_RATIO,
+    standardPackPriceINR: 99,
+    standardPackCoins: 580,
 
-  audioCustomerPerMinute: 500 / 60,
-  videoCustomerPerMinute: 840 / 60,
+    coinToRupeeRatio: COIN_TO_INR_RATIO,
+    rupeeToCoinRatio: INR_TO_COIN_RATIO,
 
-  audioHostPerMinute: audioRefSplit.hostEarningsRupees / 60,
-  videoHostPerMinute: videoRefSplit.hostEarningsRupees / 60,
+    audioCustomerPerMinute: 500 / 60,
+    videoCustomerPerMinute: 840 / 60,
 
-  audioAdminPerMinute: audioRefSplit.adminCommissionRupees / 60,
-  videoAdminPerMinute: videoRefSplit.adminCommissionRupees / 60,
+    audioHostPerMinute: audioRefSplit.hostEarningsRupees / 60,
+    videoHostPerMinute: videoRefSplit.hostEarningsRupees / 60,
 
-  audioRewardsPerMinute: audioRefSplit.rewardsRupees / 60,
-  videoRewardsPerMinute: videoRefSplit.rewardsRupees / 60,
-  audioRewardFundPerMinute: audioRefSplit.rewardsRupees / 60,
-  videoRewardFundPerMinute: videoRefSplit.rewardsRupees / 60,
+    audioAdminPerMinute: audioRefSplit.adminCommissionRupees / 60,
+    videoAdminPerMinute: videoRefSplit.adminCommissionRupees / 60,
 
-  audioCashfreePerMinute: audioRefBreakdown.gatewayFeeINR / 60,
-  videoCashfreePerMinute: videoRefBreakdown.gatewayFeeINR / 60,
-  audioCashfreeFeePerMinute: audioRefBreakdown.gatewayFeeINR / 60,
-  videoCashfreeFeePerMinute: videoRefBreakdown.gatewayFeeINR / 60,
+    audioRewardsPerMinute: audioRefSplit.rewardsRupees / 60,
+    videoRewardsPerMinute: videoRefSplit.rewardsRupees / 60,
+    audioRewardFundPerMinute: audioRefSplit.rewardsRupees / 60,
+    videoRewardFundPerMinute: videoRefSplit.rewardsRupees / 60,
 
-  providerPercentage: SPLIT_HOST_PERCENT,
-  platformPercentage: SPLIT_ADMIN_PERCENT,
-  rewardsPercentage: SPLIT_REWARDS_PERCENT,
-  rewardHostPercentage: REWARD_SPLIT_HOST_PERCENT,
-  rewardAdminPercentage: REWARD_SPLIT_ADMIN_PERCENT,
-  cashfreePercentage: CASHFREE_FEE_PERCENT,
-};
+    audioCashfreePerMinute: audioRefBreakdown.gatewayFeeINR / 60,
+    videoCashfreePerMinute: videoRefBreakdown.gatewayFeeINR / 60,
+    audioCashfreeFeePerMinute: audioRefBreakdown.gatewayFeeINR / 60,
+    videoCashfreeFeePerMinute: videoRefBreakdown.gatewayFeeINR / 60,
 
-export function convertCoinsToINR(coins) {
-  const c = Number(coins) || 0;
-  return round2(c * COIN_TO_INR_RATIO);
+    providerPercentage: liveSplit.hostPercent,
+    platformPercentage: liveSplit.adminPercent,
+    rewardsPercentage: liveSplit.rewardsPercent,
+    rewardHostPercentage: liveSplit.rewardSpendHostPercent,
+    rewardAdminPercentage: liveSplit.rewardSpendAdminPercent,
+    cashfreePercentage: liveSplit.cashfreeFeePercent,
+    cashfreeFeePercentage: liveSplit.cashfreeFeePercent,
+  };
 }
 
-export function convertINRToCoins(inr) {
-  const r = Number(inr) || 0;
-  return Math.round(r * INR_TO_COIN_RATIO);
-}
+export const callPricing = buildCallPricing();
 
 export function getMinuteBilling(callType = "voice", _minuteIndex = 1, { netSpentINR = null } = {}) {
   const isVideo = isVideoCallType(callType);
@@ -552,9 +554,8 @@ export default {
   calculateNetAmountSplit,
   calculateRewardAmountSplit,
   calculateCombinedCallSplit,
+  buildCallPricing,
   callPricing,
-  convertCoinsToINR,
-  convertINRToCoins,
   getCallCoinsForMinute,
   getCallCoinsPerSecond,
   getCallCoinsForSeconds,

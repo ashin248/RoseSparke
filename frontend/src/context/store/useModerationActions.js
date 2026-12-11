@@ -580,9 +580,14 @@ export function useModerationActions({
       const idStr = String(clientId);
       const amt = Math.max(0, Number(newCoins) || 0);
 
+      const normalizedOptions =
+        options?.fundingSource === "reward_pool"
+          ? { ...options, fundingSource: "reward" }
+          : options;
+
       let res;
       try {
-        res = await adminApi.updateClientCoins(idStr, amt, undefined, options);
+        res = await adminApi.updateClientCoins(idStr, amt, undefined, normalizedOptions);
         if (!res?.success) {
           return {
             success: false,
@@ -596,8 +601,9 @@ export function useModerationActions({
         };
       }
 
-      const isPaidFunding =
-        options?.fundingSource !== "promotional" && options?.fundingSource !== "reward_pool";
+      const isPaidFunding = !["promotional", "reward", "reward_pool"].includes(
+        normalizedOptions?.fundingSource
+      );
 
       setClients((prev) =>
         prev.map((c) => {

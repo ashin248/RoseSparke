@@ -29,10 +29,45 @@ import {
   createCashfreeBeneficiary,
   createCashfreeTransfer,
   getCashfreeTransferStatus,
+  isWebhookTimestampFresh,
   verifyCashfreePayoutWebhookSignature,
 } from "../config/cashfreePayout.js";
+import {
+  encryptBankAccount,
+  decryptBankAccount,
+  getBankAccountLast4,
+} from "../utils/cryptoHelper.js";
+import { parseStrictBoolean } from "../utils/validationHelper.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const NOT_FOUND_REFUND_GRACE_MS = 5 * 60 * 1000;
+
+const getMaxSinglePayoutINR = () => {
+  const raw = Number(process.env.PAYOUT_MAX_SINGLE_AMOUNT_INR);
+  return Number.isFinite(raw) && raw >= 1000 ? Math.floor(raw) : 500000;
+};
+
+/**
+ * Strictly validates payout withdrawal amounts as safe positive whole integers within [minAmount, maxAmount].
+ * Rejects booleans, arrays, objects, floats, NaN, and unsafe integers.
+ */
+const parseStrictPayoutAmount = (rawValue, minAmount) => {
+  if (typeof rawValue === "boolean" || rawValue === null || rawValue === undefined) {
+    return { valid: false, value: 0 };
+  }
+  if (typeof rawValue === "object") {
+    return { valid: false, value: 0 };
+  }
+  if (typeof rawValue === "string" && !/^\s*\d+\s*$/.test(rawValue)) {
+    return { valid: false, value: 0 };
+  }
+  const num = Number(rawValue);
+  const maxAmount = getMaxSinglePayoutINR();
+  if (!Number.isSafeInteger(num) || num < minAmount || num > maxAmount) {
+    return { valid: false, value: 0, maxAmount };
+  }
+  return { valid: true, value: num, maxAmount };
+};
 
 export function getIstStartOfToday() {
   const shifted = new Date(Date.now() + IST_OFFSET_MS);
@@ -90,9 +125,10 @@ export function getResolvedAdminPayoutAccount(ledgerDoc = null) {
   const envUpi = String(process.env.ADMIN_PAYOUT_UPI_ID || "").trim();
 
   const accountName = String(dbAcc.accountName || "").trim() || envName || "RoseSparke Admin";
+  const decryptedDbBank = decryptBankAccount(String(dbAcc.bankAccount || "").trim());
   const bankAccount = hasDbOverride
-    ? String(dbAcc.bankAccount || "").trim()
-    : String(dbAcc.bankAccount || "").trim() || envBank;
+    ? decryptedDbBank
+    : decryptedDbBank || envBank;
   const ifsc = hasDbOverride
     ? String(dbAcc.ifsc || "").trim().toUpperCase()
     : String(dbAcc.ifsc || "").trim().toUpperCase() || envIfsc;
@@ -120,7 +156,7 @@ export function getResolvedAdminPayoutAccount(ledgerDoc = null) {
     masked: {
       accountName,
       maskedBankAccount: maskBankAccount(bankAccount),
-      bankAccountLast4: bankAccount ? bankAccount.slice(-4) : "",
+      bankAccountLast4: dbAcc.bankAccountLast4 || (bankAccount ? bankAccount.slice(-4) : ""),
       ifsc,
       upiId,
       preferredMethod,
@@ -218,7 +254,8 @@ export async function updateAdminPayoutSettings(payload = {}) {
 
     updates.adminPayoutAccount = {
       accountName: nextName,
-      bankAccount: nextBank,
+      bankAccount: nextBank ? encryptBankAccount(nextBank) : "",
+      bankAccountLast4: nextBank ? getBankAccountLast4(nextBank) : "",
       ifsc: nextIfsc,
       upiId: nextUpi,
       preferredMethod: nextMethod,
@@ -229,7 +266,7 @@ export async function updateAdminPayoutSettings(payload = {}) {
   }
 
   if (payload.autoPayoutsPaused !== undefined) {
-    const paused = Boolean(payload.autoPayoutsPaused);
+    const paused = parseStrictBoolean(payload.autoPayoutsPaused, false);
     updates.autoPayoutsPaused = paused;
     updates.autoPayoutsPausedReason = paused
       ? String(payload.autoPayoutsPausedReason || "Paused by Administrator").trim()
@@ -254,45 +291,47 @@ export async function updateAdminPayoutSettings(payload = {}) {
 }
 
 /**
- * Resolves and validates a Host's payout destination (Bank + IFSC or UPI VPA).
- * Never treats raw phone numbers as valid UPI VPAs.
+ * Resolves and validates a Host's payout destination strictly from persisted MongoDB Host fields
+ * (Bank + IFSC or UPI VPA). Never accepts unpersisted req.body destination injection,
+ * never treats raw phone numbers as UPI VPAs, and properly parses UPI handles containing "bank" (e.g. @okhdfcbank).
  */
 export function resolveHostPayoutDestination(
   host,
-  { paymentMethod = "", accountDetails = null, upiId = "" } = {}
+  { paymentMethod = "" } = {}
 ) {
-  const hostBank = String(host?.bankDetails?.accountNumber || "").trim();
-  const hostIfsc = String(host?.bankDetails?.ifsc || "")
+  const bankAccount = decryptBankAccount(String(host?.bankDetails?.accountNumber || "").trim());
+  const ifsc = String(host?.bankDetails?.ifsc || "")
     .trim()
     .toUpperCase();
   const hostAccountName = String(host?.bankDetails?.accountName || host?.name || "RoseSparke Host").trim();
-  const hostUpi = String(host?.upiId || "").trim();
+  const resolvedUpi = String(host?.upiId || "").trim();
 
-  const reqBank = String(accountDetails?.bankAccount || "").trim();
-  const reqIfsc = String(accountDetails?.ifsc || "")
-    .trim()
-    .toUpperCase();
-  const reqUpi = String(upiId || accountDetails?.upiId || accountDetails?.gpayNumber || "").trim();
+  const methodHint = String(paymentMethod || "").trim().toLowerCase();
+  // Check UPI prefixes/enums FIRST so handles like "UPI: alice@okhdfcbank" are NEVER misrouted to IMPS
+  const wantsUpi =
+    methodHint === "upi" ||
+    methodHint.startsWith("upi:") ||
+    methodHint.startsWith("upi (") ||
+    methodHint.startsWith("upi ") ||
+    methodHint.startsWith("gpay");
+  const wantsBank =
+    !wantsUpi &&
+    (methodHint === "bank" ||
+      methodHint === "imps" ||
+      methodHint.startsWith("bank") ||
+      methodHint.startsWith("imps"));
 
-  const bankAccount = hostBank || (reqBank.includes("•") ? "" : reqBank);
-  const ifsc = hostIfsc || reqIfsc;
-  const resolvedUpi = hostUpi || reqUpi;
-
-  const methodHint = String(paymentMethod || "").toLowerCase();
-  const wantsUpi = methodHint.includes("upi") || methodHint.includes("gpay");
-  const wantsBank = methodHint.includes("bank") || methodHint.includes("imps");
-
-  const hasBankFields = Boolean(bankAccount || ifsc);
+  const hasBankFields = Boolean(bankAccount && ifsc);
   const hasUpiField = Boolean(resolvedUpi);
   const hostPref = String(host?.preferredPayoutMethod || "")
     .trim()
     .toLowerCase();
 
   let chosenType = null;
-  if (wantsBank && hasBankFields) {
-    chosenType = "bank";
-  } else if (wantsUpi && hasUpiField) {
+  if (wantsUpi && hasUpiField) {
     chosenType = "upi";
+  } else if (wantsBank && hasBankFields) {
+    chosenType = "bank";
   } else if (hostPref === "upi" && hasUpiField) {
     chosenType = "upi";
   } else if (hostPref === "bank" && hasBankFields) {
@@ -306,7 +345,7 @@ export function resolveHostPayoutDestination(
   if (!chosenType) {
     return {
       valid: false,
-      message: "Please link a valid Bank Account + IFSC or UPI ID (e.g., name@upi) before withdrawing.",
+      message: "Please link a valid Bank Account + IFSC or UPI ID (e.g., name@upi) in your profile before withdrawing.",
     };
   }
 
@@ -324,18 +363,20 @@ export function resolveHostPayoutDestination(
       };
     }
     const maskedBank = maskBankAccount(bankAccount);
+    const rawDestination = {
+      mode: "imps",
+      accountName: hostAccountName,
+      bankAccount,
+      ifsc,
+      upiId: "",
+      remarks: "RoseSparke Host Payout",
+    };
     return {
       valid: true,
       transferMode: "imps",
       paymentMethodLabel: `Bank Account (${maskedBank})`,
-      rawDestination: {
-        mode: "imps",
-        accountName: hostAccountName,
-        bankAccount,
-        ifsc,
-        upiId: "",
-        remarks: `RoseSparke Host Payout`,
-      },
+      destinationHash: computeDestinationHash(rawDestination),
+      rawDestination,
       maskedAccountDetails: {
         upiId: "",
         gpayNumber: "",
@@ -354,18 +395,20 @@ export function resolveHostPayoutDestination(
     };
   }
 
+  const rawDestination = {
+    mode: "upi",
+    accountName: hostAccountName,
+    bankAccount: "",
+    ifsc: "",
+    upiId: resolvedUpi,
+    remarks: "RoseSparke Host Payout",
+  };
   return {
     valid: true,
     transferMode: "upi",
     paymentMethodLabel: `UPI (${resolvedUpi})`,
-    rawDestination: {
-      mode: "upi",
-      accountName: hostAccountName,
-      bankAccount: "",
-      ifsc: "",
-      upiId: resolvedUpi,
-      remarks: `RoseSparke Host Payout`,
-    },
+    destinationHash: computeDestinationHash(rawDestination),
+    rawDestination,
     maskedAccountDetails: {
       upiId: resolvedUpi,
       gpayNumber: resolvedUpi,
@@ -484,6 +527,7 @@ export async function completePayoutAtomically(
     actualFeeINR = null,
     isDevSandbox = false,
     adminNotes = undefined,
+    allowedSourceStatuses: extraStatuses = null,
     io = null,
   } = {}
 ) {
@@ -516,10 +560,11 @@ export async function completePayoutAtomically(
   if (gatewayStatusCode) setPayload.gatewayStatusCode = String(gatewayStatusCode);
   if (adminNotes !== undefined) setPayload.adminNotes = adminNotes;
 
+  const allowedSourceStatuses = Array.isArray(extraStatuses) ? extraStatuses : ["pending", "processing"];
   const lockedPayout = await Payout.findOneAndUpdate(
     {
       _id: payoutObjId,
-      status: { $in: ["pending", "processing"] },
+      status: { $in: allowedSourceStatuses },
     },
     { $set: setPayload },
     { new: true }
@@ -531,12 +576,20 @@ export async function completePayoutAtomically(
 
   let updatedLedger = null;
   if (lockedPayout.recipientType === "admin") {
-    updatedLedger = await finalizeAdminWithdrawalINR(lockedPayout.amount, feeToRecord);
+    updatedLedger = await finalizeAdminWithdrawalINR(
+      lockedPayout.amount,
+      feeToRecord,
+      lockedPayout.reservedFeeINR ?? feeToRecord
+    );
   } else {
     updatedLedger = await recordHostPayoutCompletionInLedger(lockedPayout.amount, feeToRecord);
   }
 
-  if (updatedLedger?.payoutLiquidityAlert?.active) {
+  // Only auto-clear low-liquidity alert if this completed payout covers or exceeds the alerted shortfall amount
+  if (
+    updatedLedger?.payoutLiquidityAlert?.active &&
+    lockedPayout.amount >= (Number(updatedLedger.payoutLiquidityAlert.amountINR) || 0)
+  ) {
     await setPayoutLiquidityAlert({ active: false }).catch(() => {});
   }
 
@@ -626,7 +679,10 @@ export async function refundPayoutAtomically(
   if (lockedPayout.recipientType === "admin") {
     updatedLedger = wasCompleted
       ? await reverseCompletedAdminWithdrawalInLedger(lockedPayout.amount)
-      : await refundAdminWithdrawalINR(lockedPayout.amount);
+      : await refundAdminWithdrawalINR(
+          lockedPayout.amount,
+          lockedPayout.reservedFeeINR || 0
+        );
     remainingBalance = computeAdminWithdrawableINR(updatedLedger);
   } else if (lockedPayout.hostId) {
     if (wasCompleted) {
@@ -772,7 +828,24 @@ export async function dispatchCashfreeTransfer({
   onBeneficiarySaved = null,
   io = null,
 }) {
-  const cfConfig = getCashfreePayoutConfig();
+  let cfConfig;
+  try {
+    cfConfig = getCashfreePayoutConfig();
+  } catch (cfgErr) {
+    const refundRes = await refundPayoutAtomically(payout._id, {
+      terminalStatus: "failed",
+      reason: cfgErr?.message || "Payout gateway configuration error",
+      gatewayStatus: "CONFIG_ERROR",
+      io,
+    });
+    return {
+      ok: false,
+      refunded: refundRes.refunded,
+      error: "Payout service is temporarily unavailable.",
+      payout: refundRes.payout,
+      remainingBalance: refundRes.remainingBalance,
+    };
+  }
 
   if (cfConfig.isDevSandbox) {
     if (cfConfig.isProductionMode || process.env.NODE_ENV === "production") {
@@ -808,6 +881,7 @@ export async function dispatchCashfreeTransfer({
     };
   }
 
+  let transferDispatchedToGateway = false;
   try {
     const registeredBeneficiaryId = await ensureCashfreeBeneficiary({
       beneficiaryId: beneficiaryIdBase,
@@ -832,6 +906,12 @@ export async function dispatchCashfreeTransfer({
         : {}),
     };
 
+    await Payout.updateOne(
+      { _id: payout._id },
+      { $set: { beneficiaryId: registeredBeneficiaryId, gatewayDispatchedAt: new Date() } }
+    ).catch(() => {});
+
+    transferDispatchedToGateway = true;
     const cfResp = await createCashfreeTransfer(transferPayload, cfConfig);
 
     const gwStatus = String(cfResp?.status || "RECEIVED").trim().toUpperCase();
@@ -917,6 +997,7 @@ export async function dispatchCashfreeTransfer({
   } catch (gatewayErr) {
     const errMsg = String(gatewayErr?.message || "Cashfree Payouts transfer failed");
     const errCode = String(gatewayErr?.code || "").toLowerCase();
+    const httpStatus = Number(gatewayErr?.status) || 0;
     const isLiquidityShortfall =
       errCode.includes("insufficient_balance") ||
       errCode.includes("insufficient_fund") ||
@@ -943,7 +1024,7 @@ export async function dispatchCashfreeTransfer({
         userId: String(payout.hostId || payout.adminId || "system"),
         userRole: payout.recipientType === "admin" ? "admin" : "host",
         action: "PAYOUT_WALLET_LOW_LIQUIDITY",
-        ipAddress: "127.0.0.1",
+        ipAddress: "unknown",
         userAgent: "Cashfree Payouts",
         details: {
           payoutId: payout.payoutId,
@@ -956,11 +1037,43 @@ export async function dispatchCashfreeTransfer({
       }).catch(() => {});
     }
 
+    // CRITICAL SAFETY GUARDRAIL (B-CRIT-06):
+    // Auto-refund ONLY if Cashfree deterministically rejected the request (4xx) OR
+    // if the error occurred BEFORE POST /transfers was ever sent (e.g. beneficiary setup error).
+    // On ambiguous transport/timeout/5xx errors AFTER POST /transfers was sent,
+    // NEVER blind-refund (Cashfree may have executed the transfer!) — keep "processing" for webhook/reconciler!
+    const isDeterministicRejection =
+      !transferDispatchedToGateway || (httpStatus >= 400 && httpStatus < 500);
+
+    if (!isDeterministicRejection) {
+      console.error(
+        `[Payout Safety] Ambiguous transport/5xx error after dispatching ${payout.payoutId} (${errMsg}). Keeping status='processing' for Cashfree reconciliation to prevent double transfer.`
+      );
+      const pendingReconcilePayout = await Payout.findByIdAndUpdate(
+        payout._id,
+        {
+          $set: {
+            gatewayStatus: "AMBIGUOUS_PENDING_RECONCILE",
+            gatewayStatusCode: httpStatus ? String(httpStatus) : "TRANSPORT_ERROR",
+          },
+        },
+        { new: true }
+      );
+      emitPayoutUpdated(io, pendingReconcilePayout || payout, { refunded: false });
+      return {
+        ok: true,
+        isDevSandbox: false,
+        pendingWebhook: true,
+        ambiguousDispatch: true,
+        payout: pendingReconcilePayout || payout,
+      };
+    }
+
     const refundRes = await refundPayoutAtomically(payout._id, {
       terminalStatus: "failed",
       reason: errMsg,
       gatewayStatus: "FAILED",
-      gatewayStatusCode: gatewayErr?.status ? String(gatewayErr.status) : null,
+      gatewayStatusCode: httpStatus ? String(httpStatus) : null,
       io,
     });
 
@@ -985,23 +1098,21 @@ export async function initiateHostWithdrawal({
   host,
   amount,
   paymentMethod = "",
-  accountDetails = null,
-  upiId = "",
   io = null,
   req = null,
 }) {
   const minAmount = getPayoutMinAmount();
-  const rawAmt = Number(amount);
-  if (!Number.isFinite(rawAmt) || !Number.isInteger(rawAmt) || rawAmt < minAmount) {
+  const parsedAmt = parseStrictPayoutAmount(amount, minAmount);
+  if (!parsedAmt.valid) {
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: `Minimum withdrawal amount is ₹${minAmount} (whole rupees).`,
+        message: `Withdrawal amount must be a whole rupee between ₹${minAmount} and ₹${parsedAmt.maxAmount || getMaxSinglePayoutINR()}.`,
       },
     };
   }
-  const withdrawAmt = rawAmt;
+  const withdrawAmt = parsedAmt.value;
 
   if (!host || host.isDeleted || host.status !== "active") {
     return {
@@ -1013,10 +1124,9 @@ export async function initiateHostWithdrawal({
     };
   }
 
+  // Strictly use persisted Host destination fields (never allow req.body destination injection)
   const dest = resolveHostPayoutDestination(host, {
     paymentMethod,
-    accountDetails,
-    upiId,
   });
   if (!dest.valid) {
     return {
@@ -1032,11 +1142,12 @@ export async function initiateHostWithdrawal({
   try {
     getCashfreePayoutConfig();
   } catch (cfgErr) {
+    console.error("[Host Withdrawal Config Error]:", cfgErr?.message);
     return {
       statusCode: 503,
       body: {
         success: false,
-        message: cfgErr.message,
+        message: "Payout service is temporarily unavailable.",
       },
     };
   }
@@ -1117,8 +1228,11 @@ export async function initiateHostWithdrawal({
   );
 
   if (!updatedHost) {
+    const freshHost = await Host.findById(host._id).select("earningsPending").lean().catch(() => null);
     const currentAvail =
-      host.earningsPending !== undefined ? host.earningsPending : host.earningsTotal || 0;
+      freshHost?.earningsPending !== undefined
+        ? freshHost.earningsPending
+        : host.earningsPending ?? 0;
     return {
       statusCode: 400,
       body: {
@@ -1142,9 +1256,11 @@ export async function initiateHostWithdrawal({
       hostName: host.name,
       amount: withdrawAmt,
       payoutFeeINR: estimatedFee,
+      reservedFeeINR: 0,
       paymentMethod: dest.paymentMethodLabel,
       transferMode: dest.transferMode,
       accountDetails: dest.maskedAccountDetails,
+      destinationHash: dest.destinationHash || "",
       status: requiresAdminReview ? "pending" : "processing",
       requiresAdminReview,
       reviewReason,
@@ -1305,26 +1421,27 @@ export async function initiateAdminWithdrawal({
   req = null,
 }) {
   const minAmount = getPayoutMinAmount();
-  const rawAmt = Number(amount);
-  if (!Number.isFinite(rawAmt) || !Number.isInteger(rawAmt) || rawAmt < minAmount) {
+  const parsedAmt = parseStrictPayoutAmount(amount, minAmount);
+  if (!parsedAmt.valid) {
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: `Minimum withdrawal amount is ₹${minAmount} (whole rupees).`,
+        message: `Withdrawal amount must be a whole rupee between ₹${minAmount} and ₹${parsedAmt.maxAmount || getMaxSinglePayoutINR()}.`,
       },
     };
   }
-  const withdrawAmt = rawAmt;
+  const withdrawAmt = parsedAmt.value;
 
   try {
     getCashfreePayoutConfig();
   } catch (cfgErr) {
+    console.error("[Admin Withdrawal Config Error]:", cfgErr?.message);
     return {
       statusCode: 503,
       body: {
         success: false,
-        message: cfgErr.message,
+        message: "Payout service is temporarily unavailable.",
       },
     };
   }
@@ -1391,6 +1508,7 @@ export async function initiateAdminWithdrawal({
       hostName: dest.rawAccount.accountName || "RoseSparke Admin",
       amount: withdrawAmt,
       payoutFeeINR: estimatedFee,
+      reservedFeeINR: estimatedFee,
       paymentMethod: dest.paymentMethodLabel,
       transferMode: dest.transferMode,
       accountDetails: dest.maskedAccountDetails,
@@ -1401,7 +1519,7 @@ export async function initiateAdminWithdrawal({
       initiatedAt: new Date(),
     });
   } catch (createErr) {
-    const refundedLedger = await refundAdminWithdrawalINR(withdrawAmt);
+    const refundedLedger = await refundAdminWithdrawalINR(withdrawAmt, estimatedFee);
     if (createErr?.code === 11000) {
       return {
         statusCode: 409,
@@ -1463,13 +1581,16 @@ export async function initiateAdminWithdrawal({
     },
   }).catch(() => {});
 
+  const transferLabel = dest.transferMode === "upi" ? "Admin UPI transfer" : "Admin bank transfer";
+  const destLabel = dest.transferMode === "upi" ? "Admin UPI ID" : "Admin bank account";
+
   if (!transferResult.ok) {
     return {
       statusCode: 502,
       body: {
         success: false,
         refunded: Boolean(transferResult.refunded),
-        message: `Admin bank transfer failed and ₹${withdrawAmt} was restored: ${transferResult.error}`,
+        message: `${transferLabel} failed and ₹${withdrawAmt} was restored: ${transferResult.error}`,
         payout: transferResult.payout,
         adminWithdrawableINR: latestWithdrawable,
       },
@@ -1482,8 +1603,8 @@ export async function initiateAdminWithdrawal({
       success: true,
       message:
         transferResult.payout?.status === "completed"
-          ? `₹${withdrawAmt} transferred to Admin bank account!`
-          : `₹${withdrawAmt} Admin bank transfer initiated.`,
+          ? `₹${withdrawAmt} transferred to ${destLabel}!`
+          : `₹${withdrawAmt} ${transferLabel} initiated.`,
       payout: transferResult.payout,
       adminWithdrawableINR: latestWithdrawable,
     },
@@ -1545,11 +1666,18 @@ export async function triggerPendingHostPayout({
       body: { success: false, message: "Host account not found for this payout." },
     };
   }
+  if (host.isDeleted || host.status !== "active") {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: "Cannot trigger payout for a suspended or deleted host account. Reject & refund instead.",
+      },
+    };
+  }
 
   const dest = resolveHostPayoutDestination(host, {
     paymentMethod: existing.paymentMethod,
-    accountDetails: existing.accountDetails,
-    upiId: existing.accountDetails?.upiId || existing.accountDetails?.gpayNumber || "",
   });
   if (!dest.valid) {
     return {
@@ -1557,6 +1685,9 @@ export async function triggerPendingHostPayout({
       body: { success: false, message: dest.message },
     };
   }
+
+  // Keep Payout record's displayed destination/mode/fee synchronized with the host's live verified account
+  const refreshedFee = estimateCashfreePayoutFeeINR(existing.amount, dest.transferMode);
 
   let lockedPayout;
   try {
@@ -1567,6 +1698,11 @@ export async function triggerPendingHostPayout({
           status: "processing",
           requiresAdminReview: false,
           initiatedAt: new Date(),
+          paymentMethod: dest.paymentMethodLabel,
+          transferMode: dest.transferMode,
+          payoutFeeINR: refreshedFee,
+          accountDetails: dest.maskedAccountDetails,
+          destinationHash: dest.destinationHash || "",
           ...(adminNotes !== undefined ? { adminNotes } : {}),
           ...(existing.transferId
             ? {}
@@ -1697,6 +1833,16 @@ export async function processCashfreePayoutWebhook({
     };
   }
 
+  if (!isWebhookTimestampFresh(timestamp)) {
+    return {
+      statusCode: 401,
+      body: {
+        success: false,
+        message: "Payout webhook timestamp is missing or outside allowed freshness window.",
+      },
+    };
+  }
+
   if (
     !verifyCashfreePayoutWebhookSignature(
       rawBody,
@@ -1715,6 +1861,43 @@ export async function processCashfreePayoutWebhook({
     .trim()
     .toUpperCase();
   const transferData = body?.data?.transfer || body?.data || {};
+
+  // Handle Cashfree LOW_BALANCE_ALERT events cleanly (these do not include a transfer_id)
+  if (eventType === "LOW_BALANCE_ALERT" || eventType.includes("LOW_BALANCE")) {
+    const alertMsg =
+      String(
+        body?.data?.alert_message ||
+          body?.data?.message ||
+          body?.message ||
+          "Cashfree Payouts wallet balance is below configured threshold."
+      ).slice(0, 400);
+    await setPayoutLiquidityAlert({
+      active: true,
+      message: alertMsg,
+      amountINR: Number(body?.data?.current_balance) || 0,
+    }).catch(() => {});
+
+    io?.to("admin")?.emit("payout:liquidity-alert", {
+      active: true,
+      message: alertMsg,
+      currentBalance: body?.data?.current_balance ?? null,
+      timestamp: new Date().toISOString(),
+    });
+
+    await AuditLog.create({
+      userId: "system",
+      userRole: "admin",
+      action: "PAYOUT_WALLET_LOW_LIQUIDITY",
+      ipAddress: "unknown",
+      userAgent: "Cashfree Payout Webhook",
+      details: { eventType, message: alertMsg, data: body?.data || {} },
+    }).catch(() => {});
+
+    return {
+      statusCode: 200,
+      body: { success: true, eventType, acknowledged: true },
+    };
+  }
 
   const transferId = String(
     transferData.transfer_id || body?.transfer_id || ""
@@ -1761,6 +1944,24 @@ export async function processCashfreePayoutWebhook({
     };
   }
 
+  // Verify transfer_amount when provided by Cashfree
+  if (
+    transferData.transfer_amount !== undefined &&
+    transferData.transfer_amount !== null &&
+    transferData.transfer_amount !== ""
+  ) {
+    const whAmount = Number(transferData.transfer_amount);
+    if (!Number.isFinite(whAmount) || Math.abs(whAmount - payout.amount) > 0.01) {
+      return {
+        statusCode: 400,
+        body: {
+          success: false,
+          message: "Payout webhook transfer_amount does not match recorded payout amount.",
+        },
+      };
+    }
+  }
+
   const gwStatus = String(
     transferData.status || body?.status || ""
   )
@@ -1798,6 +1999,7 @@ export async function processCashfreePayoutWebhook({
         )
       : null;
 
+    // Restrict webhook completion strictly to 'processing' payouts (never settle un-dispatched 'pending' payouts)
     const res = await completePayoutAtomically(payout._id, {
       utr,
       cfTransferId,
@@ -1805,6 +2007,7 @@ export async function processCashfreePayoutWebhook({
       gatewayStatusCode: statusCode,
       actualFeeINR,
       isDevSandbox: false,
+      allowedSourceStatuses: ["processing"],
       io,
     });
 
@@ -1940,7 +2143,44 @@ export async function syncSinglePayoutStatusWithCashfree(
   }
 
   const lookupTransferId = payout.transferId || payout.payoutId;
-  const cfResp = await getCashfreeTransferStatus(lookupTransferId, cfConfig);
+  let cfResp;
+  try {
+    cfResp = await getCashfreeTransferStatus(lookupTransferId, cfConfig);
+  } catch (pollErr) {
+    const pollStatus = Number(pollErr?.status) || 0;
+    const pollCode = String(pollErr?.code || "").toLowerCase();
+    const isTransferNotFound =
+      pollStatus === 404 ||
+      pollCode.includes("transfer_not_found") ||
+      pollCode.includes("transfer_id_not_found");
+
+    // Break permanent processing deadlock when Cashfree explicitly confirms transfer never existed after 5-min grace period
+    const startedAtMs = new Date(
+      payout.gatewayDispatchedAt || payout.initiatedAt || payout.createdAt || 0
+    ).getTime();
+    if (isTransferNotFound && Date.now() - startedAtMs >= NOT_FOUND_REFUND_GRACE_MS) {
+      const res = await refundPayoutAtomically(payout._id, {
+        terminalStatus: "failed",
+        reason: "Cashfree confirmed transfer not found (404) after reconciliation grace window.",
+        gatewayStatus: "NOT_FOUND",
+        gatewayStatusCode: "404",
+        io,
+      });
+      return {
+        synced: true,
+        transitioned: Boolean(res.refunded),
+        refunded: Boolean(res.refunded),
+        statusCode: 200,
+        status: res.payout?.status || "failed",
+        gatewayStatus: "NOT_FOUND",
+        message: `Payout ${payout.payoutId} was not found at Cashfree after 5m grace period and has been safely refunded.`,
+        payout: res.payout,
+        remainingBalance: res.remainingBalance,
+      };
+    }
+
+    throw pollErr;
+  }
 
   const gwStatus = String(cfResp?.status || "").trim().toUpperCase();
   const cfTransferId = cfResp?.cf_transfer_id
