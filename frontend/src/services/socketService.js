@@ -84,6 +84,8 @@ class SocketService {
     this.lastRegisteredKey = null;
     this.lastAuthFingerprint = null;
     this.isConnected = false;
+    this.pendingListeners = new Map();
+    this._reconnectAfterBfcache = false;
   }
 
   getAuthFingerprint(user = this.currentUser) {
@@ -158,10 +160,35 @@ class SocketService {
       console.warn("[Socket Connection Error]", error.message);
     });
 
+    if (this.pendingListeners.size > 0) {
+      for (const [event, callbacks] of this.pendingListeners.entries()) {
+        for (const callback of callbacks) {
+          this.socket.on(event, callback);
+        }
+      }
+      this.pendingListeners.clear();
+    }
+
     if (typeof window !== "undefined" && !this._onlineBound) {
       this._onlineBound = true;
       window.addEventListener("online", () => {
         if (this.socket && this.socket.disconnected && this.currentUser) {
+          this.socket.connect();
+        }
+      });
+    }
+
+    if (typeof window !== "undefined" && !this._bfcacheBound) {
+      this._bfcacheBound = true;
+      window.addEventListener("pagehide", () => {
+        if (this.socket && (this.socket.connected || this.socket.active)) {
+          this._reconnectAfterBfcache = true;
+          this.socket.disconnect();
+        }
+      });
+      window.addEventListener("pageshow", (event) => {
+        if (event.persisted && this._reconnectAfterBfcache && this.socket) {
+          this._reconnectAfterBfcache = false;
           this.socket.connect();
         }
       });
@@ -368,8 +395,18 @@ class SocketService {
   /**
    * Event subscription
    */
-  on(event, callback) {
-    if (!this.socket) this.connect();
+  on(event, callback, { autoConnect = true } = {}) {
+    if (!event || typeof callback !== "function") return;
+    if (!this.socket) {
+      if (!autoConnect) {
+        if (!this.pendingListeners.has(event)) {
+          this.pendingListeners.set(event, new Set());
+        }
+        this.pendingListeners.get(event).add(callback);
+        return;
+      }
+      this.connect();
+    }
     this.socket.on(event, callback);
   }
 
@@ -377,6 +414,17 @@ class SocketService {
    * Event unsubscription
    */
   off(event, callback) {
+    const queued = this.pendingListeners.get(event);
+    if (queued) {
+      if (callback) {
+        queued.delete(callback);
+        if (queued.size === 0) {
+          this.pendingListeners.delete(event);
+        }
+      } else {
+        this.pendingListeners.delete(event);
+      }
+    }
     if (!this.socket) return;
     this.socket.off(event, callback);
   }
@@ -389,6 +437,7 @@ class SocketService {
     this.lastRegisteredKey = null;
     this.lastAuthFingerprint = null;
     this.isConnected = false;
+    this._reconnectAfterBfcache = false;
     if (this.socket) {
       this.socket.disconnect();
     }
@@ -402,6 +451,8 @@ class SocketService {
       this.socket.disconnect();
       this.socket = null;
     }
+    this.pendingListeners.clear();
+    this._reconnectAfterBfcache = false;
     this.isConnected = false;
     this.currentUser = null;
     this.lastRegisteredKey = null;

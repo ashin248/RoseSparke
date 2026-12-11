@@ -132,7 +132,9 @@ export function useHostActions({
       });
     };
 
-    socketService.on("host:status-changed", handleHostStatusChanged);
+    socketService.on("host:status-changed", handleHostStatusChanged, {
+      autoConnect: !isAuthOrLegalOnly,
+    });
     return () => {
       socketService.off("host:status-changed", handleHostStatusChanged);
     };
