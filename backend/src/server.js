@@ -227,3 +227,5 @@ const startServer = async () => {
 };
 
 startServer();
+
+// Export server and io for testing purposes
