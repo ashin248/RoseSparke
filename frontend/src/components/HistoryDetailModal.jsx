@@ -1,5 +1,5 @@
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
   X,
   Phone,
@@ -11,12 +11,15 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   Coins,
+  Ban,
+  Flag,
 } from "lucide-react";
 
 import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
 } from "../utils/imageUpload";
+import { triggerHaptic } from "../utils/haptics";
 
 const DetailRow = ({
   icon: Icon,
@@ -43,7 +46,17 @@ export default function HistoryDetailModal({
   historyItem,
   onClose,
   onCallAgain,
+  onBlockHost,
+  onReportHost,
 }) {
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [isBlocking, setIsBlocking] = useState(false);
+
+  useEffect(() => {
+    setConfirmBlock(false);
+    setIsBlocking(false);
+  }, [historyItem]);
+
   useEffect(() => {
     if (!historyItem) return undefined;
     const handleKeyDown = (e) => {
@@ -72,8 +85,27 @@ export default function HistoryDetailModal({
   const isBusy = isOnline && Boolean(historyItem.isBusy);
   const isAvailable = isOnline && !isBusy;
 
+  // Verify host's current audio/video availability before allowing "Call Again"
+  const rawPref = String(
+    historyItem.servicePreference || historyItem.serviceType || "both"
+  ).toLowerCase();
+  const hasAudioPref = rawPref.includes("audio") || rawPref.includes("voice");
+  const hasVideoPref = rawPref.includes("video");
+  const isAudioOnlyNow = hasAudioPref && !hasVideoPref && !rawPref.includes("both");
+  const isVideoOnlyNow = hasVideoPref && !hasAudioPref && !rawPref.includes("both");
+  const allowsAudioNow = !isVideoOnlyNow;
+  const allowsVideoNow = !isAudioOnlyNow;
+  const supportsPastCallMode = isVideo ? allowsVideoNow : allowsAudioNow;
+  const canCallAgainInPastMode = isAvailable && supportsPastCallMode;
+  const alternateMode = isVideo ? "audio" : "video";
+  const canCallInAlternateMode =
+    isAvailable && !supportsPastCallMode && (isVideo ? allowsAudioNow : allowsVideoNow);
+
   const hostName = historyItem.name || historyItem.user || historyItem.hostName || "Host";
-  const billedSeconds = Number(historyItem.billedSeconds ?? 0);
+  const hostId = historyItem.hostId || historyItem.id || historyItem._id;
+  const billedSeconds = Number(
+    historyItem.billedSeconds ?? historyItem.durationSeconds ?? 0
+  );
   const billedMinutes = Number(historyItem.billedMinutes ?? 0);
   const coinsSpent = Number(historyItem.coinsSpent ?? historyItem.coinsDeducted ?? 0);
 
@@ -123,7 +155,11 @@ export default function HistoryDetailModal({
 
   let billedDisplay = "—";
   if (billedSeconds > 0 && billedSeconds < 60) {
-    billedDisplay = `${billedSeconds} ${billedSeconds === 1 ? "second" : "seconds"}`;
+    billedDisplay = `${Math.floor(billedSeconds)}s`;
+  } else if (billedSeconds >= 60) {
+    const mins = Math.floor(billedSeconds / 60);
+    const remSecs = Math.floor(billedSeconds % 60);
+    billedDisplay = remSecs > 0 ? `${mins}m ${remSecs}s` : `${mins}m`;
   } else if (billedMinutes > 0) {
     billedDisplay = `${billedMinutes} ${billedMinutes === 1 ? "minute" : "minutes"}`;
   }
@@ -137,10 +173,14 @@ export default function HistoryDetailModal({
     event.currentTarget.src = DEFAULT_APP_AVATAR;
   };
 
-  const handleCallAgain = () => {
+  const handleCallAgain = (overrideType = null) => {
     if (!isAvailable) return;
+    if (!overrideType && !supportsPastCallMode) return;
+    triggerHaptic(12);
     onClose?.();
-    onCallAgain?.(historyItem);
+    onCallAgain?.(
+      overrideType ? { ...historyItem, callType: overrideType, lastCallType: overrideType } : historyItem
+    );
   };
 
   return (
@@ -281,10 +321,10 @@ export default function HistoryDetailModal({
         <div className="mt-4 space-y-2">
           <button
             type="button"
-            disabled={!isAvailable}
-            onClick={handleCallAgain}
+            disabled={!canCallAgainInPastMode}
+            onClick={() => handleCallAgain()}
             className={`flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-sm font-bold text-white transition-all ${
-              isAvailable
+              canCallAgainInPastMode
                 ? "cursor-pointer bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] shadow-lg shadow-pink-950/40 hover:opacity-95 active:scale-[0.98]"
                 : "cursor-not-allowed bg-white/10 text-gray-400 opacity-60"
             }`}
@@ -295,15 +335,112 @@ export default function HistoryDetailModal({
               <Phone className="h-4 w-4 fill-current" />
             )}
             <span>
-              {isAvailable
+              {canCallAgainInPastMode
                 ? isVideo
                   ? "Video Call Again"
                   : "Audio Call Again"
+                : !isOnline
+                ? "Host Offline"
                 : isBusy
-                  ? "Host Busy"
-                  : "Host Offline"}
+                ? "Host Busy"
+                : isAudioOnlyNow
+                ? "Audio Calls Only Now"
+                : "Video Calls Only Now"}
             </span>
           </button>
+
+          {canCallInAlternateMode && (
+            <button
+              type="button"
+              onClick={() => handleCallAgain(alternateMode)}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-cyan-500/35 bg-cyan-500/15 py-2 text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25"
+            >
+              {alternateMode === "video" ? (
+                <Video className="h-3.5 w-3.5" />
+              ) : (
+                <Phone className="h-3.5 w-3.5" />
+              )}
+              <span>
+                Start {alternateMode === "video" ? "Video" : "Audio"} Call Instead
+              </span>
+            </button>
+          )}
+
+          {/* Block & Report Host */}
+          {(typeof onBlockHost === "function" || typeof onReportHost === "function") && hostId && (
+            <div className="pt-1">
+              {confirmBlock ? (
+                <div className="space-y-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-center">
+                  <p className="text-[11px] text-rose-200">
+                    Block <strong>{hostName}</strong> and hide from Discover?
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBlocking}
+                      onClick={() => setConfirmBlock(false)}
+                      className="flex-1 cursor-pointer rounded-xl bg-white/10 py-1.5 text-[11px] font-semibold text-gray-200"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBlocking}
+                      onClick={async () => {
+                        setIsBlocking(true);
+                        try {
+                          await onBlockHost?.(hostId);
+                          onClose?.();
+                        } finally {
+                          setIsBlocking(false);
+                          setConfirmBlock(false);
+                        }
+                      }}
+                      className="flex-1 cursor-pointer rounded-xl bg-rose-600 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
+                    >
+                      {isBlocking ? "Blocking..." : "Confirm Block"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  {typeof onBlockHost === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        setConfirmBlock(true);
+                      }}
+                      className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-[11px] font-semibold text-gray-300 transition-colors hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                      <span>Block Host</span>
+                    </button>
+                  )}
+
+                  {typeof onReportHost === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        onClose?.();
+                        onReportHost({
+                          id: hostId,
+                          hostId,
+                          name: hostName,
+                          callId: historyItem.callId || null,
+                        });
+                      }}
+                      className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-[11px] font-semibold text-gray-300 transition-colors hover:border-amber-500/30 hover:bg-amber-500/10 hover:text-amber-300"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      <span>Report Host</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"

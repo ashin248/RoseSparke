@@ -20,8 +20,10 @@ export function useHostRegistration(setToast) {
   const [name, setName] = useState("");
   const [age, setAge] = useState("");
   const [phone, setPhone] = useState("");
+  const [serviceType, setServiceType] = useState("both");
   const [selectedLanguages, setSelectedLanguages] = useState([]);
   const [gpayNumber, setGpayNumber] = useState("");
+  const [bankAccountName, setBankAccountName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [ifsc, setIfsc] = useState("");
   const [pin, setPin] = useState("");
@@ -98,6 +100,7 @@ export function useHostRegistration(setToast) {
         selectedLanguages,
         pin,
         gpayNumber,
+        bankAccountName,
         bankAccount,
         ifsc,
       });
@@ -120,6 +123,12 @@ export function useHostRegistration(setToast) {
 
       try {
         const resolvedPhoto = resolveAvatarSrc(hostImage);
+        const normalizedServicePref =
+          serviceType === "audio"
+            ? "Audio Call"
+            : serviceType === "video"
+            ? "Video Call"
+            : "Both";
         const res = await addHostDirectly({
           name: cleanName,
           age: numAge,
@@ -128,8 +137,10 @@ export function useHostRegistration(setToast) {
           image: resolvedPhoto,
           avatar: resolvedPhoto,
           languages: selectedLanguages,
-          serviceType: "both",
+          serviceType,
+          servicePreference: normalizedServicePref,
           gpayNumber: gpayNumber.trim(),
+          bankAccountName: bankAccountName.trim(),
           bankAccount: bankAccount.trim(),
           ifsc: ifsc.trim().toUpperCase(),
         });
@@ -165,10 +176,12 @@ export function useHostRegistration(setToast) {
       name,
       age,
       phone,
+      serviceType,
       selectedLanguages,
       pin,
       hostImage,
       gpayNumber,
+      bankAccountName,
       bankAccount,
       ifsc,
       addHostDirectly,
@@ -182,9 +195,11 @@ export function useHostRegistration(setToast) {
     setName("");
     setAge("");
     setPhone("");
+    setServiceType("both");
     setPin("");
     setHostImage("");
     setGpayNumber("");
+    setBankAccountName("");
     setBankAccount("");
     setIfsc("");
     setSelectedLanguages([]);
@@ -198,9 +213,13 @@ export function useHostRegistration(setToast) {
     setAge,
     phone,
     setPhone,
+    serviceType,
+    setServiceType,
     selectedLanguages,
     gpayNumber,
     setGpayNumber,
+    bankAccountName,
+    setBankAccountName,
     bankAccount,
     setBankAccount,
     ifsc,

@@ -6,7 +6,8 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { triggerHaptic } from "../../utils/haptics";
-import hostApi from "../../services/hostApi";
+import { unlockAudioContext } from "../../utils/soundEffects";
+import hostApi from "../../services/host/hostApi";
 import hostSocket from "../../services/host/hostSocket";
 
 export function useHostStatus({ activeHost, activeCallEvent, updateHostStatus } = {}) {
@@ -68,6 +69,25 @@ export function useHostStatus({ activeHost, activeCallEvent, updateHostStatus } 
       triggerHaptic(15);
       const prevOnline = Boolean(activeHost.online ?? activeHost.isOnline ?? false);
       const newOnline = forceValue !== undefined ? Boolean(forceValue) : !prevOnline;
+
+      // Unlock Web Audio + request browser Notification permission synchronously on "Go Online" gesture
+      if (newOnline) {
+        unlockAudioContext();
+        if (
+          typeof window !== "undefined" &&
+          "Notification" in window &&
+          window.Notification?.permission === "default"
+        ) {
+          try {
+            const permissionPromise = window.Notification.requestPermission();
+            if (permissionPromise && typeof permissionPromise.catch === "function") {
+              permissionPromise.catch(() => {});
+            }
+          } catch {
+            // Ignore browsers that block or do not support Notification permission prompts
+          }
+        }
+      }
 
       if (updateHostStatus) {
         updateHostStatus(activeHost.id, { online: newOnline, isOnline: newOnline });

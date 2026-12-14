@@ -40,13 +40,17 @@ async function apiFetch(endpoint, options = {}) {
   return res;
 }
 
-export async function createPaymentOrder({ packId }) {
+export async function createPaymentOrder({ packId, customerPhone } = {}) {
+  const payload = {
+    packId,
+    ...(customerPhone ? { customerPhone } : {}),
+  };
   const response = await apiFetch("/create-order", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ packId }),
+    body: JSON.stringify(payload),
   });
 
   const data = await parseJsonSafe(response);
@@ -96,6 +100,21 @@ export async function checkOrderStatus(orderId) {
       response,
       data,
       `Failed to check order status (${response.status}).`
+    );
+  }
+  return data;
+}
+
+export async function getPaymentHistory() {
+  const response = await apiFetch("/history", {
+    method: "GET",
+  });
+  const data = await parseJsonSafe(response);
+  if (!response.ok || data.success === false) {
+    throw buildApiError(
+      response,
+      data,
+      `Failed to load wallet transaction history (${response.status}).`
     );
   }
   return data;

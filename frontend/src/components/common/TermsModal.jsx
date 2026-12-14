@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { ShieldCheck, X, Mail, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
+import { COMPLIANCE_INFO } from "../../config/compliance";
 
 /**
  * RoseSparke Community Guidelines, Privacy & Terms Modal
@@ -163,7 +164,12 @@ export default function TermsModal({ isOpen, onClose, onAccept }) {
               Calls are billed per second using server-configured coin rates. Purchased coins are
               non-transferable digital credits for in-app calling and are non-refundable once
               credited, except in verified cases of duplicate charges or failed payment settlement
-              reviewed through our support desk.
+              reviewed through our support desk (5–7 working days to original payment method). See
+              our{" "}
+              <Link to="/refund-policy" onClick={onClose} className="text-rose-400 underline">
+                Refund &amp; Cancellation Policy
+              </Link>{" "}
+              for details.
             </p>
           </section>
 
@@ -198,13 +204,25 @@ export default function TermsModal({ isOpen, onClose, onAccept }) {
 
             <div className="pt-1 text-xs space-y-1 font-mono text-gray-400">
               <p>
-                • Desk:{" "}
-                <span className="text-white">Safety &amp; Community Care, RoseSparke India</span>
+                • Officer:{" "}
+                <span className="text-white">{COMPLIANCE_INFO.grievanceOfficer.name}</span>
               </p>
               <p>
                 • Email:{" "}
-                <span className="text-rose-400 font-semibold">grievance@rosesparke.com</span>{" "}
-                (CC: legal@rosesparke.com)
+                <a
+                  href={`mailto:${COMPLIANCE_INFO.grievanceEmail}`}
+                  className="text-rose-400 hover:underline font-semibold"
+                >
+                  {COMPLIANCE_INFO.grievanceEmail}
+                </a>{" "}
+                (CC:{" "}
+                <a
+                  href={`mailto:${COMPLIANCE_INFO.legalEmail}`}
+                  className="text-gray-300 hover:underline"
+                >
+                  {COMPLIANCE_INFO.legalEmail}
+                </a>
+                )
               </p>
               <p>• SLA: Acknowledgment &le; 24 Hours | Resolution &le; 15 Days</p>
             </div>

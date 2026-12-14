@@ -4,21 +4,26 @@ import {
   joinHostWithInvite,
   getHostDashboard,
   getHosts,
-  getHost,
   login,
   logout,
+  forgotPin,
+  resetPin,
+  getBlockedCallers,
+  unblockCaller,
   registerHost,
   updateStatus,
   updateHostProfile,
-  recordCallEnd,
   requestWithdrawal,
   getPayouts,
 } from "../controllers/hostController.js";
 import { requireAdmin, requireHost, requireHostOrAdmin } from "../middlewares/adminMiddleware.js";
-import { requireAuth } from "../middlewares/authMiddleware.js";
 import {
   hostPinIpBurstLimiter,
   hostPinLoginLimiter,
+  hostForgotPinLimiter,
+  hostPinResetVerifyLimiter,
+  otpIpBurstLimiter,
+  otpVerifyIpBurstLimiter,
   authLoginLimiter,
   financialActionLimiter,
   accountActionLimiter,
@@ -27,9 +32,11 @@ import {
 
 const router = Router();
 
-// 1. Host Authentication
+// 1. Host Authentication & PIN Recovery
 router.post("/login", hostPinIpBurstLimiter, hostPinLoginLimiter, login);
 router.post("/logout", logout);
+router.post("/forgot-pin", otpIpBurstLimiter, hostForgotPinLimiter, forgotPin);
+router.post("/reset-pin", otpVerifyIpBurstLimiter, hostPinResetVerifyLimiter, resetPin);
 
 // 2. Host Self-Registration via Secure Invite Link
 router.get("/join", publicReadLimiter, verifyInvite);
@@ -39,23 +46,25 @@ router.post("/join", authLoginLimiter, joinHostWithInvite);
 // MUST BE REGISTERED BEFORE /:hostId DYNAMIC PARAM
 router.get("/dashboard", requireHost, getHostDashboard);
 
-// 4. Host Cashout / Withdrawal Requests (Auth BEFORE limiter)
+// 4. Host Cashout / Withdrawal Requests & Blocked Callers (Auth BEFORE limiter)
 router.post("/withdraw", requireHost, financialActionLimiter, requestWithdrawal);
 router.post("/:hostId/withdraw", requireHostOrAdmin, financialActionLimiter, requestWithdrawal);
 router.get("/payouts", requireHost, getPayouts);
 router.get("/:hostId/payouts", requireHostOrAdmin, getPayouts);
+router.get("/blocked-callers", requireHost, getBlockedCallers);
+router.delete("/blocked-callers/:callerId", requireHost, accountActionLimiter, unblockCaller);
+router.get("/:hostId/blocked-callers", requireHostOrAdmin, getBlockedCallers);
+router.delete("/:hostId/blocked-callers/:callerId", requireHostOrAdmin, accountActionLimiter, unblockCaller);
 
 // 5. Public Active Hosts Directory & Admin-Protected Host Registration
 router.get("/", publicReadLimiter, getHosts);
 router.post("/", requireAdmin, registerHost);
 
 // 6. Host Specific Protected Management
+// Legacy GET /:hostId and POST /:hostId/call-end endpoints are disabled to reduce attack surface
+// (call billing is settled exclusively via authoritative Socket.IO billing ticks).
 router.get("/:hostId/dashboard", requireHostOrAdmin, getHostDashboard);
-router.get("/:hostId", publicReadLimiter, getHost);
 router.put("/:hostId", requireHostOrAdmin, accountActionLimiter, updateHostProfile);
 router.put("/:hostId/status", requireHostOrAdmin, updateStatus);
-
-// 7. Call Billing & Coin Deduction (Requires Authenticated Session; Auth BEFORE limiter)
-router.post("/:hostId/call-end", requireAuth, financialActionLimiter, recordCallEnd);
 
 export default router;

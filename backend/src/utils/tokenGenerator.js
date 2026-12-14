@@ -5,6 +5,7 @@ import { getInviteSecret } from "./cryptoHelper.js";
 // Ephemeral per-process dev fallback (never a committed static secret literal)
 const EPHEMERAL_DEV_JWT_SECRET = crypto.randomBytes(32).toString("hex");
 const MIN_PROD_SECRET_LENGTH = 32;
+export const MIN_ADMIN_PASSWORD_LENGTH = 12;
 
 const KNOWN_PLACEHOLDER_JWT_SECRETS = new Set([
   "rosesparke_jwt_super_secure_key_2026_x99_secret_token",
@@ -26,13 +27,16 @@ const WEAK_ADMIN_PASSWORDS = new Set([
   "rosesparke123",
   "qwerty",
   "qwerty123",
+  "password1234",
+  "admin1234567",
+  "rosesparke1234",
 ]);
 
 export const isWeakAdminPassword = (value) => {
   const clean = typeof value === "string" ? value.trim() : "";
   return (
     !clean ||
-    clean.length < 8 ||
+    clean.length < MIN_ADMIN_PASSWORD_LENGTH ||
     WEAK_ADMIN_PASSWORDS.has(clean.toLowerCase())
   );
 };
@@ -77,7 +81,7 @@ export const validateProductionSecurityConfig = () => {
     ).trim();
     if (adminDefaultPass && isWeakAdminPassword(adminDefaultPass)) {
       throw new Error(
-        "Security configuration error: ADMIN_DEFAULT_PASSWORD must be at least 8 characters and not a weak default in production."
+        `Security configuration error: ADMIN_DEFAULT_PASSWORD must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters and not a weak default in production.`
       );
     }
 
@@ -231,6 +235,7 @@ export default {
   getJwtSecret,
   getJwtExpiresIn,
   parseJwtExpiryMs,
+  MIN_ADMIN_PASSWORD_LENGTH,
   isWeakAdminPassword,
   validateProductionSecurityConfig,
   generateToken,

@@ -100,6 +100,12 @@ export function HostProfileCard({
               {hostName}
             </h3>
 
+            {Number.isFinite(Number(activeHost?.age)) && Number(activeHost.age) >= 18 && (
+              <span className="shrink-0 rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-bold text-gray-300">
+                {Number(activeHost.age)} yrs
+              </span>
+            )}
+
             {isVerified && (
               <span
                 className="shrink-0 rounded-full bg-emerald-500/20 p-0.5 text-emerald-400"

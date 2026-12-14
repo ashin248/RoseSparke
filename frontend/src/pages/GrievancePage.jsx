@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ShieldAlert,
@@ -8,9 +8,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   FileCheck2,
+  Phone,
+  MapPin,
+  UserCheck,
 } from "lucide-react";
 import { fetchApi } from "../utils/apiClient";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
+import { COMPLIANCE_INFO } from "../config/compliance";
 
 export default function GrievancePage() {
   const { authUser, currentHost, adminSession } = useRoseSparkeStore();
@@ -18,17 +22,25 @@ export default function GrievancePage() {
     ? "/admin/dashboard"
     : currentHost?.id
     ? "/host/dashboard"
-    : authUser?.id
-    ? "/"
-    : "/auth";
+    : "/";
   const [formData, setFormData] = useState({
     complainantName: "",
     complainantEmail: "",
+    phone: "",
     incidentType: "Harassment / Abuse",
     reportedUserId: "",
     description: "",
     declaration: false,
   });
+
+  useEffect(() => {
+    if (!authUser) return;
+    setFormData((prev) => ({
+      ...prev,
+      complainantName: prev.complainantName || authUser.nickname || authUser.name || "",
+      complainantEmail: prev.complainantEmail || authUser.email || "",
+    }));
+  }, [authUser]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionResult, setSubmissionResult] = useState(null);
@@ -77,12 +89,12 @@ export default function GrievancePage() {
       } else {
         setErrorMsg(
           data?.message ||
-            "Unable to submit grievance right now. Please try again or email grievance@rosesparke.com."
+            `Unable to submit grievance right now. Please try again or email ${COMPLIANCE_INFO.grievanceEmail}.`
         );
       }
     } catch {
       setErrorMsg(
-        "Unable to reach the server right now. Please try again or email grievance@rosesparke.com."
+        `Unable to reach the server right now. Please try again or email ${COMPLIANCE_INFO.grievanceEmail}.`
       );
     } finally {
       setIsSubmitting(false);
@@ -140,40 +152,77 @@ export default function GrievancePage() {
           </p>
         </div>
 
-        {/* Grievance Officer Disclosure Card */}
+        {/* Statutory Grievance Officer Disclosure Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2">
+          <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2.5">
             <div className="flex items-center gap-2 text-violet-400 font-semibold text-sm">
-              <Scale className="w-4 h-4" />
-              <span>Grievance Officer</span>
+              <UserCheck className="w-4 h-4" />
+              <span>Designated Grievance Officer</span>
             </div>
-            <p className="text-xs text-gray-300 font-medium">Compliance &amp; Legal Desk</p>
-            <p className="text-[11px] text-gray-500">
-              Designated Officer for complaints under IT Rules 2021.
-            </p>
+            <div className="space-y-1 text-xs">
+              <p className="text-white font-bold">
+                {COMPLIANCE_INFO.grievanceOfficer.name}
+              </p>
+              <p className="text-[11px] text-violet-300">
+                {COMPLIANCE_INFO.grievanceOfficer.designation}
+              </p>
+              <p className="text-[11px] text-gray-500">
+                Entity: {COMPLIANCE_INFO.legalEntityName}
+              </p>
+            </div>
+            <div className="pt-1.5 border-t border-white/10 flex items-start gap-2 text-[11px] text-gray-400">
+              <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span>{COMPLIANCE_INFO.grievanceOfficer.address}</span>
+            </div>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2">
+          <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2.5">
             <div className="flex items-center gap-2 text-rose-400 font-semibold text-sm">
               <Mail className="w-4 h-4" />
-              <span>Official Compliance Email</span>
+              <span>Official Contact &amp; Helpline</span>
             </div>
-            <p className="text-xs text-rose-300 font-mono font-semibold">grievance@rosesparke.com</p>
-            <p className="text-[11px] text-gray-500">
-              CC: <span className="text-gray-400">legal@rosesparke.com</span>
-            </p>
+            <div className="space-y-1.5 text-xs">
+              <p>
+                <span className="text-gray-500">Email: </span>
+                <a
+                  href={`mailto:${COMPLIANCE_INFO.grievanceOfficer.email}`}
+                  className="text-rose-300 hover:underline font-mono font-semibold break-all"
+                >
+                  {COMPLIANCE_INFO.grievanceOfficer.email}
+                </a>
+              </p>
+              <p className="text-[11px] text-gray-400">
+                CC:{" "}
+                <a
+                  href={`mailto:${COMPLIANCE_INFO.legalEmail}`}
+                  className="text-gray-300 hover:underline font-mono"
+                >
+                  {COMPLIANCE_INFO.legalEmail}
+                </a>
+              </p>
+              <p className="flex items-center gap-1.5 text-xs text-gray-200 font-mono">
+                <Phone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>{COMPLIANCE_INFO.grievanceOfficer.phone}</span>
+              </p>
+              <p className="text-[11px] text-gray-500">
+                Hours: {COMPLIANCE_INFO.supportHours}
+              </p>
+            </div>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2">
+          <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2.5">
             <div className="flex items-center gap-2 text-emerald-400 font-semibold text-sm">
               <Clock className="w-4 h-4" />
               <span>Statutory SLA Timeline</span>
             </div>
-            <p className="text-xs text-emerald-300 font-medium">
-              Receipt: &le; 24h | Resolution: &le; 15 Days
+            <p className="text-xs text-emerald-300 font-semibold">
+              Acknowledgment: &le; 24 Hours
+              <br />
+              Resolution: &le; 15 Days
             </p>
-            <p className="text-[11px] text-gray-500">
-              Immediate action on CSAM &amp; non-consensual content.
+            <p className="text-[11px] text-gray-400 leading-relaxed">
+              Immediate escalation (within 24 hours) for non-consensual content,
+              CSAM, extortion, or account suspension appeals.
             </p>
           </div>
         </div>
@@ -191,14 +240,20 @@ export default function GrievancePage() {
             <p className="text-xs sm:text-sm text-gray-300 max-w-lg mx-auto leading-relaxed">
               {submissionResult.message}
             </p>
+            {submissionResult.acknowledgmentEmailSent && (
+              <p className="text-xs text-emerald-300/90 max-w-md mx-auto">
+                An automatic acknowledgment email with your ticket number has been sent to your contact email.
+              </p>
+            )}
             <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={() => {
                   setSubmissionResult(null);
                   setFormData({
-                    complainantName: "",
-                    complainantEmail: "",
+                    complainantName: authUser?.nickname || authUser?.name || "",
+                    complainantEmail: authUser?.email || "",
+                    phone: "",
                     incidentType: "Harassment / Abuse",
                     reportedUserId: "",
                     description: "",
@@ -238,7 +293,7 @@ export default function GrievancePage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <label htmlFor="grievance-name" className="text-xs font-medium text-gray-300">
                   Your Full Name (Optional)
@@ -264,6 +319,20 @@ export default function GrievancePage() {
                   value={formData.complainantEmail}
                   onChange={(e) => setFormData({ ...formData, complainantEmail: e.target.value })}
                   placeholder="your-email@example.com"
+                  className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="grievance-phone" className="text-xs font-medium text-gray-300">
+                  Contact Phone (Optional)
+                </label>
+                <input
+                  id="grievance-phone"
+                  type="tel"
+                  value={formData.phone}
+                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                  placeholder="+91 98XXXXXXXX"
                   className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-violet-500"
                 />
               </div>
@@ -355,8 +424,19 @@ export default function GrievancePage() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-white/10 py-6 px-4 text-center text-xs text-gray-500 bg-[#070712]">
-        <p>&copy; {new Date().getFullYear()} RoseSparke. All rights reserved. Registered under the laws of India.</p>
+      <footer className="border-t border-white/10 py-6 px-4 text-center text-xs text-gray-500 bg-[#070712] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-gray-400">
+          <Link to="/" className="hover:text-white transition-colors">Home</Link>
+          <Link to="/about" className="hover:text-white transition-colors">About</Link>
+          <Link to="/terms" className="hover:text-white transition-colors">Terms</Link>
+          <Link to="/privacy" className="hover:text-white transition-colors">Privacy</Link>
+          <Link to="/refund-policy" className="hover:text-white transition-colors">Refund Policy</Link>
+          <Link to="/contact" className="hover:text-white transition-colors">Contact</Link>
+          <Link to="/faq" className="hover:text-white transition-colors">FAQ</Link>
+        </div>
+        <p>
+          &copy; {new Date().getFullYear()} {COMPLIANCE_INFO.brandName} ({COMPLIANCE_INFO.legalEntityName}). All rights reserved. Governed by the laws of India.
+        </p>
       </footer>
     </div>
   );

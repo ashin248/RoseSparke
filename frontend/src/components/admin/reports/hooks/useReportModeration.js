@@ -13,13 +13,15 @@ function notifyActionFailure(showNotification, message) {
   showNotification?.(message, "error");
 }
 
-export function useReportModeration(showNotification) {
+export function useReportModeration(showNotification, onAfterAction) {
   const {
     banUser,
     unbanUser,
     freezeUserWallet,
     unfreezeUserWallet,
     resolveReport,
+    dismissReport,
+    warnReport,
   } = useRoseSparkeStore();
 
   const [pendingAction, setPendingAction] = useState(null);
@@ -54,6 +56,16 @@ export function useReportModeration(showNotification) {
 
   const handleResolveReport = useCallback(
     (report, e, onSuccess) => requestAction("resolve", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const handleDismissReport = useCallback(
+    (report, e, onSuccess) => requestAction("dismiss", report, e, onSuccess),
+    [requestAction]
+  );
+
+  const handleWarnReport = useCallback(
+    (report, e, onSuccess) => requestAction("warn", report, e, onSuccess),
     [requestAction]
   );
 
@@ -128,9 +140,34 @@ export function useReportModeration(showNotification) {
           `Incident report #${report.id} marked as resolved.`,
           "success"
         );
+      } else if (type === "dismiss") {
+        res = await dismissReport(report.id);
+        if (res?.success === false) {
+          throw new Error(res?.message || res?.error || "Failed to dismiss report.");
+        }
+        triggerAdminHaptic("tap");
+        playAdminSuccessSound();
+        showNotification?.(
+          `Report #${report.id} dismissed and excluded from 3-strike auto-ban count.`,
+          "success"
+        );
+      } else if (type === "warn") {
+        res = await warnReport(report.id, "Official Warning Issued by Moderator");
+        if (res?.success === false) {
+          throw new Error(res?.message || res?.error || "Failed to issue warning.");
+        }
+        triggerAdminHaptic("tap");
+        playAdminStepSound();
+        showNotification?.(
+          `Official warning issued for report #${report.id} (+1 strike recorded).`,
+          "success"
+        );
       }
 
       setPendingAction(null);
+      if (typeof onAfterAction === "function") {
+        onAfterAction();
+      }
       if (typeof onSuccess === "function") {
         onSuccess();
       }
@@ -153,7 +190,10 @@ export function useReportModeration(showNotification) {
     freezeUserWallet,
     unfreezeUserWallet,
     resolveReport,
+    dismissReport,
+    warnReport,
     showNotification,
+    onAfterAction,
   ]);
 
   return {
@@ -166,5 +206,7 @@ export function useReportModeration(showNotification) {
     handleFreezeWallet,
     handleUnfreezeWallet,
     handleResolveReport,
+    handleDismissReport,
+    handleWarnReport,
   };
 }

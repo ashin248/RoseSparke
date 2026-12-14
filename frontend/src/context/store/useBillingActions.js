@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import hostApi from "../../services/hostApi";
+import hostApi from "../../services/host/hostApi";
 
 /**
  * Custom hook for Server-Synchronized Wallet Balances, Withdrawals, and Call Transaction UI records.
@@ -9,7 +9,6 @@ export function useBillingActions({
   currentHostRef,
   setHosts,
   setCurrentHost,
-  setPayoutLogs,
   userBalanceRef,
   setUserBalance,
   setClients,
@@ -115,12 +114,6 @@ export function useBillingActions({
       }
 
       const serverPayout = backendRes.payout;
-      if (serverPayout) {
-        setPayoutLogs((prev) => [
-          serverPayout,
-          ...prev.filter((p) => p.payoutId !== serverPayout.payoutId),
-        ]);
-      }
 
       return {
         success: true,
@@ -130,7 +123,7 @@ export function useBillingActions({
         requiresAdminReview: Boolean(backendRes.requiresAdminReview),
       };
     },
-    [hostsRef, currentHostRef, syncHostBalance, setPayoutLogs, payoutMinAmount]
+    [hostsRef, currentHostRef, syncHostBalance, payoutMinAmount]
   );
 
   // 3. Authoritative balance sync (from backend API or Socket.IO event)

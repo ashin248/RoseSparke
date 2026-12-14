@@ -3,11 +3,17 @@ services:
     name: rosesparke-backend
     runtime: node
     rootDir: backend
+    # IMPORTANT FOR LIVE PRODUCTION LAUNCH:
+    # Render's `plan: free` spins down after 15 minutes of inactivity, disconnecting live
+    # Socket.IO WebRTC signaling, resetting Host online presence, and halting background
+    # Cashfree PG/Payout reconcilers. Upgrade to `plan: starter` (or higher always-on paid plan)
+    # before opening RoseSparke to real paying users.
     plan: free
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
+      # Core Server & Security
       - key: NODE_ENV
         value: production
       - key: TRUST_PROXY_HOPS
@@ -22,18 +28,35 @@ services:
         generateValue: true
       - key: MONGO_URI
         sync: false
+
+      # Origins & Custom API Subdomain Cookie Settings
+      # For https://rosesparke.com + https://api.rosesparke.com, set:
+      #   CLIENT_URL=https://rosesparke.com
+      #   ALLOWED_ORIGINS=https://rosesparke.com,https://www.rosesparke.com
+      #   COOKIE_DOMAIN=.rosesparke.com
+      #   COOKIE_SAME_SITE=lax
       - key: CLIENT_URL
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: COOKIE_DOMAIN
+        sync: false
+      - key: COOKIE_SAME_SITE
+        value: lax
+
+      # Admin Portal Authentication & Security
       - key: ADMIN_DEFAULT_USERNAME
         sync: false
       - key: ADMIN_DEFAULT_PASSWORD
         sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+
+      # Cashfree Payment Gateway (PG)
       - key: CASHFREE_ENV
         sync: false
       - key: ALLOW_SANDBOX_IN_PROD
-        sync: false
+        value: "false"
       - key: CASHFREE_API_VERSION
         value: "2023-08-01"
       - key: CASHFREE_APP_ID
@@ -44,6 +67,8 @@ services:
         sync: false
       - key: CASHFREE_WEBHOOK_URL
         sync: false
+
+      # Cashfree Payouts V2 + RSA Public Key 2FA (x-cf-signature, no static IP whitelist required)
       - key: CASHFREE_PAYOUT_ENV
         sync: false
       - key: CASHFREE_PAYOUT_API_VERSION
@@ -52,10 +77,47 @@ services:
         sync: false
       - key: CASHFREE_PAYOUT_SECRET_KEY
         sync: false
+      # Paste Cashfree Payouts RSA Public Key PEM (or single-line Base64 in CASHFREE_PAYOUT_PUBLIC_KEY_BASE64)
+      - key: CASHFREE_PAYOUT_PUBLIC_KEY
+        sync: false
+      - key: CASHFREE_PAYOUT_PUBLIC_KEY_BASE64
+        sync: false
+      - key: CASHFREE_PAYOUT_REQUIRE_SIGNATURE
+        value: "false"
       - key: PAYOUT_MIN_AMOUNT
         value: "300"
       - key: PAYOUT_DAILY_AUTO_LIMIT_INR
         value: "10000"
+      - key: PAYOUT_MAX_SINGLE_AMOUNT_INR
+        value: "500000"
+      - key: CASHFREE_UPI_PAYOUT_FEE_INR
+        value: "1.18"
+
+      # Admin Commission Withdrawal Destination (Fallback / Initial Config)
+      - key: ADMIN_PAYOUT_ACCOUNT_NAME
+        sync: false
+      - key: ADMIN_PAYOUT_BANK_ACCOUNT
+        sync: false
+      - key: ADMIN_PAYOUT_IFSC
+        sync: false
+      - key: ADMIN_PAYOUT_UPI_ID
+        sync: false
+      - key: ADMIN_PAYOUT_PHONE
+        sync: false
+
+      # Revenue Split & Fee Configuration (Host + Admin + Rewards MUST sum to 100)
+      - key: SPLIT_HOST_PERCENT
+        value: "70"
+      - key: SPLIT_ADMIN_PERCENT
+        value: "25"
+      - key: SPLIT_REWARDS_PERCENT
+        value: "5"
+      - key: CASHFREE_FEE_PERCENT
+        value: "2.5"
+      - key: CASHFREE_UPI_FEE_PERCENT
+        sync: false
+
+      # Transactional Email (HTTPS APIs preferred on Render; SMTP fallback for paid/VPS servers)
       - key: BREVO_API_KEY
         sync: false
       - key: BREVO_FROM
@@ -66,14 +128,24 @@ services:
         sync: false
       - key: EMAIL_LOGO_URL
         sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_SECURE
+        sync: false
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS
         sync: false
       - key: SMTP_FROM
         sync: false
+
+      # Google Sign-In OAuth
       - key: GOOGLE_CLIENT_ID
         sync: false
+
+      # WebRTC TURN Relay (REQUIRED in production for Indian 4G/5G CGNAT networks)
       - key: CLOUDFLARE_TURN_KEY_ID
         sync: false
       - key: CLOUDFLARE_TURN_API_TOKEN
@@ -82,10 +154,16 @@ services:
         sync: false
       - key: METERED_TURN_API_KEY
         sync: false
+      - key: COTURN_URLS
+        sync: false
+      - key: COTURN_SHARED_SECRET
+        sync: false
       - key: TURN_CREDENTIAL_TTL_SECONDS
         value: "3600"
       - key: WEBRTC_ICE_TRANSPORT_POLICY
         value: all
+
+      # Platform Feature Toggles
       - key: MOBILE_ONLY_MODE
         value: "false"
       - key: SCREEN_PROTECTION_ENABLED

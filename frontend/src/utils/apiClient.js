@@ -57,15 +57,52 @@ export function resolveApiBaseUrl() {
   return "/api";
 }
 
+const PUBLIC_SUFFIX_HOSTS = new Set([
+  "vercel.app",
+  "onrender.com",
+  "netlify.app",
+  "pages.dev",
+  "herokuapp.com",
+  "railway.app",
+  "fly.dev",
+]);
+
+function getRegistrableSite(hostname) {
+  const clean = String(hostname || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!clean || isLoopbackHost(clean) || /^\d{1,3}(\.\d{1,3}){3}$/.test(clean)) {
+    return clean;
+  }
+  const parts = clean.split(".").filter(Boolean);
+  if (parts.length < 2) return clean;
+  const lastTwo = parts.slice(-2).join(".");
+  if (PUBLIC_SUFFIX_HOSTS.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  // Support common 2-level ccTLDs (e.g. .co.in, .org.in, .com.au)
+  if (parts.length >= 3 && ["co", "com", "org", "net", "in"].includes(parts[parts.length - 2]) && parts[parts.length - 1].length === 2) {
+    return parts.slice(-3).join(".");
+  }
+  return lastTwo;
+}
+
 /**
- * Returns true when the resolved API base URL points to a different origin than the current page
- * (e.g. Vercel frontend -> Render backend), where SameSite=Lax cookies are not sent cross-site.
+ * Returns true when the resolved API base URL is genuinely cross-site relative to the page
+ * (e.g. `rosesparke.vercel.app` -> `rosesparke-backend.onrender.com`), where SameSite=Lax cookies
+ * are NOT sent automatically.
+ * Returns false for same-origin AND same-site custom subdomains (e.g. `rosesparke.com` -> `api.rosesparke.com`)
+ * where SameSite=Lax HTTP-only cookies work natively.
  */
 export function isCrossOriginApi() {
   if (typeof window === "undefined") return false;
   try {
     const resolved = new URL(resolveApiBaseUrl(), window.location.origin);
-    return resolved.origin !== window.location.origin;
+    if (resolved.origin === window.location.origin) return false;
+    const pageSite = getRegistrableSite(window.location.hostname);
+    const apiSite = getRegistrableSite(resolved.hostname);
+    if (pageSite && apiSite && pageSite === apiSite) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }

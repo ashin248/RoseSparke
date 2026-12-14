@@ -85,6 +85,10 @@ const userSchema = new mongoose.Schema(
       default: null,
       trim: true,
     },
+    blockedHostIds: {
+      type: [String],
+      default: [],
+    },
     isBanned: {
       type: Boolean,
       default: false,

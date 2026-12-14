@@ -6,12 +6,15 @@ import app, { corsOriginValidator } from "./app.js";
 import { connectDB } from "./config/db.js";
 import { Host } from "./models/Host.js";
 import { getMainLedger } from "./models/PlatformLedger.js";
+import { loadPlatformConfigCache } from "./models/PlatformConfig.js";
 import { initSignalingSocket } from "./sockets/signalingSocket.js";
 import { authenticateSocket } from "./sockets/socketAuth.js";
 import { validateProductionSecurityConfig } from "./utils/tokenGenerator.js";
 import { reconcilePendingOrderSettlementsInternal } from "./controllers/paymentController.js";
 import { reconcileStuckProcessingPayouts } from "./services/payoutService.js";
 import { logEmailServiceStartupStatus } from "./services/emailService.js";
+import { logTurnStartupStatus } from "./config/turnConfig.js";
+import { logCashfreePayoutStartupStatus } from "./config/cashfreePayout.js";
 
 const PORT = process.env.PORT || 5858;
 const SETTLEMENT_SYNC_INTERVAL_MS = Math.max(
@@ -180,6 +183,11 @@ const startServer = async () => {
       console.warn("[Server Startup] Failed to initialize PlatformLedger:", err?.message);
     });
 
+    // Hydrate Admin-managed PlatformConfig overrides into memory
+    await loadPlatformConfigCache().catch((err) => {
+      console.warn("[Server Startup] Failed to load PlatformConfig:", err?.message);
+    });
+
     // Reset stale online/busy host flags after server restart so hosts always start offline
     await Host.updateMany(
       { $or: [{ isOnline: true }, { online: true }, { isBusy: true }] },
@@ -208,6 +216,8 @@ const startServer = async () => {
       console.log(`📡 WebRTC Signaling & Socket.IO active`);
       console.log(`🔄 Financial Auto-Reconcilers active (PG: ${Math.round(SETTLEMENT_SYNC_INTERVAL_MS / 60000)}m, Payouts: ${Math.round(PAYOUT_SYNC_INTERVAL_MS / 60000)}m)`);
       logEmailServiceStartupStatus();
+      logTurnStartupStatus();
+      logCashfreePayoutStartupStatus();
       console.log(`===============================================`);
     });
   } catch (error) {

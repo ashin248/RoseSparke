@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ShieldAlert } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import {
+  ShieldAlert,
+  Search,
+  X,
+  Phone,
+  Video,
+  Coins,
+  Receipt,
+} from "lucide-react";
 
 import {
   languages,
@@ -29,6 +38,8 @@ import PurchaseModal from "./components/PurchaseModal";
 import AppDownloadModal from "./components/AppDownloadModal";
 import RewardsBox from "./components/rewards/RewardsBox";
 import RewardsModal from "./components/rewards/RewardsModal";
+import WalletHistorySection from "./components/WalletHistorySection";
+import ReportHostModal from "./components/ReportHostModal";
 import Toast from "./components/Toast";
 
 import { normalizeReward } from "./utils/rewardsManager";
@@ -51,6 +62,7 @@ function getHostServicePreference(host) {
 }
 
 export default function RoseSparkeFrontend() {
+  const location = useLocation();
   const {
     authUser,
     userBalance,
@@ -70,10 +82,20 @@ export default function RoseSparkeFrontend() {
     recordCallTransaction,
     endIncomingCall,
     logoutUser,
+    blockHost,
   } = useRoseSparkeStore();
 
-  const [activeTab, setActiveTab] = useState("discover");
+  const [activeTab, setActiveTab] = useState(() =>
+    location.state?.openTab === "store" || location.state?.openTab === "history"
+      ? location.state.openTab
+      : "discover"
+  );
+  const [storeSubTab, setStoreSubTab] = useState("packs");
+  const [walletRefreshSeq, setWalletRefreshSeq] = useState(0);
   const [currentLanguage, setCurrentLanguage] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [serviceFilter, setServiceFilter] = useState("all");
+  const [availableOnly, setAvailableOnly] = useState(false);
   const [usersList, setUsersList] = useState(() => (Array.isArray(hosts) ? hosts : []));
   const [historyData, setHistoryData] = useState([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
@@ -81,6 +103,7 @@ export default function RoseSparkeFrontend() {
   const [activeCall, setActiveCall] = useState(null);
   const [selectedProfileUser, setSelectedProfileUser] = useState(null);
   const [selectedHistoryItem, setSelectedHistoryItem] = useState(null);
+  const [reportTargetHost, setReportTargetHost] = useState(null);
   const [callEndSummary, setCallEndSummary] = useState(null);
   const [selectedPack, setSelectedPack] = useState(null);
   const [insufficientBalanceInfo, setInsufficientBalanceInfo] = useState(null);
@@ -90,6 +113,12 @@ export default function RoseSparkeFrontend() {
   const [rewardsList, setRewardsList] = useState([]);
   const [showRewardsModal, setShowRewardsModal] = useState(false);
   const [showBannedModal, setShowBannedModal] = useState(false);
+
+  useEffect(() => {
+    if (location.state?.openTab === "store" || location.state?.openTab === "history") {
+      setActiveTab(location.state.openTab);
+    }
+  }, [location.state?.openTab]);
 
   const lastPaymentToastAtRef = useRef(0);
   const authUserRef = useRef(authUser);
@@ -118,6 +147,11 @@ export default function RoseSparkeFrontend() {
     authUser?.isBanned === true || (authUserId && isUserBanned?.(authUserId))
   );
 
+  const blockedHostIdSet = useMemo(() => {
+    const ids = Array.isArray(authUser?.blockedHostIds) ? authUser.blockedHostIds : [];
+    return new Set(ids.map((id) => String(id)));
+  }, [authUser?.blockedHostIds]);
+
   const masterLanguageMap = useMemo(
     () =>
       new Map(
@@ -129,10 +163,13 @@ export default function RoseSparkeFrontend() {
     []
   );
 
+  // Only list languages spoken by currently online, unblocked hosts
   const availableLanguages = useMemo(() => {
     const languageNames = new Set();
 
     hostList.forEach((host) => {
+      if (!getHostOnlineStatus(host)) return;
+      if (blockedHostIdSet.has(String(host.id || host._id))) return;
       if (!Array.isArray(host.languages)) return;
 
       host.languages.forEach((language) => {
@@ -159,21 +196,17 @@ export default function RoseSparkeFrontend() {
         if (second.name.toLowerCase() === "english") return 1;
         return first.name.localeCompare(second.name);
       });
-  }, [hostList, masterLanguageMap]);
+  }, [hostList, blockedHostIdSet, masterLanguageMap]);
 
   useEffect(() => {
-    if (!availableLanguages.length) {
+    if (!currentLanguage || currentLanguage.code === "ALL") return;
+    const stillAvailable = availableLanguages.some(
+      (language) => language.name.toLowerCase() === currentLanguage.name?.toLowerCase()
+    );
+    if (!stillAvailable) {
       setCurrentLanguage(null);
-      return;
     }
-
-    setCurrentLanguage((selectedLanguage) => {
-      const matchingLanguage = availableLanguages.find(
-        (language) => language.name.toLowerCase() === selectedLanguage?.name?.toLowerCase()
-      );
-      return matchingLanguage || availableLanguages[0];
-    });
-  }, [availableLanguages]);
+  }, [availableLanguages, currentLanguage]);
 
   useEffect(() => {
     setUsersList(hostList);
@@ -472,34 +505,118 @@ export default function RoseSparkeFrontend() {
       const liveHost =
         hostList.find((item) => String(item.id) === String(host.id)) || null;
 
-      if (!liveHost) return host;
+      const resolved = liveHost ? { ...host, ...liveHost } : host;
+      const hostIdStr = String(resolved.id || resolved._id || "");
+      const blockedByClient = blockedHostIdSet.has(hostIdStr);
 
       const callerBlocked = Boolean(
-        (authUserId && isUserBlockedByHost?.(liveHost.id, authUserId)) ||
+        blockedByClient ||
+          (authUserId && isUserBlockedByHost?.(resolved.id, authUserId)) ||
           isCurrentUserBanned ||
-          (Array.isArray(liveHost.blockedUserIds) &&
-            liveHost.blockedUserIds.some((blockedId) => String(blockedId) === String(authUserId)))
+          (Array.isArray(resolved.blockedUserIds) &&
+            resolved.blockedUserIds.some((blockedId) => String(blockedId) === String(authUserId)))
       );
 
-      const online = callerBlocked ? false : getHostOnlineStatus(liveHost);
+      const online = callerBlocked ? false : getHostOnlineStatus(resolved);
 
       return {
-        ...host,
-        ...liveHost,
+        ...resolved,
         online,
         isOnline: online,
-        isBusy: Boolean(liveHost.isBusy ?? host.isBusy),
+        isBusy: Boolean(resolved.isBusy),
         isCallerBlocked: callerBlocked,
+        isBlockedByClient: blockedByClient,
       };
     });
-  }, [usersList, hostList, authUserId, isCurrentUserBanned, isUserBlockedByHost]);
+  }, [usersList, hostList, authUserId, isCurrentUserBanned, isUserBlockedByHost, blockedHostIdSet]);
+
+  const onlineDiscoverHosts = useMemo(
+    () => activeUsers.filter((host) => getHostOnlineStatus(host) && !host.isBlockedByClient),
+    [activeUsers]
+  );
 
   const sortedHosts = useMemo(() => {
-    const onlineHosts = activeUsers.filter((host) => getHostOnlineStatus(host));
-    return currentLanguage
-      ? sortUsersByLanguage(onlineHosts, currentLanguage)
-      : onlineHosts;
-  }, [activeUsers, currentLanguage]);
+    let filtered = onlineDiscoverHosts;
+
+    // 1. Language filter (actually filters online hosts when a language is chosen)
+    if (currentLanguage && currentLanguage.code !== "ALL" && currentLanguage.name) {
+      const targetLang = currentLanguage.name.toLowerCase();
+      filtered = filtered.filter(
+        (host) =>
+          Array.isArray(host.languages) &&
+          host.languages.some((lang) => String(lang).trim().toLowerCase() === targetLang)
+      );
+    }
+
+    // 2. Audio / Video filter
+    if (serviceFilter === "audio") {
+      filtered = filtered.filter((host) => {
+        const pref = getHostServicePreference(host);
+        return pref.includes("both") || pref.includes("audio") || pref.includes("voice");
+      });
+    } else if (serviceFilter === "video") {
+      filtered = filtered.filter((host) => {
+        const pref = getHostServicePreference(host);
+        return pref.includes("both") || pref.includes("video");
+      });
+    }
+
+    // 3. Available Now toggle (excludes busy hosts)
+    if (availableOnly) {
+      filtered = filtered.filter((host) => !host.isBusy);
+    }
+
+    // 4. Search query filter (matches host name, languages, or bio)
+    const cleanQuery = searchQuery.trim().toLowerCase();
+    if (cleanQuery) {
+      filtered = filtered.filter((host) => {
+        const nameMatch = String(host.name || "").toLowerCase().includes(cleanQuery);
+        const bioMatch = String(host.bio || "").toLowerCase().includes(cleanQuery);
+        const langMatch =
+          Array.isArray(host.languages) &&
+          host.languages.some((lang) => String(lang).toLowerCase().includes(cleanQuery));
+        return nameMatch || bioMatch || langMatch;
+      });
+    }
+
+    return sortUsersByLanguage(filtered, currentLanguage);
+  }, [onlineDiscoverHosts, currentLanguage, serviceFilter, availableOnly, searchQuery]);
+
+  const hasActiveDiscoverFilters = Boolean(
+    searchQuery.trim() ||
+      serviceFilter !== "all" ||
+      availableOnly ||
+      (currentLanguage && currentLanguage.code !== "ALL")
+  );
+
+  const resetDiscoverFilters = () => {
+    triggerHaptic(10);
+    setSearchQuery("");
+    setServiceFilter("all");
+    setAvailableOnly(false);
+    setCurrentLanguage(null);
+  };
+
+  const unscratchedRewardsCount = useMemo(
+    () => rewardsList.filter((reward) => reward && !reward.isScratched).length,
+    [rewardsList]
+  );
+
+  const handleBlockHost = useCallback(
+    async (hostId, { silent = false } = {}) => {
+      if (!hostId || typeof blockHost !== "function") return;
+      const res = await blockHost(String(hostId));
+      if (res?.success) {
+        if (!silent) {
+          showToast("Host blocked and hidden from Discover.", "info");
+        }
+      } else if (!silent) {
+        showToast(res?.message || "Unable to block host right now.", "error");
+      }
+      return res;
+    },
+    [blockHost, showToast]
+  );
 
   // Merge live Socket.IO host presence/preferences into Call History items
   const liveHistoryData = useMemo(() => {
@@ -541,7 +658,10 @@ export default function RoseSparkeFrontend() {
   const handleLanguageChange = (language) => {
     setCurrentLanguage(language);
     triggerHaptic(10);
-    showToast(`Language: ${language.label || language.name}`, "info");
+    showToast(
+      language ? `Language filter: ${language.label || language.name}` : "Showing all languages",
+      "info"
+    );
   };
 
   const startCall = (selectedHost, callType) => {
@@ -852,6 +972,7 @@ export default function RoseSparkeFrontend() {
     }
 
     showPaymentCreditedToast(creditedCoins);
+    setWalletRefreshSeq((seq) => seq + 1);
     setSelectedPack(null);
   };
 
@@ -875,6 +996,79 @@ export default function RoseSparkeFrontend() {
       <main className="min-h-0 w-full flex-1 overflow-y-auto overscroll-y-contain px-3.5 pb-3 pt-1.5 scroll-smooth">
         {activeTab === "discover" && (
           <div className="space-y-3">
+            {/* Search Bar & Quick Filters */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#0d0e1c] px-3 py-2 focus-within:border-cyan-500/50">
+                <Search className="h-4 w-4 shrink-0 text-gray-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search hosts or language..."
+                  aria-label="Search hosts"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-gray-500 focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Clear search"
+                    className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-white/10 text-gray-300 hover:bg-white/20 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px] font-semibold">
+                {[
+                  { id: "all", label: "All", icon: null },
+                  { id: "audio", label: "Audio", icon: Phone },
+                  { id: "video", label: "Video", icon: Video },
+                ].map(({ id, label, icon: Icon }) => {
+                  const active = serviceFilter === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        setServiceFilter(id);
+                      }}
+                      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 transition-all ${
+                        active
+                          ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                          : "border-white/10 bg-white/5 text-gray-400 hover:text-white"
+                      }`}
+                    >
+                      {Icon && <Icon className="h-3 w-3" />}
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10);
+                    setAvailableOnly((prev) => !prev);
+                  }}
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 transition-all ${
+                    availableOnly
+                      ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                      : "border-white/10 bg-white/5 text-gray-400 hover:text-white"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      availableOnly ? "bg-emerald-400 animate-pulse" : "bg-gray-500"
+                    }`}
+                  />
+                  <span>Available Now</span>
+                </button>
+              </div>
+            </div>
+
             {sortedHosts.length > 0 ? (
               <div className="grid grid-cols-2 gap-3 transition-all duration-300">
                 {sortedHosts.map((host) => (
@@ -887,6 +1081,20 @@ export default function RoseSparkeFrontend() {
                     showToast={showToast}
                   />
                 ))}
+              </div>
+            ) : onlineDiscoverHosts.length > 0 && hasActiveDiscoverFilters ? (
+              <div className="space-y-3 rounded-3xl border border-white/5 bg-[#0b0c13] px-4 py-12 text-center">
+                <p className="text-sm font-semibold text-gray-200">No Matching Hosts</p>
+                <p className="text-xs text-gray-500">
+                  No online hosts match your current search or filter selection.
+                </p>
+                <button
+                  type="button"
+                  onClick={resetDiscoverFilters}
+                  className="cursor-pointer rounded-xl border border-cyan-500/35 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25"
+                >
+                  Reset Filters
+                </button>
               </div>
             ) : (
               <div className="space-y-2 rounded-3xl border border-white/5 bg-[#0b0c13] px-4 py-16 text-center">
@@ -922,47 +1130,95 @@ export default function RoseSparkeFrontend() {
 
         {activeTab === "store" && (
           <div className="space-y-4">
-            <RewardsBox
-              unscratchedCount={rewardsList.filter((reward) => !reward.isScratched).length}
-              onClick={() => {
-                triggerHaptic(10);
-                setShowRewardsModal(true);
-              }}
-            />
+            {/* Coin Store Sub-Tabs: Buy Coins vs Wallet & Transaction History */}
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-[#0c0d1c] p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setStoreSubTab("packs");
+                }}
+                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 transition-all ${
+                  storeSubTab === "packs"
+                    ? "bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] text-white shadow-md"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                <Coins className="h-3.5 w-3.5" />
+                <span>Buy Coins</span>
+              </button>
 
-            {!isConfigLoaded ? (
-              <div className="py-12 text-center space-y-3 rounded-2xl border border-white/5 bg-[#0b0c13] px-4">
-                <p className="text-xs text-gray-400">
-                  {configError
-                    ? "Unable to load coin packages right now."
-                    : "Loading coin packages..."}
-                </p>
-                {configError && (
-                  <button
-                    type="button"
-                    onClick={() => reloadConfig?.()}
-                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    Retry
-                  </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setStoreSubTab("history");
+                }}
+                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 transition-all ${
+                  storeSubTab === "history"
+                    ? "bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow-md"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                <Receipt className="h-3.5 w-3.5" />
+                <span>Wallet History</span>
+              </button>
+            </div>
+
+            {storeSubTab === "packs" ? (
+              <>
+                <RewardsBox
+                  unscratchedCount={unscratchedRewardsCount}
+                  onClick={() => {
+                    triggerHaptic(10);
+                    setShowRewardsModal(true);
+                  }}
+                />
+
+                {!isConfigLoaded ? (
+                  <div className="py-12 text-center space-y-3 rounded-2xl border border-white/5 bg-[#0b0c13] px-4">
+                    <p className="text-xs text-gray-400">
+                      {configError
+                        ? "Unable to load coin packages right now."
+                        : "Loading coin packages..."}
+                    </p>
+                    {configError && (
+                      <button
+                        type="button"
+                        onClick={() => reloadConfig?.()}
+                        className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3">
+                    {(Array.isArray(coinPackages) ? coinPackages : []).map((pack) => (
+                      <CoinPackCard
+                        key={pack.id}
+                        pack={pack}
+                        onBuy={handleCoinPackSelection}
+                      />
+                    ))}
+                  </div>
                 )}
-              </div>
+              </>
             ) : (
-              <div className="grid grid-cols-2 gap-3">
-                {(Array.isArray(coinPackages) ? coinPackages : []).map((pack) => (
-                  <CoinPackCard
-                    key={pack.id}
-                    pack={pack}
-                    onBuy={handleCoinPackSelection}
-                  />
-                ))}
-              </div>
+              <WalletHistorySection
+                showToast={showToast}
+                refreshTrigger={walletRefreshSeq}
+              />
             )}
           </div>
         )}
       </main>
 
-      <BottomNavigation activeTab={activeTab} setActiveTab={setActiveTab} />
+      <BottomNavigation
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        unscratchedRewardsCount={unscratchedRewardsCount}
+      />
 
       {activeCall && (
         <CallModal
@@ -981,6 +1237,8 @@ export default function RoseSparkeFrontend() {
           onClose={() => setSelectedProfileUser(null)}
           onVoiceCall={handleVoiceCall}
           onVideoCall={handleVideoCall}
+          onBlockHost={handleBlockHost}
+          onReportHost={(host) => setReportTargetHost(host)}
           showToast={showToast}
         />
       )}
@@ -997,6 +1255,8 @@ export default function RoseSparkeFrontend() {
               ? handleVideoCall(item)
               : handleVoiceCall(item);
           }}
+          onBlockHost={handleBlockHost}
+          onReportHost={(host) => setReportTargetHost(host)}
         />
       )}
 
@@ -1004,6 +1264,30 @@ export default function RoseSparkeFrontend() {
         <CallEndSummaryModal
           summaryData={callEndSummary}
           onClose={() => setCallEndSummary(null)}
+          onTopUpCoins={() => {
+            setCallEndSummary(null);
+            setActiveTab("store");
+            setStoreSubTab("packs");
+          }}
+          onCallAgain={(host, callType) => {
+            setCallEndSummary(null);
+            return callType === "video" ? handleVideoCall(host) : handleVoiceCall(host);
+          }}
+          onReportHost={(host, callId) => {
+            setCallEndSummary(null);
+            setReportTargetHost({ ...host, callId });
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {reportTargetHost && (
+        <ReportHostModal
+          host={reportTargetHost}
+          callId={reportTargetHost.callId || null}
+          onClose={() => setReportTargetHost(null)}
+          onBlockHost={handleBlockHost}
+          showToast={showToast}
         />
       )}
 
@@ -1051,16 +1335,25 @@ export default function RoseSparkeFrontend() {
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={async () => {
-                setShowBannedModal(false);
-                await logoutUser?.();
-              }}
-              className="w-full cursor-pointer rounded-xl bg-rose-600 hover:bg-rose-500 py-3 text-xs font-bold text-white transition-colors"
-            >
-              Sign Out
-            </button>
+            <div className="flex flex-col gap-2">
+              <Link
+                to="/grievance"
+                onClick={() => setShowBannedModal(false)}
+                className="w-full rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 py-2.5 text-xs font-semibold text-white transition-colors block"
+              >
+                Appeal Suspension / Grievance Portal
+              </Link>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowBannedModal(false);
+                  await logoutUser?.();
+                }}
+                className="w-full cursor-pointer rounded-xl bg-rose-600 hover:bg-rose-500 py-3 text-xs font-bold text-white transition-colors"
+              >
+                Sign Out
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1078,6 +1371,7 @@ export default function RoseSparkeFrontend() {
         onClose={() => setShowRewardsModal(false)}
         rewards={rewardsList}
         onRewardClaimed={handleRewardClaimed}
+        onRefresh={refreshRewards}
         coinBalance={coinBalance}
       />
 

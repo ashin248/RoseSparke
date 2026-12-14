@@ -90,12 +90,15 @@ export const cashfreeRequest = async (
     throw new Error("Cashfree API credentials are not configured.");
   }
 
-  const response = await fetch(`${config.baseUrl}${endpoint}`, {
+  const fetchOptions = {
     method,
     headers: buildCashfreeHeaders(config),
-    body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15000),
-  });
+  };
+  if (body && String(method).toUpperCase() !== "GET") {
+    fetchOptions.body = JSON.stringify(body);
+  }
+  const response = await fetch(`${config.baseUrl}${endpoint}`, fetchOptions);
 
   const rawText = await response.text();
   let data = null;
@@ -153,6 +156,25 @@ export const fetchCashfreeOrderPayments = (orderId, config = getCashfreeConfig()
  */
 export const fetchCashfreeOrderSettlements = (orderId, config = getCashfreeConfig()) =>
   cashfreeRequest(`/orders/${encodeURIComponent(orderId)}/settlements`, {
+    method: "GET",
+    config,
+  });
+
+/**
+ * Initiates a Cashfree PG Refund for a paid order (POST /orders/{orderId}/refunds).
+ */
+export const createCashfreeRefund = (orderId, payload, config = getCashfreeConfig()) =>
+  cashfreeRequest(`/orders/${encodeURIComponent(orderId)}/refunds`, {
+    method: "POST",
+    body: payload,
+    config,
+  });
+
+/**
+ * Fetches refunds for a Cashfree PG order (GET /orders/{orderId}/refunds).
+ */
+export const fetchCashfreeOrderRefunds = (orderId, config = getCashfreeConfig()) =>
+  cashfreeRequest(`/orders/${encodeURIComponent(orderId)}/refunds`, {
     method: "GET",
     config,
   });
@@ -308,5 +330,7 @@ export default {
   fetchCashfreeOrder,
   fetchCashfreeOrderPayments,
   fetchCashfreeOrderSettlements,
+  createCashfreeRefund,
+  fetchCashfreeOrderRefunds,
   extractCashfreeFeeDetails,
 };

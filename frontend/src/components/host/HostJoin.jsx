@@ -24,7 +24,7 @@ import {
 
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import { normalizeHostData } from "../../context/store/storeDefaults";
-import hostApi from "../../services/hostApi";
+import hostApi from "../../services/host/hostApi";
 import { triggerHaptic } from "../../utils/haptics";
 import { playConnectedSound } from "../../utils/soundEffects";
 import {
@@ -73,13 +73,48 @@ const generateUnbiasedSixDigitPin = () => {
   return String(100000 + (val % range));
 };
 
+const HOST_INVITE_STORAGE_KEY = "rosesparke_host_invite_token";
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+const SERVICE_MODE_OPTIONS = [
+  { id: "Audio Call", type: "audio", label: "Audio Only", desc: "Voice calls only" },
+  { id: "Video Call", type: "video", label: "Video Only", desc: "Live camera calls" },
+  { id: "Both", type: "both", label: "Audio & Video", desc: "Recommended • Max calls" },
+];
+
+function readStoredInviteToken() {
+  try {
+    return sessionStorage.getItem(HOST_INVITE_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredInviteToken(value) {
+  try {
+    if (value) {
+      sessionStorage.setItem(HOST_INVITE_STORAGE_KEY, value);
+    } else {
+      sessionStorage.removeItem(HOST_INVITE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore restricted sessionStorage environments
+  }
+}
+
 export default function HostJoin() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const initialUrlToken =
+  const urlInviteToken =
     searchParams.get("invite") || searchParams.get("token") || "";
-  const [token] = useState(initialUrlToken);
+  const [token] = useState(() => {
+    if (urlInviteToken) {
+      writeStoredInviteToken(urlInviteToken);
+      return urlInviteToken;
+    }
+    return readStoredInviteToken();
+  });
 
   const store = useRoseSparkeStore();
 
@@ -114,6 +149,9 @@ export default function HostJoin() {
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
   const [age, setAge] = useState("");
+  const [bio, setBio] = useState("");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [servicePreference, setServicePreference] = useState("Both");
   const [selectedLanguages, setSelectedLanguages] = useState([]);
 
   const [pin, setPin] = useState("");
@@ -126,6 +164,7 @@ export default function HostJoin() {
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
 
   const [gpayNumber, setGpayNumber] = useState("");
+  const [bankAccountName, setBankAccountName] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [ifsc, setIfsc] = useState("");
 
@@ -148,6 +187,7 @@ export default function HostJoin() {
 
       if (!transient) {
         hasValidatedTokenRef.current = token;
+        writeStoredInviteToken("");
       }
       setIsTransientValidationError(transient);
       setValidationError(message);
@@ -221,7 +261,8 @@ export default function HostJoin() {
       setPin("");
       setConfirmPin("");
 
-      // Remove sensitive invite token from URL bar/browser history once validated
+      // Persist verified token in sessionStorage BEFORE removing query string so refresh keeps form alive
+      writeStoredInviteToken(token);
       try {
         if (typeof window !== "undefined" && window.location.search) {
           window.history.replaceState({}, document.title, window.location.pathname);
@@ -369,7 +410,10 @@ export default function HostJoin() {
         : rawDigits;
     const cleanPin = pin.trim();
     const cleanConfirm = confirmPin.trim();
+    const cleanBio = bio.trim();
+    const cleanRecoveryEmail = recoveryEmail.trim().toLowerCase();
     const cleanUpi = gpayNumber.trim();
+    const cleanBankAccountName = bankAccountName.trim();
     const cleanBankAccount = bankAccount.trim();
     const cleanIfsc = ifsc.trim().toUpperCase();
     const numericAge = Number(age);
@@ -420,6 +464,18 @@ export default function HostJoin() {
       return;
     }
 
+    if (cleanRecoveryEmail && (cleanRecoveryEmail.length > 160 || !EMAIL_REGEX.test(cleanRecoveryEmail))) {
+      setFormError("Please enter a valid recovery email address or leave it blank.");
+      triggerHaptic(20);
+      return;
+    }
+
+    if (cleanBio.length > 500) {
+      setFormError("Bio cannot exceed 500 characters.");
+      triggerHaptic(20);
+      return;
+    }
+
     if (cleanUpi && !UPI_VPA_REGEX.test(cleanUpi)) {
       setFormError(
         "Please enter a valid UPI ID (e.g., yourname@okaxis) or leave it blank."
@@ -431,6 +487,14 @@ export default function HostJoin() {
     if (Boolean(cleanBankAccount) !== Boolean(cleanIfsc)) {
       setFormError(
         "Please provide both Bank Account Number and IFSC code, or leave both blank."
+      );
+      triggerHaptic(20);
+      return;
+    }
+
+    if (cleanBankAccount && cleanBankAccountName.length < 2) {
+      setFormError(
+        "Please enter the Account Holder Legal Name as shown on your bank account."
       );
       triggerHaptic(20);
       return;
@@ -469,22 +533,35 @@ export default function HostJoin() {
     try {
       const resolvedPhoto = resolveAvatarSrc(hostImage);
 
+      const selectedModeMeta =
+        SERVICE_MODE_OPTIONS.find((item) => item.id === servicePreference) ||
+        SERVICE_MODE_OPTIONS[2];
+
       const hostData = {
         name: cleanName,
         age: numericAge,
         phone: cleanPhone,
+        email: cleanRecoveryEmail,
         pin: cleanPin,
         image: resolvedPhoto,
         avatar: resolvedPhoto,
         languages: [...selectedLanguages],
-        servicePreference: "Both",
-        serviceType: "both",
+        servicePreference: selectedModeMeta.id,
+        serviceType: selectedModeMeta.type,
         upiId: cleanUpi,
         gpayNumber: cleanUpi,
         bankAccount: cleanBankAccount,
+        bankAccountName: cleanBankAccountName,
         ifsc: cleanIfsc,
+        bankDetails: cleanBankAccount
+          ? {
+              accountName: cleanBankAccountName,
+              accountNumber: cleanBankAccount,
+              ifsc: cleanIfsc,
+            }
+          : undefined,
         appliedAt: "Self-Registered via Secure Invite Link",
-        bio: `Available for live conversations in ${selectedLanguages.join(", ")}.`,
+        bio: cleanBio || `Available for live conversations in ${selectedLanguages.join(", ")}.`,
       };
 
       // Self-register the host using the secure invite endpoint (atomically consumes invite on backend).
@@ -500,6 +577,7 @@ export default function HostJoin() {
       }
 
       isCompletingOnboardingRef.current = true;
+      writeStoredInviteToken("");
 
       // Hydrate session directly from joinWithInvite response (token already stored by hostApi)
       if (registrationResult.host && typeof setCurrentHost === "function") {
@@ -828,6 +906,81 @@ export default function HostJoin() {
                     </p>
                   )}
                 </div>
+
+                {/* Service Preference */}
+                <div>
+                  <label className="block text-xs font-bold text-gray-300 mb-1.5">
+                    Service Preference <span className="text-pink-500">*</span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {SERVICE_MODE_OPTIONS.map((option) => {
+                      const isSelected = servicePreference === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            triggerHaptic(10);
+                            setServicePreference(option.id);
+                          }}
+                          className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer ${
+                            isSelected
+                              ? "bg-purple-600/25 border-purple-400/70 text-white shadow-md"
+                              : "bg-[#0c0d1c] border-white/10 text-gray-400 hover:text-white"
+                          }`}
+                        >
+                          <span className="text-xs font-bold block">{option.label}</span>
+                          <span className="text-[10px] text-gray-400 block mt-0.5 leading-tight">
+                            {option.desc}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Bio */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label
+                      htmlFor="host-join-bio"
+                      className="block text-xs font-bold text-gray-300"
+                    >
+                      Custom Bio / Introduction (Optional)
+                    </label>
+                    <span className="text-[10px] font-mono text-gray-500">{bio.length}/500</span>
+                  </div>
+                  <textarea
+                    id="host-join-bio"
+                    rows={3}
+                    maxLength={500}
+                    placeholder="Tell callers a bit about yourself, your vibe, or topics you enjoy..."
+                    value={bio}
+                    onChange={(event) => setBio(event.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 transition-colors resize-none"
+                  />
+                </div>
+
+                {/* Optional Private Recovery Email */}
+                <div>
+                  <label
+                    htmlFor="host-join-email"
+                    className="block text-xs font-bold text-gray-300 mb-1.5"
+                  >
+                    Recovery Email (Optional • Private for Forgot PIN OTP)
+                  </label>
+                  <input
+                    id="host-join-email"
+                    type="email"
+                    maxLength={160}
+                    autoComplete="email"
+                    placeholder="e.g., yourname@gmail.com (never shown to callers)"
+                    value={recoveryEmail}
+                    onChange={(event) => setRecoveryEmail(event.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 transition-colors"
+                  />
+                </div>
               </div>
 
               {/* Languages */}
@@ -976,13 +1129,17 @@ export default function HostJoin() {
                   <span>4. Bank / UPI Payout Details (Optional)</span>
                 </h3>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-300 mb-1">
+                    <label
+                      htmlFor="host-join-upi"
+                      className="block text-[11px] font-bold text-gray-300 mb-1"
+                    >
                       UPI ID (Optional)
                     </label>
 
                     <input
+                      id="host-join-upi"
                       type="text"
                       autoComplete="off"
                       placeholder="e.g., name@okaxis"
@@ -993,15 +1150,45 @@ export default function HostJoin() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-300 mb-1">
+                    <label
+                      htmlFor="host-join-bank-holder"
+                      className="block text-[11px] font-bold text-gray-300 mb-1"
+                    >
+                      Account Holder Legal Name{" "}
+                      {bankAccount || ifsc ? (
+                        <span className="text-pink-500">*</span>
+                      ) : (
+                        <span className="text-gray-500">(for Bank Payouts)</span>
+                      )}
+                    </label>
+
+                    <input
+                      id="host-join-bank-holder"
+                      type="text"
+                      maxLength={120}
+                      autoComplete="name"
+                      required={Boolean(bankAccount.trim() || ifsc.trim())}
+                      placeholder="Full legal name as on bank passbook"
+                      value={bankAccountName}
+                      onChange={(event) => setBankAccountName(event.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="host-join-bank-acc"
+                      className="block text-[11px] font-bold text-gray-300 mb-1"
+                    >
                       Bank Account No.
                     </label>
 
                     <input
+                      id="host-join-bank-acc"
                       type="text"
                       inputMode="numeric"
                       autoComplete="off"
-                      placeholder="Enter account number"
+                      placeholder="Enter 9–18 digit account number"
                       value={bankAccount}
                       onChange={(event) => setBankAccount(event.target.value)}
                       className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono"
@@ -1009,15 +1196,19 @@ export default function HostJoin() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-300 mb-1">
+                    <label
+                      htmlFor="host-join-ifsc"
+                      className="block text-[11px] font-bold text-gray-300 mb-1"
+                    >
                       Bank IFSC
                     </label>
 
                     <input
+                      id="host-join-ifsc"
                       type="text"
                       maxLength={11}
                       autoComplete="off"
-                      placeholder="Enter IFSC code"
+                      placeholder="e.g., SBIN0001234"
                       value={ifsc}
                       onChange={(event) =>
                         setIfsc(event.target.value.toUpperCase())
@@ -1026,6 +1217,10 @@ export default function HostJoin() {
                     />
                   </div>
                 </div>
+                <p className="text-[10px] text-gray-500">
+                  Your legal bank account holder name is kept strictly private for Cashfree payouts
+                  and is never shown to callers.
+                </p>
               </div>
 
               {/* Terms */}

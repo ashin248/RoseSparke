@@ -7,6 +7,8 @@ export default function ReportsFilters({
   bannedCount,
   frozenCount,
   resolvedCount,
+  dismissedCount = 0,
+  grievanceCount = 0,
   statusFilter,
   setStatusFilter,
   reasonFilter,
@@ -19,9 +21,11 @@ export default function ReportsFilters({
       label: `🚨 Pending (${pendingCount})`,
       alert: pendingCount > 0,
     },
+    { key: "grievance", label: `⚖️ Grievances (${grievanceCount})` },
     { key: "banned", label: `🚫 Banned (${bannedCount})` },
     { key: "frozen", label: `🧊 Frozen (${frozenCount})` },
     { key: "resolved", label: `✓ Resolved (${resolvedCount})` },
+    { key: "dismissed", label: `✕ Dismissed (${dismissedCount})` },
   ];
 
   return (

@@ -52,6 +52,24 @@ export const callPricing = {
 export function applyServerPricingConfig(serverCallPricing) {
   if (!serverCallPricing || typeof serverCallPricing !== "object") return callPricing;
   const normalized = {
+    // Reset admin-only internal split fields first so admin logout never leaves stale margins in memory
+    audioHostPerMinute: 0,
+    videoHostPerMinute: 0,
+    audioAdminPerMinute: 0,
+    videoAdminPerMinute: 0,
+    audioRewardFundPerMinute: 0,
+    videoRewardFundPerMinute: 0,
+    audioRewardsPerMinute: 0,
+    videoRewardsPerMinute: 0,
+    audioCashfreePerMinute: 0,
+    videoCashfreePerMinute: 0,
+    audioCashfreeFeePerMinute: 0,
+    videoCashfreeFeePerMinute: 0,
+    providerPercentage: 0,
+    platformPercentage: 0,
+    rewardsPercentage: 0,
+    rewardHostPercentage: 0,
+    rewardAdminPercentage: 0,
     ...serverCallPricing,
     audioMinStartCoins:
       serverCallPricing.audioMinStartCoins ?? serverCallPricing.audioMinCoinsToStart ?? callPricing.audioMinStartCoins,
@@ -62,9 +80,9 @@ export function applyServerPricingConfig(serverCallPricing) {
     videoMinCoinsToStart:
       serverCallPricing.videoMinCoinsToStart ?? serverCallPricing.videoMinStartCoins ?? callPricing.videoMinCoinsToStart,
     cashfreePercentage:
-      serverCallPricing.cashfreePercentage ?? serverCallPricing.cashfreeFeePercentage ?? callPricing.cashfreePercentage,
+      serverCallPricing.cashfreePercentage ?? serverCallPricing.cashfreeFeePercentage ?? 0,
     cashfreeFeePercentage:
-      serverCallPricing.cashfreeFeePercentage ?? serverCallPricing.cashfreePercentage ?? callPricing.cashfreeFeePercentage,
+      serverCallPricing.cashfreeFeePercentage ?? serverCallPricing.cashfreePercentage ?? 0,
   };
   Object.assign(callPricing, normalized, { isHydrated: true });
   return callPricing;

@@ -1,5 +1,6 @@
 import { buildApiError } from "../utils/rateLimitHelper";
 import { fetchApi } from "../utils/apiClient";
+import { adminTokenStorage } from "./adminApi";
 
 const API_BASE = "/config";
 
@@ -13,8 +14,11 @@ async function parseJsonSafe(res) {
 }
 
 export async function fetchPublicPricingConfig() {
+  const adminToken = adminTokenStorage.get();
+  const headers = adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined;
   const res = await fetchApi(`${API_BASE}/pricing`, {
     method: "GET",
+    headers,
     credentials: "include",
   });
 

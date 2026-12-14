@@ -1,6 +1,6 @@
 
-import React from "react";
-import { X, Phone, Video, Globe } from "lucide-react";
+import React, { useState } from "react";
+import { X, Phone, Video, Globe, Ban, Flag } from "lucide-react";
 import { DEFAULT_APP_AVATAR, resolveAvatarSrc } from "../utils/imageUpload";
 import { triggerHaptic } from "../utils/haptics";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
@@ -10,9 +10,14 @@ export default function UserProfileModal({
   onClose,
   onVoiceCall,
   onVideoCall,
+  onBlockHost,
+  onReportHost,
   showToast,
 }) {
   const { callPricing } = useRoseSparkeStore();
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [isBlocking, setIsBlocking] = useState(false);
+
   if (!user) return null;
 
   const isOnline = Boolean(
@@ -229,6 +234,77 @@ export default function UserProfileModal({
               </button>
             )}
           </div>
+
+          {/* Safety Actions: Block & Report Host */}
+          {(typeof onBlockHost === "function" || typeof onReportHost === "function") && (
+            <div className="border-t border-white/10 pt-3">
+              {confirmBlock ? (
+                <div className="space-y-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-center">
+                  <p className="text-[11px] text-rose-200">
+                    Block <strong>{user.name || "this host"}</strong>? They will be hidden from Discover.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBlocking}
+                      onClick={() => setConfirmBlock(false)}
+                      className="flex-1 cursor-pointer rounded-xl bg-white/10 py-1.5 text-[11px] font-semibold text-gray-200 hover:bg-white/15"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBlocking}
+                      onClick={async () => {
+                        setIsBlocking(true);
+                        try {
+                          await onBlockHost?.(user.id || user._id);
+                          onClose?.();
+                        } finally {
+                          setIsBlocking(false);
+                          setConfirmBlock(false);
+                        }
+                      }}
+                      className="flex-1 cursor-pointer rounded-xl bg-rose-600 py-1.5 text-[11px] font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      {isBlocking ? "Blocking..." : "Confirm Block"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  {typeof onBlockHost === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        setConfirmBlock(true);
+                      }}
+                      className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-[11px] font-semibold text-gray-300 transition-colors hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                      <span>Block Host</span>
+                    </button>
+                  )}
+
+                  {typeof onReportHost === "function" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        onClose?.();
+                        onReportHost(user);
+                      }}
+                      className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 py-2 text-[11px] font-semibold text-gray-300 transition-colors hover:border-amber-500/30 hover:bg-amber-500/10 hover:text-amber-300"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      <span>Report Host</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

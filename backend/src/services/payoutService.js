@@ -1804,6 +1804,276 @@ export async function triggerPendingHostPayout({
 }
 
 /**
+ * Retries a previously failed Host or Admin payout by creating a fresh Cashfree transfer_id
+ * and atomically re-debiting the refunded balance (since failed payouts already restored funds).
+ */
+export async function retryFailedPayout({
+  payoutId,
+  adminIdentity = "admin",
+  adminNotes = undefined,
+  io = null,
+  req = null,
+}) {
+  try {
+    getCashfreePayoutConfig();
+  } catch (cfgErr) {
+    return {
+      statusCode: 503,
+      body: { success: false, message: cfgErr.message },
+    };
+  }
+
+  const lookupFilter = mongoose.isValidObjectId(payoutId)
+    ? { $or: [{ payoutId }, { _id: payoutId }] }
+    : { payoutId };
+
+  const existing = await Payout.findOne(lookupFilter);
+  if (!existing) {
+    return {
+      statusCode: 404,
+      body: { success: false, message: "Payout record not found." },
+    };
+  }
+
+  if (existing.status !== "failed") {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: `Only 'failed' payouts can be retried (current status: '${existing.status}').`,
+      },
+    };
+  }
+
+  // Admin failed payout retry delegates to initiateAdminWithdrawal (atomic balance + fee reserve)
+  if (existing.recipientType === "admin") {
+    const adminRes = await initiateAdminWithdrawal({
+      amount: existing.amount,
+      adminIdentity,
+      io,
+      req,
+    });
+    if (adminRes.body?.payout?.payoutId) {
+      await Payout.updateOne(
+        { _id: existing._id },
+        {
+          $set: {
+            adminNotes: `${existing.adminNotes ? `${existing.adminNotes} | ` : ""}Retried as ${adminRes.body.payout.payoutId} by ${adminIdentity}`,
+          },
+        }
+      ).catch(() => {});
+    }
+    return adminRes;
+  }
+
+  const host = await Host.findById(existing.hostId);
+  if (!host) {
+    return {
+      statusCode: 404,
+      body: { success: false, message: "Host account not found for this payout." },
+    };
+  }
+  if (host.isDeleted || host.status !== "active") {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: "Cannot retry payout for a suspended or deleted host account.",
+      },
+    };
+  }
+
+  const dest = resolveHostPayoutDestination(host, {
+    paymentMethod: existing.paymentMethod,
+  });
+  if (!dest.valid) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: dest.message },
+    };
+  }
+
+  const activeProcessing = await Payout.findOne({
+    recipientType: "host",
+    hostId: host._id,
+    status: "processing",
+  }).lean();
+  if (activeProcessing) {
+    return {
+      statusCode: 409,
+      body: {
+        success: false,
+        message: "Another payout is already processing for this Host.",
+      },
+    };
+  }
+
+  const retryAmt = round2(Number(existing.amount) || 0);
+  if (retryAmt < 1) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: "Invalid failed payout amount to retry." },
+    };
+  }
+
+  // Re-debit Host.earningsPending atomically because the failed attempt already refunded the host wallet
+  const updatedHost = await Host.findOneAndUpdate(
+    { _id: host._id, earningsPending: { $gte: retryAmt } },
+    [
+      {
+        $set: {
+          earningsPending: {
+            $max: [
+              0,
+              {
+                $round: [
+                  { $subtract: [{ $ifNull: ["$earningsPending", 0] }, retryAmt] },
+                  2,
+                ],
+              },
+            ],
+          },
+        },
+      },
+    ],
+    { new: true, updatePipeline: true }
+  );
+
+  if (!updatedHost) {
+    const freshHost = await Host.findById(host._id).select("earningsPending").lean().catch(() => null);
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: `Host wallet balance (₹${Number(freshHost?.earningsPending ?? 0).toFixed(2)}) is less than ₹${retryAmt}. Host may have already re-withdrawn the refunded funds.`,
+      },
+    };
+  }
+
+  const suffix = crypto.randomBytes(3).toString("hex");
+  const newPayoutId = `payout_${Date.now()}_${suffix}`;
+  const newTransferId = `rs_tr_${Date.now()}_${suffix}`;
+  const estimatedFee = estimateCashfreePayoutFeeINR(retryAmt, dest.transferMode);
+  const noteText =
+    String(adminNotes || "").trim() || `Admin retry of failed payout ${existing.payoutId}`;
+
+  let newPayout;
+  try {
+    newPayout = await Payout.create({
+      payoutId: newPayoutId,
+      transferId: newTransferId,
+      recipientType: "host",
+      hostId: host._id,
+      hostName: host.name,
+      amount: retryAmt,
+      payoutFeeINR: estimatedFee,
+      paymentMethod: dest.paymentMethodLabel,
+      transferMode: dest.transferMode,
+      accountDetails: dest.maskedAccountDetails,
+      destinationHash: dest.destinationHash || "",
+      status: "processing",
+      requiresAdminReview: false,
+      initiatedAt: new Date(),
+      adminNotes: noteText.slice(0, 400),
+    });
+  } catch (createErr) {
+    // Roll back balance if payout record creation failed
+    await Host.findByIdAndUpdate(
+      host._id,
+      [
+        {
+          $set: {
+            earningsPending: {
+              $round: [{ $add: [{ $ifNull: ["$earningsPending", 0] }, retryAmt] }, 2],
+            },
+          },
+        },
+      ],
+      { updatePipeline: true }
+    ).catch(() => {});
+    throw createErr;
+  }
+
+  const transferResult = await dispatchCashfreeTransfer({
+    payout: newPayout,
+    rawDestination: dest.rawDestination,
+    beneficiaryIdBase: sanitizeBeneficiaryId(`rs_host_${host._id}`),
+    recipientContact: {
+      phone: host.phone,
+      email: "host-payouts@rosesparke.com",
+    },
+    cachedBeneficiary: {
+      beneficiaryId: host.cashfreeBeneficiaryId,
+      beneficiaryHash: host.cashfreeBeneficiaryHash,
+    },
+    onBeneficiarySaved: async ({ beneficiaryId, beneficiaryHash }) => {
+      await Host.updateOne(
+        { _id: host._id },
+        {
+          $set: {
+            cashfreeBeneficiaryId: beneficiaryId,
+            cashfreeBeneficiaryHash: beneficiaryHash,
+          },
+        }
+      );
+    },
+    io,
+  });
+
+  await Payout.updateOne(
+    { _id: existing._id },
+    {
+      $set: {
+        adminNotes: `${existing.adminNotes ? `${existing.adminNotes} | ` : ""}Retried as ${newPayoutId} (${transferResult.payout?.status || "failed"})`,
+      },
+    }
+  ).catch(() => {});
+
+  await AuditLog.create({
+    userId: String(adminIdentity),
+    userRole: "admin",
+    action: transferResult.ok
+      ? "ADMIN_RETRIED_HOST_PAYOUT"
+      : "ADMIN_RETRIED_HOST_PAYOUT_FAILED",
+    ipAddress: req?.ip || "127.0.0.1",
+    userAgent: req?.headers?.["user-agent"] || "Admin Portal",
+    details: {
+      originalPayoutId: existing.payoutId,
+      retryPayoutId: newPayoutId,
+      hostId: String(host._id),
+      amount: retryAmt,
+      status: transferResult.payout?.status,
+      utr: transferResult.payout?.utr || null,
+      refunded: Boolean(transferResult.refunded),
+    },
+  }).catch(() => {});
+
+  if (!transferResult.ok) {
+    return {
+      statusCode: 502,
+      body: {
+        success: false,
+        refunded: Boolean(transferResult.refunded),
+        message: `Retry transfer failed and ₹${retryAmt} was restored to Host: ${transferResult.error}`,
+        payout: transferResult.payout,
+      },
+    };
+  }
+
+  return {
+    statusCode: 201,
+    body: {
+      success: true,
+      message:
+        transferResult.payout?.status === "completed"
+          ? `Retry payout ₹${retryAmt} completed and transferred (${newPayoutId}).`
+          : `Retry payout ₹${retryAmt} initiated (${newPayoutId}).`,
+      payout: transferResult.payout,
+    },
+  };
+}
+
+/**
  * Verifies and processes signed Cashfree Payouts V2 webhooks.
  */
 export async function processCashfreePayoutWebhook({
@@ -2367,6 +2637,7 @@ export default {
   initiateHostWithdrawal,
   initiateAdminWithdrawal,
   triggerPendingHostPayout,
+  retryFailedPayout,
   processCashfreePayoutWebhook,
   syncSinglePayoutStatusWithCashfree,
   reconcileStuckProcessingPayouts,

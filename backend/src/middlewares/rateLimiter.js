@@ -179,6 +179,36 @@ export const hostPinIpBurstLimiter = createRateLimiter({
   message: "Too many failed Host PIN attempts from this IP address.",
 });
 
+// 4b2. Host Forgot PIN Recovery Request Limiter
+export const hostForgotPinLimiter = createRateLimiter({
+  name: "host-forgot-pin",
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  envLimitKey: "RATE_LIMIT_HOST_FORGOT_PIN_MAX",
+  keyGenerator: (req) => {
+    const ip = getNormalizedIp(req);
+    const rawPhone = getCleanBodyString(req.body?.phone || req.body?.identifier);
+    const digitsOnly = rawPhone.replace(/\D/g, "").slice(-10);
+    return `${ip}:${digitsOnly || "unknown"}`;
+  },
+  message: "Too many Host PIN recovery requests.",
+});
+
+// 4b3. Host PIN Reset Verification Limiter
+export const hostPinResetVerifyLimiter = createRateLimiter({
+  name: "host-pin-reset-verify",
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  envLimitKey: "RATE_LIMIT_HOST_PIN_RESET_VERIFY_MAX",
+  keyGenerator: (req) => {
+    const ip = getNormalizedIp(req);
+    const rawPhone = getCleanBodyString(req.body?.phone || req.body?.identifier);
+    const digitsOnly = rawPhone.replace(/\D/g, "").slice(-10);
+    return `${ip}:${digitsOnly || "unknown"}`;
+  },
+  message: "Too many Host PIN reset attempts.",
+});
+
 // 4c. IP-only burst guard for Client Auth / Google / Invite endpoints
 export const authIpBurstLimiter = createRateLimiter({
   name: "auth-ip-burst",
@@ -319,6 +349,8 @@ export default {
   authIpBurstLimiter,
   hostPinLoginLimiter,
   hostPinIpBurstLimiter,
+  hostForgotPinLimiter,
+  hostPinResetVerifyLimiter,
   adminLoginLimiter,
   financialActionLimiter,
   webrtcIceLimiter,

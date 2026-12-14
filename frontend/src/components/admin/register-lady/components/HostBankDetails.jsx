@@ -4,6 +4,8 @@ import { CreditCard } from "lucide-react";
 export default function HostBankDetails({
   gpayNumber,
   setGpayNumber,
+  bankAccountName = "",
+  setBankAccountName,
   bankAccount,
   setBankAccount,
   ifsc,
@@ -16,17 +18,31 @@ export default function HostBankDetails({
         <span>3. EARNINGS PAYOUT ACCOUNTS (UPI / BANK)</span>
       </h3>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label className="block text-xs font-semibold text-gray-300 mb-1.5">
             GPay / UPI ID
           </label>
           <input
             type="text"
-            placeholder="Enter UPI ID"
+            placeholder="e.g., name@okaxis"
             value={gpayNumber}
             onChange={(e) => setGpayNumber(e.target.value)}
             className="w-full px-4 py-3 rounded-xl bg-[#0b0b17] border border-[#23233b] text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#00f2fe]/60 font-mono"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-gray-300 mb-1.5">
+            Account Holder Legal Name (As on Bank Passbook)
+          </label>
+          <input
+            type="text"
+            maxLength={120}
+            placeholder="Legal full name for Cashfree Payouts"
+            value={bankAccountName}
+            onChange={(e) => setBankAccountName?.(e.target.value)}
+            className="w-full px-4 py-3 rounded-xl bg-[#0b0b17] border border-[#23233b] text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#00f2fe]/60"
           />
         </div>
 
@@ -37,9 +53,9 @@ export default function HostBankDetails({
           <input
             type="text"
             inputMode="numeric"
-            placeholder="Enter account number"
+            placeholder="Enter 9-18 digit account number"
             value={bankAccount}
-            onChange={(e) => setBankAccount(e.target.value)}
+            onChange={(e) => setBankAccount(e.target.value.replace(/\D/g, "").slice(0, 18))}
             className="w-full px-4 py-3 rounded-xl bg-[#0b0b17] border border-[#23233b] text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#00f2fe]/60 font-mono"
           />
         </div>
@@ -51,7 +67,7 @@ export default function HostBankDetails({
           <input
             type="text"
             maxLength={11}
-            placeholder="Enter IFSC code"
+            placeholder="e.g., SBIN0001234"
             value={ifsc}
             onChange={(e) => setIfsc(e.target.value.toUpperCase())}
             className="w-full px-4 py-3 rounded-xl bg-[#0b0b17] border border-[#23233b] text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#00f2fe]/60 font-mono uppercase"

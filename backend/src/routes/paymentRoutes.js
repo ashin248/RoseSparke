@@ -3,6 +3,7 @@ import {
   createPaymentOrder,
   verifyPayment,
   checkOrderStatus,
+  getPaymentHistory,
   handleCashfreeWebhook,
   handleCashfreePayoutWebhook,
   reconcilePendingOrderSettlements,
@@ -23,6 +24,7 @@ router.post("/payout-webhook", handleCashfreePayoutWebhook);
 
 router.post("/create-order", requireClient, financialActionLimiter, createPaymentOrder);
 router.post("/verify-payment", requireClient, financialActionLimiter, verifyPayment);
+router.get("/history", requireClient, orderStatusLimiter, getPaymentHistory);
 router.get("/status/:orderId", requireClient, orderStatusLimiter, checkOrderStatus);
 router.post(
   "/reconcile-settlements",

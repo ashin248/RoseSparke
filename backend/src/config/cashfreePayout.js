@@ -1,5 +1,7 @@
 import crypto from "crypto";
+import fs from "fs";
 import { maskBankAccount } from "../utils/validationHelper.js";
+import { getRuntimePlatformConfig } from "./runtimePlatformConfig.js";
 
 /**
  * Cashfree Payouts V2 API (2024-01-01) Configuration & Native Fetch Client
@@ -14,12 +16,143 @@ const BANK_ACCOUNT_REGEX = /^\d{9,18}$/;
 // Matches frontend payoutValidation.js: allows digits in PSP handle (e.g. user@axl2, user@okicici)
 const UPI_VPA_REGEX = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9]{2,64}$/;
 
+let warnedMissingPayoutPublicKeyInProd = false;
+
 export { maskBankAccount };
+
+const isPlaceholderValue = (value) =>
+  !value || /^your_cashfree_/i.test(String(value).trim());
+
+/**
+ * Normalizes and validates an RSA public key PEM supplied via raw env var,
+ * escaped single-line env var (`\n`), or Base64-encoded PEM.
+ */
+export function normalizeCashfreePublicKeyPem(rawInput) {
+  let candidate = String(rawInput || "").trim();
+  if (!candidate || isPlaceholderValue(candidate)) {
+    return "";
+  }
+
+  // Strip matching surrounding quotes that some CI/env dashboards inject
+  if (
+    (candidate.startsWith('"') && candidate.endsWith('"')) ||
+    (candidate.startsWith("'") && candidate.endsWith("'"))
+  ) {
+    candidate = candidate.slice(1, -1).trim();
+  }
+
+  // Unescape literal "\n" sequences from single-line env vars
+  candidate = candidate.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").trim();
+
+  // Support Base64-encoded PEM strings (e.g. Render / Docker single-line secrets)
+  if (!candidate.includes("-----BEGIN")) {
+    try {
+      const decoded = Buffer.from(candidate, "base64").toString("utf8").trim();
+      if (decoded.includes("-----BEGIN")) {
+        candidate = decoded.replace(/\r\n/g, "\n").trim();
+      }
+    } catch {
+      // Fall through to crypto.createPublicKey validation error
+    }
+  }
+
+  try {
+    const keyObj = crypto.createPublicKey(candidate);
+    if (keyObj.asymmetricKeyType !== "rsa") {
+      throw new Error(
+        `Unsupported key type "${keyObj.asymmetricKeyType || "unknown"}"; expected an RSA public key.`
+      );
+    }
+    return keyObj.export({ type: "spki", format: "pem" }).toString();
+  } catch (err) {
+    throw new Error(
+      `Invalid Cashfree Payouts RSA public key (CASHFREE_PAYOUT_PUBLIC_KEY): ${err?.message || "unable to parse PEM"}`
+    );
+  }
+}
+
+/**
+ * Resolves Cashfree's RSA Public Key from environment variables:
+ * 1. CASHFREE_PAYOUT_PUBLIC_KEY (raw PEM, single-line `\n`-escaped PEM, or Base64 PEM)
+ * 2. CASHFREE_PAYOUT_PUBLIC_KEY_BASE64 (Base64-encoded PEM)
+ * 3. CASHFREE_PAYOUT_PUBLIC_KEY_PATH (filesystem path to downloaded .pem file)
+ */
+export function resolveCashfreePayoutPublicKey() {
+  const rawInline = String(process.env.CASHFREE_PAYOUT_PUBLIC_KEY || "").trim();
+  if (rawInline && !isPlaceholderValue(rawInline)) {
+    const publicKeyPem = normalizeCashfreePublicKeyPem(rawInline);
+    if (publicKeyPem) {
+      return { configured: true, publicKeyPem, source: "env" };
+    }
+  }
+
+  const rawBase64 = String(process.env.CASHFREE_PAYOUT_PUBLIC_KEY_BASE64 || "").trim();
+  if (rawBase64 && !isPlaceholderValue(rawBase64)) {
+    const publicKeyPem = normalizeCashfreePublicKeyPem(rawBase64);
+    if (publicKeyPem) {
+      return { configured: true, publicKeyPem, source: "env_base64" };
+    }
+  }
+
+  const keyPath = String(process.env.CASHFREE_PAYOUT_PUBLIC_KEY_PATH || "").trim();
+  if (keyPath && !isPlaceholderValue(keyPath)) {
+    if (!fs.existsSync(keyPath)) {
+      throw new Error(
+        `Cashfree Payouts public key file not found at CASHFREE_PAYOUT_PUBLIC_KEY_PATH (${keyPath}).`
+      );
+    }
+    const fileContents = fs.readFileSync(keyPath, "utf8");
+    const publicKeyPem = normalizeCashfreePublicKeyPem(fileContents);
+    if (publicKeyPem) {
+      return { configured: true, publicKeyPem, source: "file" };
+    }
+  }
+
+  return { configured: false, publicKeyPem: "", source: "none" };
+}
+
+/**
+ * Generates a fresh Cashfree Payouts V2 `x-cf-signature` header using Cashfree's
+ * RSA Public Key with RSAES-OAEP (SHA-1) encryption over `${clientId}.${unixSeconds}`.
+ * Allows dynamic-IP cloud deployments (e.g., Render) to authenticate without static IP whitelisting.
+ */
+export function generateCashfreePayoutSignature(
+  clientId,
+  publicKeyPem,
+  timestampSeconds = Math.floor(Date.now() / 1000)
+) {
+  const cleanClientId = String(clientId || "").trim();
+  if (!cleanClientId) {
+    throw new Error("Cannot generate Cashfree x-cf-signature without clientId.");
+  }
+  const normalizedPem = normalizeCashfreePublicKeyPem(publicKeyPem);
+  if (!normalizedPem) {
+    throw new Error("Cannot generate Cashfree x-cf-signature without a valid RSA public key.");
+  }
+
+  const unixTimestamp = Math.floor(Number(timestampSeconds) || Date.now() / 1000);
+  const payload = `${cleanClientId}.${unixTimestamp}`;
+
+  const encrypted = crypto.publicEncrypt(
+    {
+      key: normalizedPem,
+      padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: "sha1",
+    },
+    Buffer.from(payload, "utf8")
+  );
+
+  return encrypted.toString("base64");
+}
 
 /**
  * Minimum withdrawal amount in whole INR (default ₹300, configurable via PAYOUT_MIN_AMOUNT).
  */
 export function getPayoutMinAmount() {
+  const override = getRuntimePlatformConfig().payoutMinAmount;
+  if (Number.isFinite(Number(override)) && Number(override) >= 1) {
+    return Math.floor(Number(override));
+  }
   const raw = process.env.PAYOUT_MIN_AMOUNT;
   if (raw === undefined || raw === null || String(raw).trim() === "") {
     return 300;
@@ -35,6 +168,10 @@ export function getPayoutMinAmount() {
  * Daily automatic instant payout limit per Host in INR (default ₹10,000).
  */
 export function getPayoutDailyAutoLimit() {
+  const override = getRuntimePlatformConfig().dailyAutoLimitINR;
+  if (override !== null && override !== undefined && Number.isFinite(Number(override)) && Number(override) >= 0) {
+    return Number(Number(override).toFixed(2));
+  }
   const raw = process.env.PAYOUT_DAILY_AUTO_LIMIT_INR;
   if (raw === undefined || raw === null || String(raw).trim() === "") {
     return 10000;
@@ -156,8 +293,7 @@ export function getCashfreePayoutConfig() {
       : "https://sandbox.cashfree.com/payout";
 
   const isProductionMode = isProductionNode || environment === "production";
-  const isPlaceholder = (value) => !value || /^your_cashfree_/i.test(value);
-  const isConfigured = !isPlaceholder(clientId) && !isPlaceholder(clientSecret);
+  const isConfigured = !isPlaceholderValue(clientId) && !isPlaceholderValue(clientSecret);
 
   if (!isConfigured && isProductionMode) {
     throw new Error(
@@ -165,9 +301,33 @@ export function getCashfreePayoutConfig() {
     );
   }
 
+  const publicKeyInfo = resolveCashfreePayoutPublicKey();
+  const requireSignature =
+    String(process.env.CASHFREE_PAYOUT_REQUIRE_SIGNATURE || "")
+      .trim()
+      .toLowerCase() === "true";
+
+  if (isConfigured && !publicKeyInfo.configured && isProductionMode) {
+    if (requireSignature) {
+      throw new Error(
+        "Cashfree Payouts configuration error: Missing CASHFREE_PAYOUT_PUBLIC_KEY (required when CASHFREE_PAYOUT_REQUIRE_SIGNATURE=true)."
+      );
+    }
+    if (!warnedMissingPayoutPublicKeyInProd) {
+      warnedMissingPayoutPublicKeyInProd = true;
+      console.warn(
+        "⚠️ [Cashfree Payouts Warning] CASHFREE_PAYOUT_PUBLIC_KEY is not configured in production. " +
+          "x-cf-signature RSA 2FA is inactive — Cashfree Payouts V2 requests from dynamic-IP hosts (like Render) will be rejected unless a static outbound IP is whitelisted."
+      );
+    }
+  }
+
   return {
     clientId: isConfigured ? clientId : "",
     clientSecret: isConfigured ? clientSecret : "",
+    publicKeyPem: publicKeyInfo.publicKeyPem,
+    hasPublicKey: publicKeyInfo.configured,
+    publicKeySource: publicKeyInfo.source,
     environment,
     baseUrl,
     apiVersion:
@@ -180,13 +340,45 @@ export function getCashfreePayoutConfig() {
 }
 
 export function buildCashfreePayoutHeaders(config) {
-  return {
+  const headers = {
     "Content-Type": "application/json",
     Accept: "application/json",
     "x-api-version": config.apiVersion || CASHFREE_PAYOUT_API_VERSION,
     "x-client-id": config.clientId,
     "x-client-secret": config.clientSecret,
   };
+
+  const publicKeyPem =
+    config?.publicKeyPem || resolveCashfreePayoutPublicKey().publicKeyPem;
+  if (publicKeyPem && config?.clientId) {
+    headers["x-cf-signature"] = generateCashfreePayoutSignature(
+      config.clientId,
+      publicKeyPem
+    );
+  }
+
+  return headers;
+}
+
+export function logCashfreePayoutStartupStatus() {
+  try {
+    const cfg = getCashfreePayoutConfig();
+    if (!cfg.isConfigured) {
+      console.log(`💸 Cashfree Payouts: Dev Sandbox mode (${cfg.environment})`);
+      return;
+    }
+    if (cfg.hasPublicKey) {
+      console.log(
+        `💸 Cashfree Payouts V2: Ready (${cfg.environment}) — RSA x-cf-signature active (${cfg.publicKeySource})`
+      );
+    } else {
+      console.warn(
+        `⚠️ [Cashfree Payouts Warning] Ready (${cfg.environment}) WITHOUT RSA x-cf-signature key. Set CASHFREE_PAYOUT_PUBLIC_KEY (or _BASE64) for dynamic-IP clouds like Render.`
+      );
+    }
+  } catch (err) {
+    console.warn(`⚠️ [Cashfree Payouts Warning] ${err?.message || err}`);
+  }
 }
 
 /**
@@ -200,12 +392,16 @@ export async function cashfreePayoutRequest(
     throw new Error("Cashfree Payouts API credentials are not configured.");
   }
 
-  const response = await fetch(`${config.baseUrl}${endpoint}`, {
+  const fetchOptions = {
     method,
     headers: buildCashfreePayoutHeaders(config),
-    body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15000),
-  });
+  };
+  if (body && String(method).toUpperCase() !== "GET") {
+    fetchOptions.body = JSON.stringify(body);
+  }
+
+  const response = await fetch(`${config.baseUrl}${endpoint}`, fetchOptions);
 
   const rawText = await response.text();
   let data = null;
@@ -318,8 +514,12 @@ export default {
   isValidIfsc,
   isValidBankAccount,
   isValidUpiVpa,
+  normalizeCashfreePublicKeyPem,
+  resolveCashfreePayoutPublicKey,
+  generateCashfreePayoutSignature,
   getCashfreePayoutConfig,
   buildCashfreePayoutHeaders,
+  logCashfreePayoutStartupStatus,
   cashfreePayoutRequest,
   createCashfreeBeneficiary,
   createCashfreeTransfer,

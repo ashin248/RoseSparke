@@ -1,0 +1,20 @@
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /contact
+Allow: /faq
+Allow: /refund-policy
+Allow: /terms
+Allow: /privacy
+Allow: /grievance
+
+Disallow: /admin
+Disallow: /admin/
+Disallow: /host
+Disallow: /host/
+Disallow: /app
+Disallow: /wallet
+Disallow: /profile
+Disallow: /api/
+
+Sitemap: https://rosesparke.com/sitemap.xml

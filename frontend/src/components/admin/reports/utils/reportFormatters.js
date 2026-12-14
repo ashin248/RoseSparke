@@ -23,13 +23,19 @@ export function getReasonTagBadgeClass(reasonTag) {
   return "bg-blue-500/20 text-blue-300 border border-blue-500/40";
 }
 
+// Identify public statutory grievances filed via /grievance
+export function isPublicGrievance(report) {
+  return Boolean(report?.isGrievance || report?.source === "grievance");
+}
+
 // Compute consistent effective moderation status across stats, filters, rows, cards, and modals
 export function getEffectiveReportStatus(report, client = null) {
   const rawStatus = String(report?.status || "").toLowerCase();
-  const isBanned = rawStatus === "banned" || Boolean(client?.isBanned);
-  const isFrozen = rawStatus === "frozen" || Boolean(client?.isWalletFrozen);
+  const isDismissed = rawStatus === "dismissed";
+  const isBanned = !isDismissed && (rawStatus === "banned" || Boolean(client?.isBanned));
+  const isFrozen = !isDismissed && (rawStatus === "frozen" || Boolean(client?.isWalletFrozen));
   const isWarned = rawStatus === "warned";
-  const isResolved = rawStatus === "resolved" || rawStatus === "dismissed";
+  const isResolved = rawStatus === "resolved";
   const isPending = rawStatus === "pending" && !isBanned && !isFrozen;
 
   return {
@@ -38,6 +44,7 @@ export function getEffectiveReportStatus(report, client = null) {
     isFrozen,
     isWarned,
     isResolved,
+    isDismissed,
     isPending,
   };
 }

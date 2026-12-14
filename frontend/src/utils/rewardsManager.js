@@ -3,22 +3,33 @@
  * Rewards are created and claimed strictly on the backend — never generated or stored locally.
  */
 
+function formatRewardDateTime(dateObj) {
+  if (!dateObj || Number.isNaN(dateObj.getTime())) return "Recently";
+  return dateObj.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Kolkata",
+  });
+}
+
 export function normalizeReward(reward) {
   if (!reward || typeof reward !== "object") return null;
   const id = String(reward.id || reward._id || "");
   const createdAt = reward.createdAt ? new Date(reward.createdAt) : null;
   const scratchedAt = reward.scratchedAt ? new Date(reward.scratchedAt) : null;
 
-  let displayTime = reward.displayTime || "Recently";
-  if (!reward.displayTime) {
-    const refDate = scratchedAt || createdAt;
-    if (refDate && !Number.isNaN(refDate.getTime())) {
-      displayTime = refDate.toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    }
-  }
+  const refDate = scratchedAt || createdAt;
+  const displayTime =
+    refDate && !Number.isNaN(refDate.getTime())
+      ? formatRewardDateTime(refDate)
+      : reward.displayTime || "Recently";
+  const createdDisplayTime =
+    createdAt && !Number.isNaN(createdAt.getTime())
+      ? formatRewardDateTime(createdAt)
+      : displayTime;
 
   const coinsWon = Number(reward.coinsWon) || 0;
   const isScratched = Boolean(reward.isScratched);
@@ -29,6 +40,7 @@ export function normalizeReward(reward) {
     isBetterLuck: isScratched ? Boolean(reward.isBetterLuck || coinsWon <= 0) : Boolean(reward.isBetterLuck),
     isScratched,
     displayTime,
+    createdDisplayTime,
   };
 }
 

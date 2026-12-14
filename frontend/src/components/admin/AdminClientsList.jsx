@@ -1,5 +1,5 @@
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -24,6 +24,11 @@ import {
   Copy,
   Check,
   AlertCircle,
+  Snowflake,
+  Unlock,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import adminApi from "../../services/adminApi";
@@ -79,12 +84,30 @@ function ClientAvatar({ name, sizeClass, borderClass, textClass }) {
   );
 }
 
+const CLIENTS_PAGE_LIMIT = 24;
+
 export default function AdminClientsList() {
-  const { clients, updateClientCoins, toggleBanClient, syncAdminData } =
-    useRoseSparkeStore();
+  const {
+    updateClientCoins,
+    toggleBanClient,
+    freezeUserWallet,
+    unfreezeUserWallet,
+    deleteClient,
+  } = useRoseSparkeStore();
 
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [serverClients, setServerClients] = useState(EMPTY_CLIENTS);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: CLIENTS_PAGE_LIMIT,
+    total: 0,
+    totalPages: 1,
+    hasMore: false,
+  });
+  const [serverStats, setServerStats] = useState(null);
   const [viewMode, setViewMode] = useState("grid");
   const [notice, setNotice] = useState(null);
   const [isLoadingClients, setIsLoadingClients] = useState(true);
@@ -96,6 +119,7 @@ export default function AdminClientsList() {
   const [coinNetAmountINR, setCoinNetAmountINR] = useState("");
   const [isSavingCoins, setIsSavingCoins] = useState(false);
   const [togglingBanId, setTogglingBanId] = useState(null);
+  const [busyActionClientId, setBusyActionClientId] = useState(null);
 
   const [historyClientId, setHistoryClientId] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null);
@@ -110,26 +134,63 @@ export default function AdminClientsList() {
 
   const noticeTimerRef = useRef(null);
   const copiedTimerRef = useRef(null);
+  const fetchSeqRef = useRef(0);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      if (typeof syncAdminData !== "function") {
-        if (active) setIsLoadingClients(false);
-        return;
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  const fetchClientsPage = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    setIsLoadingClients(true);
+    try {
+      const res = await adminApi.getClients({
+        page,
+        limit: CLIENTS_PAGE_LIMIT,
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
+        ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+      });
+      if (seq !== fetchSeqRef.current) return;
+      if (res?.success && Array.isArray(res.clients)) {
+        const sanitized = res.clients.map((c) => {
+          const next = {
+            ...c,
+            id: String(c._id || c.id),
+            avatar: DEFAULT_APP_AVATAR,
+          };
+          delete next.email;
+          return next;
+        });
+        setServerClients(sanitized);
+        if (res.pagination) {
+          setPagination({
+            page: Number(res.pagination.page) || page,
+            limit: Number(res.pagination.limit) || CLIENTS_PAGE_LIMIT,
+            total: Number(res.pagination.total) || sanitized.length,
+            totalPages: Math.max(1, Number(res.pagination.totalPages) || 1),
+            hasMore: Boolean(res.pagination.hasMore),
+          });
+        }
+        if (res.stats) {
+          setServerStats(res.stats);
+        }
       }
-      setIsLoadingClients(true);
-      try {
-        await syncAdminData();
-      } finally {
-        if (active) setIsLoadingClients(false);
+    } catch {
+      // Non-fatal
+    } finally {
+      if (seq === fetchSeqRef.current) {
+        setIsLoadingClients(false);
       }
-    };
-    load();
-    return () => {
-      active = false;
-    };
-  }, [syncAdminData]);
+    }
+  }, [page, debouncedSearch, statusFilter]);
+
+  useEffect(() => {
+    fetchClientsPage();
+  }, [fetchClientsPage]);
 
   useEffect(() => {
     return () => {
@@ -212,6 +273,7 @@ export default function AdminClientsList() {
       );
 
       setAdjustingClientId(null);
+      await fetchClientsPage();
     } catch (error) {
       console.error("Failed to update client coins:", error);
 
@@ -351,6 +413,7 @@ export default function AdminClientsList() {
           "success"
         );
       }
+      await fetchClientsPage();
     } catch (error) {
       console.error("Failed to update client ban status:", error);
 
@@ -366,6 +429,72 @@ export default function AdminClientsList() {
     }
   };
 
+  const requestToggleFreeze = (client) => {
+    if (!client?.id || busyActionClientId === client.id) return;
+    triggerHaptic(10);
+    setConfirmAction({
+      type: client.isWalletFrozen ? "unfreeze" : "freeze",
+      client,
+    });
+  };
+
+  const requestDeleteClient = (client) => {
+    if (!client?.id || busyActionClientId === client.id) return;
+    triggerHaptic(15);
+    setConfirmAction({ type: "delete", client });
+  };
+
+  const executeToggleFreeze = async (client, shouldFreeze) => {
+    if (!client?.id || busyActionClientId === client.id) return;
+    setBusyActionClientId(client.id);
+    try {
+      const res = shouldFreeze
+        ? await freezeUserWallet(client.id, "Wallet frozen by Administrator")
+        : await unfreezeUserWallet(client.id);
+      if (res?.success === false) {
+        throw new Error(
+          res?.message || `Unable to ${shouldFreeze ? "freeze" : "unfreeze"} client wallet.`
+        );
+      }
+      playAdminSuccessSound();
+      triggerAdminHaptic("success");
+      showNotice(
+        shouldFreeze
+          ? `Frozen coin wallet for ${getClientName(client)} (${formatNumber(res?.confiscatedCoins ?? client.coinBalance)} coins locked).`
+          : `Unfroze coin wallet for ${getClientName(client)}.`,
+        "success"
+      );
+      await fetchClientsPage();
+    } catch (err) {
+      playAdminErrorSound();
+      triggerAdminHaptic("error");
+      showNotice(err?.message || "Failed to update wallet freeze status.", "error");
+    } finally {
+      setBusyActionClientId(null);
+    }
+  };
+
+  const executeDeleteClient = async (client) => {
+    if (!client?.id || busyActionClientId === client.id) return;
+    setBusyActionClientId(client.id);
+    try {
+      const res = await deleteClient(client.id);
+      if (res?.success === false) {
+        throw new Error(res?.message || "Unable to delete client account.");
+      }
+      playAdminSuccessSound();
+      triggerAdminHaptic("success");
+      showNotice(`Deleted client account ${getClientName(client)} (${client.displayId}).`, "success");
+      await fetchClientsPage();
+    } catch (err) {
+      playAdminErrorSound();
+      triggerAdminHaptic("error");
+      showNotice(err?.message || "Failed to delete client account.", "error");
+    } finally {
+      setBusyActionClientId(null);
+    }
+  };
+
   const handleConfirmAction = async () => {
     if (!confirmAction) return;
     const action = confirmAction;
@@ -373,6 +502,12 @@ export default function AdminClientsList() {
 
     if (action.type === "ban") {
       await executeToggleBan(action.client);
+    } else if (action.type === "freeze") {
+      await executeToggleFreeze(action.client, true);
+    } else if (action.type === "unfreeze") {
+      await executeToggleFreeze(action.client, false);
+    } else if (action.type === "delete") {
+      await executeDeleteClient(action.client);
     } else if (action.type === "zeroCoins") {
       await executeSaveCoins(
         action.client,
@@ -471,7 +606,7 @@ export default function AdminClientsList() {
   };
 
   const processedClients = useMemo(() => {
-    const clientList = Array.isArray(clients) ? clients : EMPTY_CLIENTS;
+    const clientList = Array.isArray(serverClients) ? serverClients : EMPTY_CLIENTS;
 
     return clientList.map((client, index) => {
       const rawId =
@@ -529,7 +664,7 @@ export default function AdminClientsList() {
             : "border-purple-500/35 shadow-[0_0_25px_rgba(168,85,247,0.15)]",
       };
     });
-  }, [clients]);
+  }, [serverClients]);
 
   const adjustingClient = useMemo(
     () => processedClients.find((c) => c.id === adjustingClientId) || null,
@@ -541,47 +676,20 @@ export default function AdminClientsList() {
     [processedClients, historyClientId]
   );
 
-  const filteredClients = useMemo(() => {
-    const term = searchTerm.toLowerCase().trim();
+  const filteredClients = processedClients;
 
-    return processedClients.filter((client) => {
-      const matchesSearch =
-        !term ||
-        client.nickname.toLowerCase().includes(term) ||
-        client.rawPhone.toLowerCase().includes(term) ||
-        client.displayId.toLowerCase().includes(term) ||
-        String(client.id || "").toLowerCase().includes(term);
+  const totalClientsCount = serverStats?.totalClients ?? pagination.total ?? processedClients.length;
+  const activeClientsCount =
+    serverStats?.activeClients ?? processedClients.filter((client) => !client.isBanned).length;
+  const bannedClientsCount =
+    serverStats?.bannedClients ?? processedClients.filter((client) => Boolean(client.isBanned)).length;
+  const frozenClientsCount =
+    serverStats?.frozenClients ??
+    processedClients.filter((client) => Boolean(client.isWalletFrozen) && !client.isBanned).length;
 
-      if (!matchesSearch) return false;
-
-      if (statusFilter === "active") {
-        return !client.isBanned;
-      }
-
-      if (statusFilter === "banned") {
-        return Boolean(client.isBanned);
-      }
-
-      return true;
-    });
-  }, [processedClients, searchTerm, statusFilter]);
-
-  const totalClientsCount = processedClients.length;
-
-  const activeClientsCount = processedClients.filter(
-    (client) => !client.isBanned
-  ).length;
-
-  const bannedClientsCount = processedClients.filter(
-    (client) => Boolean(client.isBanned)
-  ).length;
-
-  const totalLifetimePurchasedSum = useMemo(() => {
-    return processedClients.reduce(
-      (total, client) => total + client.totalPurchasedCoins,
-      0
-    );
-  }, [processedClients]);
+  const totalLifetimePurchasedSum =
+    serverStats?.totalLifetimePurchasedCoins ??
+    processedClients.reduce((total, client) => total + client.totalPurchasedCoins, 0);
 
   const dateWiseSessions = useMemo(() => {
     if (!historyClient) return [];
@@ -607,7 +715,9 @@ export default function AdminClientsList() {
 
   const clearFilters = () => {
     setSearchTerm("");
+    setDebouncedSearch("");
     setStatusFilter("all");
+    setPage(1);
   };
 
   const closeCoinModal = () => {
@@ -710,6 +820,14 @@ export default function AdminClientsList() {
             </span>
           </div>
 
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#071620] border border-cyan-500/30 text-xs">
+            <Snowflake className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="text-cyan-300 font-medium">Frozen:</span>
+            <span className="font-mono font-bold text-cyan-300 text-sm">
+              {frozenClientsCount}
+            </span>
+          </div>
+
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#180a12] border border-pink-500/30 text-xs">
             <Ban className="w-3.5 h-3.5 text-pink-400" />
             <span className="text-pink-300 font-medium">Banned:</span>
@@ -761,6 +879,14 @@ export default function AdminClientsList() {
                   countClass: "bg-emerald-500/20 text-emerald-300",
                 },
                 {
+                  value: "frozen",
+                  label: "Frozen",
+                  count: frozenClientsCount,
+                  activeClass:
+                    "bg-cyan-950/60 border-cyan-500/40 text-cyan-300",
+                  countClass: "bg-cyan-500/20 text-cyan-300",
+                },
+                {
                   value: "banned",
                   label: "Banned",
                   count: bannedClientsCount,
@@ -775,6 +901,7 @@ export default function AdminClientsList() {
                   onClick={() => {
                     triggerHaptic(10);
                     setStatusFilter(filter.value);
+                    setPage(1);
                   }}
                   aria-pressed={statusFilter === filter.value}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
@@ -888,15 +1015,25 @@ export default function AdminClientsList() {
                           className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 shrink-0 ${
                             isBanned
                               ? "bg-[#240712] text-rose-400 border-rose-500/30"
+                              : client.isWalletFrozen
+                              ? "bg-[#071b24] text-cyan-300 border-cyan-500/30"
                               : "bg-[#072412] text-emerald-400 border-emerald-500/30"
                           }`}
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
-                              isBanned ? "bg-rose-400" : "bg-emerald-400"
+                              isBanned
+                                ? "bg-rose-400"
+                                : client.isWalletFrozen
+                                ? "bg-cyan-400"
+                                : "bg-emerald-400"
                             }`}
                           />
-                          {isBanned ? "Banned" : "Active"}
+                          {isBanned
+                            ? "Banned"
+                            : client.isWalletFrozen
+                            ? "Frozen"
+                            : "Active"}
                         </span>
                       </div>
 
@@ -987,11 +1124,11 @@ export default function AdminClientsList() {
                     <span>Joined: {client.joinedDateFormatted}</span>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-1 flex-wrap">
                     <button
                       type="button"
                       onClick={() => handleOpenCoinModal(client)}
-                      className="py-1.5 px-3.5 rounded-xl bg-[#121222] border border-white/10 hover:border-amber-500/40 text-gray-200 hover:text-amber-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-amber-500/40 text-gray-200 hover:text-amber-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                     >
                       <Coins className="w-3.5 h-3.5 text-amber-400" />
                       <span>Coins</span>
@@ -1000,7 +1137,7 @@ export default function AdminClientsList() {
                     <button
                       type="button"
                       onClick={() => handleOpenHistory(client)}
-                      className="py-1.5 px-3.5 rounded-xl bg-[#121222] border border-white/10 hover:border-teal-500/40 text-gray-200 hover:text-teal-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-teal-500/40 text-gray-200 hover:text-teal-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                     >
                       <Clock className="w-3.5 h-3.5 text-teal-400" />
                       <span>History</span>
@@ -1008,12 +1145,41 @@ export default function AdminClientsList() {
 
                     <button
                       type="button"
+                      disabled={Boolean(client.id) && busyActionClientId === client.id}
+                      onClick={() => requestToggleFreeze(client)}
+                      className={`py-1.5 px-3 rounded-xl bg-[#121222] border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer ${
+                        client.isWalletFrozen
+                          ? "border-emerald-500/30 text-emerald-300 hover:border-emerald-400"
+                          : "border-white/10 hover:border-cyan-500/40 text-gray-200 hover:text-cyan-300"
+                      }`}
+                    >
+                      {client.isWalletFrozen ? (
+                        <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Snowflake className="w-3.5 h-3.5 text-cyan-400" />
+                      )}
+                      <span>{client.isWalletFrozen ? "Unfreeze" : "Freeze"}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       disabled={Boolean(client.id) && togglingBanId === client.id}
                       onClick={() => requestToggleBan(client)}
-                      className="py-1.5 px-3.5 rounded-xl bg-[#121222] border border-white/10 hover:border-rose-500/40 text-gray-200 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-rose-500/40 text-gray-200 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Ban className="w-3.5 h-3.5 text-rose-400" />
                       <span>{isBanned ? "Unban" : "Ban"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={Boolean(client.id) && busyActionClientId === client.id}
+                      onClick={() => requestDeleteClient(client)}
+                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-red-500/50 text-gray-300 hover:text-red-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+                      title="Delete Client Account"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-red-400" />
+                      <span>Delete</span>
                     </button>
                   </div>
                 </div>
@@ -1110,15 +1276,25 @@ export default function AdminClientsList() {
                             className={`px-2.5 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 ${
                               isBanned
                                 ? "bg-[#240712] text-rose-400 border-rose-500/30"
+                                : client.isWalletFrozen
+                                ? "bg-[#071b24] text-cyan-300 border-cyan-500/30"
                                 : "bg-[#072412] text-emerald-400 border-emerald-500/30"
                             }`}
                           >
                             <span
                               className={`w-1.5 h-1.5 rounded-full ${
-                                isBanned ? "bg-rose-400" : "bg-emerald-400"
+                                isBanned
+                                  ? "bg-rose-400"
+                                  : client.isWalletFrozen
+                                  ? "bg-cyan-400"
+                                  : "bg-emerald-400"
                               }`}
                             />
-                            {isBanned ? "Banned" : "Active"}
+                            {isBanned
+                              ? "Banned"
+                              : client.isWalletFrozen
+                              ? "Frozen"
+                              : "Active"}
                           </span>
                         </td>
 
@@ -1127,7 +1303,7 @@ export default function AdminClientsList() {
                             <button
                               type="button"
                               onClick={() => handleOpenCoinModal(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-amber-400 border border-white/10 transition-colors"
+                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-amber-400 border border-white/10 transition-colors cursor-pointer"
                               title="Adjust Coins"
                               aria-label={`Adjust coins for ${client.nickname}`}
                             >
@@ -1137,11 +1313,30 @@ export default function AdminClientsList() {
                             <button
                               type="button"
                               onClick={() => handleOpenHistory(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-teal-400 border border-white/10 transition-colors"
+                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-teal-400 border border-white/10 transition-colors cursor-pointer"
                               title="Activity History"
                               aria-label={`View history for ${client.nickname}`}
                             >
                               <Clock className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={Boolean(client.id) && busyActionClientId === client.id}
+                              onClick={() => requestToggleFreeze(client)}
+                              className={`p-1.5 rounded-lg bg-[#121222] border border-white/10 transition-colors disabled:opacity-50 cursor-pointer ${
+                                client.isWalletFrozen
+                                  ? "hover:bg-emerald-950/30 text-emerald-400"
+                                  : "hover:bg-cyan-950/30 text-cyan-400"
+                              }`}
+                              title={client.isWalletFrozen ? "Unfreeze Wallet" : "Freeze Wallet"}
+                              aria-label={`${client.isWalletFrozen ? "Unfreeze" : "Freeze"} wallet for ${client.nickname}`}
+                            >
+                              {client.isWalletFrozen ? (
+                                <Unlock className="w-4 h-4" />
+                              ) : (
+                                <Snowflake className="w-4 h-4" />
+                              )}
                             </button>
 
                             <button
@@ -1154,6 +1349,17 @@ export default function AdminClientsList() {
                             >
                               <Ban className="w-4 h-4" />
                             </button>
+
+                            <button
+                              type="button"
+                              disabled={Boolean(client.id) && busyActionClientId === client.id}
+                              onClick={() => requestDeleteClient(client)}
+                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-red-950/40 text-red-400 border border-white/10 transition-colors disabled:opacity-50 cursor-pointer"
+                              title="Delete Client"
+                              aria-label={`Delete ${client.nickname}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1161,6 +1367,34 @@ export default function AdminClientsList() {
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {pagination.totalPages > 1 && (
+          <div className="p-4 rounded-2xl bg-[#090918] border border-[#232338] flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-gray-300">
+            <span>
+              Page {pagination.page} of {pagination.totalPages} ({pagination.total.toLocaleString()} matching clients)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1 || isLoadingClients}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+              <button
+                type="button"
+                disabled={!pagination.hasMore || isLoadingClients}
+                onClick={() => setPage((p) => p + 1)}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
         )}
@@ -1814,6 +2048,12 @@ export default function AdminClientsList() {
               <h3 id="client-confirm-title" className="text-base font-bold text-white">
                 {confirmAction.type === "zeroCoins"
                   ? "Confirm Zeroing Coin Balance"
+                  : confirmAction.type === "freeze"
+                  ? "Confirm Freeze Client Wallet"
+                  : confirmAction.type === "unfreeze"
+                  ? "Confirm Unfreeze Client Wallet"
+                  : confirmAction.type === "delete"
+                  ? "Confirm Delete Client Account"
                   : confirmAction.client?.isBanned
                   ? "Confirm Unban User"
                   : "Confirm Ban User"}
@@ -1829,6 +2069,23 @@ export default function AdminClientsList() {
                     {formatNumber(confirmAction.client?.coinBalance)} coins
                   </span>{" "}
                   to <span className="font-mono font-bold text-rose-300">0 coins</span>?
+                </>
+              ) : confirmAction.type === "freeze" ? (
+                <>
+                  Freeze the coin wallet for{" "}
+                  <span className="font-bold text-white">{getClientName(confirmAction.client)}</span>{" "}
+                  ({formatNumber(confirmAction.client?.coinBalance)} coins)? They will be unable to spend coins or start calls until unfrozen.
+                </>
+              ) : confirmAction.type === "unfreeze" ? (
+                <>
+                  Unfreeze and restore wallet spending access for{" "}
+                  <span className="font-bold text-white">{getClientName(confirmAction.client)}</span>?
+                </>
+              ) : confirmAction.type === "delete" ? (
+                <>
+                  Soft-delete and permanently deactivate{" "}
+                  <span className="font-bold text-white">{getClientName(confirmAction.client)}</span>{" "}
+                  (<span className="font-mono">{confirmAction.client?.displayId}</span>)? Their active sessions will be terminated and they will be removed from the registry.
                 </>
               ) : confirmAction.client?.isBanned ? (
                 <>
@@ -1855,13 +2112,22 @@ export default function AdminClientsList() {
                 type="button"
                 onClick={handleConfirmAction}
                 className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer ${
-                  confirmAction.type === "ban" && confirmAction.client?.isBanned
+                  (confirmAction.type === "ban" && confirmAction.client?.isBanned) ||
+                  confirmAction.type === "unfreeze"
                     ? "bg-emerald-600 hover:bg-emerald-500"
+                    : confirmAction.type === "freeze"
+                    ? "bg-cyan-600 hover:bg-cyan-500"
                     : "bg-rose-600 hover:bg-rose-500"
                 }`}
               >
                 {confirmAction.type === "zeroCoins"
                   ? "Set Balance to 0"
+                  : confirmAction.type === "freeze"
+                  ? "Freeze Wallet"
+                  : confirmAction.type === "unfreeze"
+                  ? "Unfreeze Wallet"
+                  : confirmAction.type === "delete"
+                  ? "Yes, Delete Client"
                   : confirmAction.client?.isBanned
                   ? "Unban User"
                   : "Confirm Ban"}

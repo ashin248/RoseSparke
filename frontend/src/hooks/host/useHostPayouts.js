@@ -7,7 +7,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { triggerHaptic } from "../../utils/haptics";
 import { playCoinPurchaseSound } from "../../utils/soundEffects";
-import hostApi from "../../services/hostApi";
+import hostApi from "../../services/host/hostApi";
 import hostSocket from "../../services/host/hostSocket";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import {
@@ -52,6 +52,7 @@ export function useHostPayouts({
   const storeConfig = useRoseSparkeStore();
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [withdrawAmount, setWithdrawAmount] = useState("");
+  const [withdrawMethod, setWithdrawMethod] = useState("bank");
   const [withdrawError, setWithdrawError] = useState("");
   const [isSubmittingPayout, setIsSubmittingPayout] = useState(false);
   const [activePayoutRequest, setActivePayoutRequest] = useState(null);
@@ -62,6 +63,7 @@ export function useHostPayouts({
   const [autoPayoutsPaused, setAutoPayoutsPaused] = useState(false);
   const [autoPayoutsPausedReason, setAutoPayoutsPausedReason] = useState("");
   const [isLoadingPayouts, setIsLoadingPayouts] = useState(false);
+  const [isUnlinkingPayout, setIsUnlinkingPayout] = useState(false);
 
   const [showEditPayoutModal, setShowEditPayoutModal] = useState(false);
   const [payoutFormMethod, setPayoutFormMethod] = useState("upi");
@@ -113,39 +115,45 @@ export function useHostPayouts({
       }
   }, [storeConfig?.payoutMinAmount, storeConfig?.dailyAutoLimitINR]);
 
-  // Load Host payout history (and optionally balance/profile on post-withdrawal refresh)
-  const refreshHostPayouts = useCallback(async (hostId, { includeDashboard = false } = {}) => {
-    if (!hostId) return;
-    setIsLoadingPayouts(true);
-    try {
-      const [payoutsRes, dashRes] = await Promise.all([
-        hostApi.getPayouts(hostId).catch(() => null),
-        includeDashboard ? hostApi.getHostDashboard(hostId).catch(() => null) : Promise.resolve(null),
-      ]);
+  // Load Host payout history (and optionally live Cashfree sync + balance/profile refresh)
+  const refreshHostPayouts = useCallback(
+    async (hostId, { includeDashboard = false, sync = false } = {}) => {
+      if (!hostId) return;
+      setIsLoadingPayouts(true);
+      try {
+        const [payoutsRes, dashRes] = await Promise.all([
+          hostApi.getPayouts(hostId, { sync }).catch(() => null),
+          includeDashboard
+            ? hostApi.getHostDashboard(hostId).catch(() => null)
+            : Promise.resolve(null),
+        ]);
 
-      if (payoutsRes?.success && Array.isArray(payoutsRes.payouts)) {
-        const formatted = payoutsRes.payouts.map(formatPayoutForCard).filter(Boolean);
-        setPayoutHistory(formatted);
-        setActivePayoutRequest(formatted.length > 0 ? formatted[0] : null);
-        if (Number.isFinite(Number(payoutsRes.payoutMinAmount))) {
-          setPayoutMinAmount(Number(payoutsRes.payoutMinAmount));
+        if (payoutsRes?.success && Array.isArray(payoutsRes.payouts)) {
+          const formatted = payoutsRes.payouts.map(formatPayoutForCard).filter(Boolean);
+          setPayoutHistory(formatted);
+          setActivePayoutRequest(formatted.length > 0 ? formatted[0] : null);
+          if (typeof payoutsRes.walletBalance === "number") {
+            syncHostBalanceRef.current?.(hostId, payoutsRes.walletBalance);
+          }
+          if (Number.isFinite(Number(payoutsRes.payoutMinAmount))) {
+            setPayoutMinAmount(Number(payoutsRes.payoutMinAmount));
+          }
+          if (Number.isFinite(Number(payoutsRes.dailyAutoLimitINR))) {
+            setDailyAutoLimitINR(Number(payoutsRes.dailyAutoLimitINR));
+          }
+          if (Number.isFinite(Number(payoutsRes.todayWithdrawnINR))) {
+            setTodayWithdrawnINR(Number(payoutsRes.todayWithdrawnINR));
+          }
+          setAutoPayoutsPaused(Boolean(payoutsRes.autoPayoutsPaused));
+          setAutoPayoutsPausedReason(String(payoutsRes.autoPayoutsPausedReason || ""));
+          if (payoutsRes.preferredPayoutMethod !== undefined) {
+            setCurrentHostRef.current?.((prev) =>
+              prev && String(prev.id) === String(hostId)
+                ? { ...prev, preferredPayoutMethod: payoutsRes.preferredPayoutMethod }
+                : prev
+            );
+          }
         }
-        if (Number.isFinite(Number(payoutsRes.dailyAutoLimitINR))) {
-          setDailyAutoLimitINR(Number(payoutsRes.dailyAutoLimitINR));
-        }
-        if (Number.isFinite(Number(payoutsRes.todayWithdrawnINR))) {
-          setTodayWithdrawnINR(Number(payoutsRes.todayWithdrawnINR));
-        }
-        setAutoPayoutsPaused(Boolean(payoutsRes.autoPayoutsPaused));
-        setAutoPayoutsPausedReason(String(payoutsRes.autoPayoutsPausedReason || ""));
-        if (payoutsRes.preferredPayoutMethod) {
-          setCurrentHostRef.current?.((prev) =>
-            prev && String(prev.id) === String(hostId)
-              ? { ...prev, preferredPayoutMethod: payoutsRes.preferredPayoutMethod }
-              : prev
-          );
-        }
-      }
 
       if (dashRes?.success && dashRes.host) {
         if (typeof dashRes.host.walletBalance === "number") {
@@ -214,6 +222,28 @@ export function useHostPayouts({
       unsubPayout();
     };
   }, [activeHost?.id, refreshHostPayouts]);
+
+  // Initialize chosen withdrawal destination whenever withdraw modal opens
+  useEffect(() => {
+    if (!showWithdrawModal || !activeHostRef.current) return;
+    const host = activeHostRef.current;
+    const hasBank = Boolean(String(host.bankAccount || "").trim());
+    const hasUpi = Boolean(
+      String(
+        host.upiId ||
+          (UPI_VPA_REGEX.test(String(host.gpayNumber || "").trim()) ? host.gpayNumber : "")
+      ).trim()
+    );
+    if (host.preferredPayoutMethod === "upi" && hasUpi) {
+      setWithdrawMethod("upi");
+    } else if (host.preferredPayoutMethod === "bank" && hasBank) {
+      setWithdrawMethod("bank");
+    } else if (hasBank) {
+      setWithdrawMethod("bank");
+    } else if (hasUpi) {
+      setWithdrawMethod("upi");
+    }
+  }, [showWithdrawModal]);
 
   // Sync payout form inputs only when the edit modal opens or activeHost.id changes
   useEffect(() => {
@@ -302,10 +332,16 @@ export function useHostPayouts({
       }
 
       triggerHaptic([20, 40]);
-      const preferUpi =
-        activeHost?.preferredPayoutMethod === "upi" && Boolean(upiVpa);
-      // Send strict "bank" or "upi" enum so backend resolves verified stored payout destination cleanly
-      const methodEnum = !preferUpi && bankAccount ? "bank" : "upi";
+      // Respect host's selected withdrawal method (Bank vs UPI) when both are linked
+      let methodEnum;
+      if (withdrawMethod === "upi" && upiVpa) {
+        methodEnum = "upi";
+      } else if (withdrawMethod === "bank" && bankAccount) {
+        methodEnum = "bank";
+      } else {
+        const preferUpi = activeHost?.preferredPayoutMethod === "upi" && Boolean(upiVpa);
+        methodEnum = !preferUpi && bankAccount ? "bank" : "upi";
+      }
 
       isSubmittingPayoutRef.current = true;
       setIsSubmittingPayout(true);
@@ -339,7 +375,52 @@ export function useHostPayouts({
         setIsSubmittingPayout(false);
       }
     },
-    [withdrawAmount, activeHost, hostWithdraw, payoutMinAmount, refreshHostPayouts]
+    [withdrawAmount, withdrawMethod, activeHost, hostWithdraw, payoutMinAmount, refreshHostPayouts]
+  );
+
+  // Unlink a saved Bank Account or UPI ID
+  const handleUnlinkPayoutMethod = useCallback(
+    async (method) => {
+      if (!updateHostProfile || !activeHost?.id || isUnlinkingPayout) {
+        return { success: false, message: "Unable to update payout details right now." };
+      }
+      const target = method === "bank" ? "bank" : "upi";
+      triggerHaptic(15);
+      setPayoutSaveError("");
+      setPayoutSaveSuccess(false);
+      setIsUnlinkingPayout(true);
+      try {
+        const res = await updateHostProfile(
+          activeHost.id,
+          target === "bank" ? { unlinkBank: true } : { unlinkUpi: true }
+        );
+        if (res?.success === false) {
+          setPayoutSaveError(res.message || `Failed to unlink ${target.toUpperCase()} details.`);
+          return res;
+        }
+        if (target === "bank") {
+          setEditBankAccount("");
+          setEditIfsc("");
+          setEditAccountName(activeHost?.name || "");
+        } else {
+          setEditGpayNumber("");
+        }
+        setPayoutSaveSuccess(true);
+        if (saveModalTimeoutRef.current) clearTimeout(saveModalTimeoutRef.current);
+        saveModalTimeoutRef.current = setTimeout(() => {
+          setPayoutSaveSuccess(false);
+          saveModalTimeoutRef.current = null;
+        }, 1800);
+        return { success: true };
+      } catch (err) {
+        const msg = err?.message || `Failed to unlink ${target.toUpperCase()} details.`;
+        setPayoutSaveError(msg);
+        return { success: false, message: msg };
+      } finally {
+        setIsUnlinkingPayout(false);
+      }
+    },
+    [activeHost?.id, activeHost?.name, updateHostProfile, isUnlinkingPayout]
   );
 
   // Save Updated Payout Details
@@ -446,9 +527,12 @@ export function useHostPayouts({
     setShowWithdrawModal,
     withdrawAmount,
     setWithdrawAmount,
+    withdrawMethod,
+    setWithdrawMethod,
     withdrawError,
     setWithdrawError,
     isSubmittingPayout,
+    isUnlinkingPayout,
     activePayoutRequest,
     setActivePayoutRequest,
     payoutHistory,
@@ -477,6 +561,7 @@ export function useHostPayouts({
     isSavingPayout,
     handleRequestPayoutSubmit,
     handleSavePayoutDetails,
+    handleUnlinkPayoutMethod,
   };
 }
 

@@ -26,9 +26,16 @@ import {
   Upload,
   RotateCcw,
   AlertCircle,
+  Ban,
+  ShieldCheck,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import { triggerHaptic } from "../../utils/haptics";
+import {
+  IFSC_REGEX,
+  BANK_ACCOUNT_REGEX,
+  UPI_VPA_REGEX,
+} from "../../utils/payoutValidation";
 import {
   playAdminSuccessSound,
   playAdminStepSound,
@@ -162,6 +169,12 @@ export default function AdminLadiesList() {
   const [editName, setEditName] = useState("");
   const [editAge, setEditAge] = useState("");
   const [editPhone, setEditPhone] = useState("");
+  const [editBio, setEditBio] = useState("");
+  const [editRatePerMinute, setEditRatePerMinute] = useState("");
+  const [editUpiId, setEditUpiId] = useState("");
+  const [editBankAccountName, setEditBankAccountName] = useState("");
+  const [editBankAccount, setEditBankAccount] = useState("");
+  const [editIfsc, setEditIfsc] = useState("");
   const [editPin, setEditPin] = useState("");
   const [showEditPin, setShowEditPin] = useState(false);
   const [editServiceType, setEditServiceType] = useState("both");
@@ -169,6 +182,9 @@ export default function AdminLadiesList() {
   const [editImage, setEditImage] = useState(DEFAULT_APP_AVATAR);
   const [isEditUploading, setIsEditUploading] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const [suspendingHost, setSuspendingHost] = useState(null);
+  const [isUpdatingSuspend, setIsUpdatingSuspend] = useState(false);
 
   const [deletingHost, setDeletingHost] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -256,6 +272,18 @@ export default function AdminLadiesList() {
         : String(host.age)
     );
     setEditPhone(host.phone || "");
+    setEditBio(host.bio || "");
+    setEditRatePerMinute(
+      host.ratePerMinute !== undefined && host.ratePerMinute !== null
+        ? String(host.ratePerMinute)
+        : ""
+    );
+    setEditUpiId(host.upiId || host.gpayNumber || "");
+    setEditBankAccountName(
+      host.bankDetails?.accountName || host.bankAccountName || ""
+    );
+    setEditBankAccount("");
+    setEditIfsc(host.bankDetails?.ifsc || host.ifsc || "");
 
     // Never read or display an existing stored PIN in the admin UI.
     // An empty value means "leave the current PIN unchanged".
@@ -323,16 +351,53 @@ export default function AdminLadiesList() {
       return;
     }
 
+    const cleanUpi = editUpiId.trim();
+    const cleanBankAcc = editBankAccount.trim();
+    const cleanIfsc = editIfsc.trim().toUpperCase();
+    const cleanBankHolder = editBankAccountName.trim();
+    const cleanBio = editBio.trim();
+    const rawRate = editRatePerMinute.trim();
+
+    if (rawRate !== "") {
+      const parsedRate = Number(rawRate);
+      if (!Number.isFinite(parsedRate) || parsedRate < 1 || parsedRate > 1000) {
+        showNotice("Custom rate must be between 1 and 1000 coins/min.", "error");
+        return;
+      }
+    }
+    if (cleanUpi && !UPI_VPA_REGEX.test(cleanUpi)) {
+      showNotice("Please enter a valid UPI ID (e.g., name@okaxis) or leave it blank.", "error");
+      return;
+    }
+    if (cleanBankAcc && !BANK_ACCOUNT_REGEX.test(cleanBankAcc)) {
+      showNotice("Bank account number must be 9 to 18 digits.", "error");
+      return;
+    }
+    if (cleanIfsc && !IFSC_REGEX.test(cleanIfsc)) {
+      showNotice("Invalid bank IFSC code (e.g., SBIN0001234).", "error");
+      return;
+    }
+    if (cleanBankAcc && !cleanIfsc) {
+      showNotice("Please provide the 11-character IFSC code alongside the Bank Account Number.", "error");
+      return;
+    }
+
     const resolvedPhoto = resolveAvatarSrc(editImage);
 
     const updatedProfile = {
       name: cleanName,
       age: parsedAge,
       phone: cleanPhone,
+      bio: cleanBio,
       image: resolvedPhoto,
       avatar: resolvedPhoto,
       serviceType: editServiceType,
       languages: editLanguages,
+      upiId: cleanUpi,
+      ...(rawRate !== "" ? { ratePerMinute: Number(rawRate) } : {}),
+      ...(cleanBankAcc ? { bankAccount: cleanBankAcc } : {}),
+      ...(cleanIfsc ? { ifsc: cleanIfsc } : {}),
+      ...(cleanBankHolder !== "" ? { bankAccountName: cleanBankHolder } : {}),
       ...(cleanPin ? { pin: cleanPin } : {}),
     };
 
@@ -390,6 +455,40 @@ export default function AdminLadiesList() {
       showNotice(error?.message || "Unable to remove this host.", "error");
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleConfirmSuspendToggle = async () => {
+    if (!suspendingHost || isUpdatingSuspend || typeof updateHostProfile !== "function") return;
+
+    const target = suspendingHost;
+    const isCurrentlySuspended = getHostStatus(target) === "suspended";
+    const nextStatus = isCurrentlySuspended ? "active" : "suspended";
+    setIsUpdatingSuspend(true);
+
+    try {
+      const res = await updateHostProfile(target.id, { status: nextStatus });
+      if (res?.success === false) {
+        throw new Error(
+          res?.message || res?.error || "Unable to update host suspension status."
+        );
+      }
+
+      playAdminSuccessSound();
+      triggerAdminHaptic("success");
+      showNotice(
+        isCurrentlySuspended
+          ? `Unsuspended ${target.name}. Host account is now active.`
+          : `Suspended ${target.name}. Host forced offline and sessions revoked.`,
+        "success"
+      );
+      setSuspendingHost(null);
+    } catch (error) {
+      playAdminErrorSound();
+      triggerAdminHaptic("error");
+      showNotice(error?.message || "Unable to update host suspension status.", "error");
+    } finally {
+      setIsUpdatingSuspend(false);
     }
   };
 
@@ -479,6 +578,10 @@ export default function AdminLadiesList() {
 
   const offlineCount = safeHosts.filter(
     (host) => getHostStatus(host) === "offline"
+  ).length;
+
+  const suspendedCount = safeHosts.filter(
+    (host) => getHostStatus(host) === "suspended"
   ).length;
 
   const dateWiseShifts = useMemo(() => {
@@ -714,6 +817,14 @@ export default function AdminLadiesList() {
               {offlineCount}
             </span>
           </div>
+
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#1a0a12] border border-rose-500/35 text-xs">
+            <Ban className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span className="text-rose-300 font-medium">Suspended:</span>
+            <span className="font-mono font-bold text-rose-300 text-sm">
+              {suspendedCount}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -763,6 +874,13 @@ export default function AdminLadiesList() {
                   count: offlineCount,
                   active: "bg-gray-800/60 border-white/20 text-gray-200",
                   countStyle: "bg-white/10 text-gray-400",
+                },
+                {
+                  value: "suspended",
+                  label: "Suspended",
+                  count: suspendedCount,
+                  active: "bg-rose-950/60 border-rose-500/40 text-rose-300",
+                  countStyle: "bg-rose-500/20 text-rose-300",
                 },
               ].map((filter) => (
                 <button
@@ -884,6 +1002,8 @@ export default function AdminLadiesList() {
                             ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
                             : status === "busy"
                             ? "bg-amber-400 shadow-[0_0_8px_#fbbf24]"
+                            : status === "suspended"
+                            ? "bg-rose-500 shadow-[0_0_8px_#f43f5e]"
                             : "bg-gray-500"
                         }`}
                         title={
@@ -891,6 +1011,8 @@ export default function AdminLadiesList() {
                             ? "Available"
                             : status === "busy"
                             ? "Line Busy"
+                            : status === "suspended"
+                            ? "Suspended"
                             : "Offline"
                         }
                       />
@@ -918,6 +1040,8 @@ export default function AdminLadiesList() {
                               ? "text-emerald-400"
                               : status === "busy"
                               ? "text-amber-400"
+                              : status === "suspended"
+                              ? "text-rose-400"
                               : "text-gray-400"
                           }`}
                         >
@@ -925,6 +1049,8 @@ export default function AdminLadiesList() {
                             ? "Available"
                             : status === "busy"
                             ? "Line Busy"
+                            : status === "suspended"
+                            ? "Suspended"
                             : "Offline"}
                         </span>
                       </div>
@@ -1012,7 +1138,7 @@ export default function AdminLadiesList() {
                     <button
                       type="button"
                       onClick={() => handleOpenEdit(host)}
-                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                       title="Edit Profile"
                     >
                       <Edit3 className="w-3.5 h-3.5 shrink-0" />
@@ -1022,10 +1148,31 @@ export default function AdminLadiesList() {
                     <button
                       type="button"
                       onClick={() => {
+                        triggerHaptic(12);
+                        setSuspendingHost(host);
+                      }}
+                      className={`py-1.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        status === "suspended"
+                          ? "border-emerald-500/35 bg-emerald-950/25 hover:bg-emerald-950/40 text-emerald-300"
+                          : "border-orange-500/30 bg-orange-950/20 hover:bg-orange-950/40 text-orange-300"
+                      }`}
+                      title={status === "suspended" ? "Unsuspend Host" : "Suspend Host"}
+                    >
+                      {status === "suspended" ? (
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Ban className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{status === "suspended" ? "Unsuspend" : "Suspend"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
                         triggerHaptic(15);
                         setDeletingHost(host);
                       }}
-                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-rose-950/30 hover:border-rose-500/30 text-gray-300 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-rose-950/30 hover:border-rose-500/30 text-gray-300 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                       title="Remove Host"
                     >
                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
@@ -1154,7 +1301,7 @@ export default function AdminLadiesList() {
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(host)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white border border-white/10 transition-colors"
+                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white border border-white/10 transition-colors cursor-pointer"
                               title="Edit Host"
                               aria-label={`Edit ${host.name || "host"}`}
                             >
@@ -1164,10 +1311,37 @@ export default function AdminLadiesList() {
                             <button
                               type="button"
                               onClick={() => {
+                                triggerHaptic(12);
+                                setSuspendingHost(host);
+                              }}
+                              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                getHostStatus(host) === "suspended"
+                                  ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35"
+                                  : "bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border-orange-500/30"
+                              }`}
+                              title={
+                                getHostStatus(host) === "suspended"
+                                  ? "Unsuspend Host"
+                                  : "Suspend Host"
+                              }
+                              aria-label={`${
+                                getHostStatus(host) === "suspended" ? "Unsuspend" : "Suspend"
+                              } ${host.name || "host"}`}
+                            >
+                              {getHostStatus(host) === "suspended" ? (
+                                <ShieldCheck className="w-4 h-4" />
+                              ) : (
+                                <Ban className="w-4 h-4" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
                                 triggerHaptic(15);
                                 setDeletingHost(host);
                               }}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-rose-950/30 text-gray-300 hover:text-rose-400 border border-white/10 transition-colors"
+                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-rose-950/30 text-gray-300 hover:text-rose-400 border border-white/10 transition-colors cursor-pointer"
                               title="Delete Host"
                               aria-label={`Delete ${host.name || "host"}`}
                             >
@@ -1534,6 +1708,125 @@ export default function AdminLadiesList() {
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="edit-host-rate"
+                    className="block text-xs font-semibold text-gray-300 mb-1"
+                  >
+                    Custom Rate (Coins/Min)
+                  </label>
+                  <input
+                    id="edit-host-rate"
+                    type="number"
+                    min={1}
+                    max={1000}
+                    placeholder="Default platform rate"
+                    value={editRatePerMinute}
+                    onChange={(event) => setEditRatePerMinute(event.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#030308] border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="edit-host-upi"
+                    className="block text-xs font-semibold text-gray-300 mb-1"
+                  >
+                    UPI ID (GPay / PhonePe)
+                  </label>
+                  <input
+                    id="edit-host-upi"
+                    type="text"
+                    placeholder="e.g., host@okaxis"
+                    value={editUpiId}
+                    onChange={(event) => setEditUpiId(event.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#030308] border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-host-bio"
+                  className="block text-xs font-semibold text-gray-300 mb-1"
+                >
+                  Bio / Tagline
+                </label>
+                <textarea
+                  id="edit-host-bio"
+                  rows={2}
+                  maxLength={500}
+                  placeholder="Short introduction shown to callers"
+                  value={editBio}
+                  onChange={(event) => setEditBio(event.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl bg-[#030308] border border-white/10 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 resize-none"
+                />
+              </div>
+
+              <div className="p-3 rounded-2xl bg-[#060612] border border-white/10 space-y-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-purple-300 block">
+                  Bank Payout Account (Optional)
+                </span>
+                <div>
+                  <label
+                    htmlFor="edit-host-bank-name"
+                    className="block text-[11px] font-semibold text-gray-300 mb-1"
+                  >
+                    Account Holder Legal Name
+                  </label>
+                  <input
+                    id="edit-host-bank-name"
+                    type="text"
+                    maxLength={120}
+                    placeholder="Full name as on bank passbook"
+                    value={editBankAccountName}
+                    onChange={(event) => setEditBankAccountName(event.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#030308] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="edit-host-bank-acc"
+                      className="block text-[11px] font-semibold text-gray-300 mb-1"
+                    >
+                      Bank Account No.
+                    </label>
+                    <input
+                      id="edit-host-bank-acc"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      placeholder={
+                        editingHost?.bankDetails?.accountNumber
+                          ? `Keep (${editingHost.bankDetails.accountNumber})`
+                          : "9-18 digit account no."
+                      }
+                      value={editBankAccount}
+                      onChange={(event) => setEditBankAccount(event.target.value.replace(/\D/g, "").slice(0, 18))}
+                      className="w-full px-3 py-2 rounded-xl bg-[#030308] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-host-ifsc"
+                      className="block text-[11px] font-semibold text-gray-300 mb-1"
+                    >
+                      IFSC Code
+                    </label>
+                    <input
+                      id="edit-host-ifsc"
+                      type="text"
+                      maxLength={11}
+                      placeholder="SBIN0001234"
+                      value={editIfsc}
+                      onChange={(event) => setEditIfsc(event.target.value.toUpperCase())}
+                      className="w-full px-3 py-2 rounded-xl bg-[#030308] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono uppercase"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label
@@ -1639,6 +1932,80 @@ export default function AdminLadiesList() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {suspendingHost && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (!isUpdatingSuspend && event.target === event.currentTarget) {
+              setSuspendingHost(null);
+            }
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="suspend-host-title"
+            className="w-full max-w-sm rounded-3xl bg-[#0c0c1e] border border-orange-500/40 p-6 shadow-2xl text-center space-y-4"
+          >
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center text-orange-400">
+              {getHostStatus(suspendingHost) === "suspended" ? (
+                <ShieldCheck className="w-6 h-6 text-emerald-400" />
+              ) : (
+                <Ban className="w-6 h-6 text-orange-400" />
+              )}
+            </div>
+
+            <div>
+              <h3 id="suspend-host-title" className="text-base font-bold text-white">
+                {getHostStatus(suspendingHost) === "suspended"
+                  ? "Unsuspend Host?"
+                  : "Suspend Host?"}
+              </h3>
+              <p className="text-xs text-gray-400 mt-1 leading-relaxed">
+                {getHostStatus(suspendingHost) === "suspended" ? (
+                  <>
+                    Reactivate <span className="font-bold text-white">{suspendingHost.name}</span>{" "}
+                    so they can log back into the Host Workstation and accept calls?
+                  </>
+                ) : (
+                  <>
+                    Suspend <span className="font-bold text-white">{suspendingHost.name}</span>?
+                    They will immediately be forced offline, disconnected from active sockets, and blocked from logging in or withdrawing until unsuspended.
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isUpdatingSuspend}
+                onClick={() => setSuspendingHost(null)}
+                className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isUpdatingSuspend}
+                onClick={handleConfirmSuspendToggle}
+                className={`py-2.5 px-4 rounded-xl text-white font-bold text-xs disabled:opacity-50 cursor-pointer ${
+                  getHostStatus(suspendingHost) === "suspended"
+                    ? "bg-emerald-600 hover:bg-emerald-500"
+                    : "bg-orange-600 hover:bg-orange-500"
+                }`}
+              >
+                {isUpdatingSuspend
+                  ? "Updating..."
+                  : getHostStatus(suspendingHost) === "suspended"
+                  ? "Yes, Unsuspend"
+                  : "Yes, Suspend"}
+              </button>
+            </div>
           </div>
         </div>
       )}

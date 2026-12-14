@@ -218,11 +218,31 @@ export function sanitizeSocketAvatarUrl(value) {
     : "";
 }
 
+const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
+const REPEATED_TEN_DIGITS_REGEX = /^(\d)\1{9}$/;
+
 /**
  * Extracts numeric digits from a phone string.
  */
 export function normalizePhoneDigits(phone) {
   return String(phone || "").replace(/\D/g, "");
+}
+
+/**
+ * Normalizes and strictly validates a 10-digit Indian mobile number (starting with 6–9),
+ * stripping optional +91 or leading 0 and rejecting dummy repeated digits (e.g. 9999999999).
+ * Returns the canonical 10-digit string or null if invalid.
+ */
+export function normalizeIndianMobileNumber(phone) {
+  let digits = normalizePhoneDigits(phone);
+  if (digits.length === 12 && digits.startsWith("91")) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  if (!INDIAN_MOBILE_REGEX.test(digits)) return null;
+  if (REPEATED_TEN_DIGITS_REGEX.test(digits)) return null;
+  return digits;
 }
 
 /**

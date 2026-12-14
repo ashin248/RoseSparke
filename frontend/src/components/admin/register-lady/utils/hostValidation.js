@@ -36,6 +36,7 @@ export function validateHostRegistration({
   selectedLanguages,
   pin,
   gpayNumber,
+  bankAccountName,
   bankAccount,
   ifsc,
 }) {
@@ -63,8 +64,16 @@ export function validateHostRegistration({
   }
 
   const cleanUpi = String(gpayNumber || "").trim();
+  const cleanBankName = String(bankAccountName || "").trim();
   const cleanBank = String(bankAccount || "").trim();
   const cleanIfsc = String(ifsc || "").trim().toUpperCase();
+
+  if (cleanBank && cleanBankName && cleanBankName.length < 2) {
+    return {
+      isValid: false,
+      error: "Account holder legal name must be at least 2 characters.",
+    };
+  }
 
   if (cleanUpi && !UPI_VPA_REGEX.test(cleanUpi)) {
     return {

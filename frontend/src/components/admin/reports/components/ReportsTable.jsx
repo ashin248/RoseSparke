@@ -11,6 +11,8 @@ export default function ReportsTable({
   onFreezeWallet,
   onUnfreezeWallet,
   onResolveReport,
+  onDismissReport,
+  onWarnReport,
   onExportDossier,
   onInspectIncident,
 }) {
@@ -22,9 +24,9 @@ export default function ReportsTable({
           <thead className="bg-[#05050f]/80 text-[11px] font-mono text-gray-400 uppercase tracking-wider border-b border-white/10">
             <tr>
               <th className="py-3.5 px-4">Status &amp; Priority</th>
-              <th className="py-3.5 px-4">Reporting Host</th>
-              <th className="py-3.5 px-4">Offending Caller / Account</th>
-              <th className="py-3.5 px-4">Incident Meta &amp; Duration</th>
+              <th className="py-3.5 px-4">Reporter / Complainant</th>
+              <th className="py-3.5 px-4">Reported Party / Account</th>
+              <th className="py-3.5 px-4">Incident Meta &amp; Source</th>
               <th className="py-3.5 px-4">Violation Reason &amp; Notes</th>
               <th className="py-3.5 px-4 text-right">Moderation Actions</th>
             </tr>
@@ -44,6 +46,8 @@ export default function ReportsTable({
                 onFreezeWallet={onFreezeWallet}
                 onUnfreezeWallet={onUnfreezeWallet}
                 onResolveReport={onResolveReport}
+                onDismissReport={onDismissReport}
+                onWarnReport={onWarnReport}
                 onExportDossier={onExportDossier}
                 onInspectIncident={onInspectIncident}
               />

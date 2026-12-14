@@ -1,4 +1,3 @@
-
 import React, { useState } from "react";
 import {
   Clock,
@@ -8,7 +7,7 @@ import {
   Phone,
   Video,
 } from "lucide-react";
-import { useRoseSparkeStore } from "../context/RoseSparkeStore";
+import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 
 export default function CallTimingSection() {
   const { callTimingTable, hourlyRevenueSplitTable } = useRoseSparkeStore();

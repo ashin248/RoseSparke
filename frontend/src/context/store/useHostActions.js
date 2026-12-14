@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import hostApi from "../../services/hostApi";
+import hostApi from "../../services/host/hostApi";
 import adminApi, { adminTokenStorage } from "../../services/adminApi";
 import socketService from "../../services/socketService";
 import { clearIceConfigCache } from "../../services/webrtcService";
@@ -40,7 +40,9 @@ export function useHostActions({
   // Real-time synchronization of Host Presence & Service Preference via Socket.io
   useEffect(() => {
     const pathname =
-      typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
+      typeof window !== "undefined"
+        ? window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/"
+        : "";
     const isAuthOrLegalOnly = [
       "/auth",
       "/login",
@@ -48,6 +50,12 @@ export function useHostActions({
       "/host/login",
       "/host/join",
       "/admin/login",
+      "/welcome",
+      "/about",
+      "/contact",
+      "/refund-policy",
+      "/faq",
+      "/help",
       "/terms",
       "/privacy",
       "/grievance",
@@ -84,11 +92,27 @@ export function useHostActions({
         const index = prev.findIndex((h) => String(h.id) === hid);
         if (index >= 0) {
           const updated = [...prev];
+          const incomingAvatarRaw =
+            typeof data.image === "string" && data.image.trim()
+              ? data.image.trim()
+              : typeof data.avatar === "string" && data.avatar.trim()
+              ? data.avatar.trim()
+              : "";
+          const resolvedIncomingAvatar = incomingAvatarRaw
+            ? resolveAvatarSrc(incomingAvatarRaw)
+            : null;
           updated[index] = {
             ...updated[index],
+            ...(typeof data.name === "string" && data.name.trim() ? { name: data.name.trim() } : {}),
+            ...(Number.isFinite(Number(data.age)) ? { age: Number(data.age) } : {}),
+            ...(typeof data.bio === "string" ? { bio: data.bio } : {}),
+            ...(Array.isArray(data.languages) ? { languages: data.languages } : {}),
             ...(hasOnlineField ? { online: isOnline, isOnline: isOnline } : {}),
             ...(isBusy !== undefined ? { isBusy } : {}),
             ...(hostStatus ? { status: hostStatus } : {}),
+            ...(resolvedIncomingAvatar
+              ? { image: resolvedIncomingAvatar, avatar: resolvedIncomingAvatar }
+              : {}),
             ...(servicePref
               ? { servicePreference: servicePref, serviceType: data.serviceType || "both" }
               : {}),
@@ -421,6 +445,18 @@ export function useHostActions({
         }
 
         const safeLocalFields = stripHostSecrets(normalized);
+        delete safeLocalFields.unlinkBank;
+        delete safeLocalFields.unlinkUpi;
+        if (normalized.unlinkBank) {
+          safeLocalFields.bankAccount = "";
+          safeLocalFields.bankAccountLast4 = "";
+          safeLocalFields.bankAccountName = "";
+          safeLocalFields.ifsc = "";
+        }
+        if (normalized.unlinkUpi) {
+          safeLocalFields.upiId = "";
+          safeLocalFields.gpayNumber = "";
+        }
         if (
           typeof safeLocalFields.bankAccount === "string" &&
           safeLocalFields.bankAccount.trim() &&
@@ -433,6 +469,11 @@ export function useHostActions({
         const serverHostPatch =
           res?.host && typeof res.host === "object"
             ? stripHostSecrets({
+                ...(res.host.name !== undefined ? { name: res.host.name } : {}),
+                ...(res.host.age !== undefined ? { age: res.host.age } : {}),
+                ...(res.host.bio !== undefined ? { bio: res.host.bio } : {}),
+                ...(res.host.email !== undefined ? { email: res.host.email } : {}),
+                ...(Array.isArray(res.host.languages) ? { languages: res.host.languages } : {}),
                 ...(res.host.bankAccount !== undefined ? { bankAccount: res.host.bankAccount } : {}),
                 ...(res.host.bankAccountLast4 !== undefined ? { bankAccountLast4: res.host.bankAccountLast4 } : {}),
                 ...(res.host.bankAccountName !== undefined ? { bankAccountName: res.host.bankAccountName } : {}),
@@ -462,7 +503,7 @@ export function useHostActions({
             : prev
         );
 
-        return { success: true };
+        return { success: true, host: res?.host };
       } catch (err) {
         return {
           success: false,

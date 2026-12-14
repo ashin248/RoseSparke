@@ -33,7 +33,22 @@ import {
   updateAdminPayoutSettingsController,
   adminWithdraw,
   triggerAdminPayout,
+  retryAdminPayout,
 } from "../controllers/adminController.js";
+import {
+  getAdminOrders,
+  refundAdminOrder,
+  replyToGrievance,
+  getPlatformSettings,
+  updatePlatformSettings,
+  getAuditLogs,
+  getLiveCalls,
+  disconnectLiveCall,
+  getAdminRewards,
+  exportPayoutsCsv,
+  exportGstOrdersCsv,
+  exportTdsReportCsv,
+} from "../controllers/adminOpsController.js";
 import { requireAdmin } from "../middlewares/adminMiddleware.js";
 import {
   adminLoginLimiter,
@@ -65,6 +80,7 @@ router.get("/payouts", requireAdmin, getAdminPayouts);
 router.post("/payouts/sync-processing", requireAdmin, financialActionLimiter, syncAllProcessingPayouts);
 router.post("/payouts/:payoutId/sync", requireAdmin, financialActionLimiter, syncAdminPayoutStatus);
 router.post("/payouts/:payoutId/trigger", requireAdmin, financialActionLimiter, triggerAdminPayout);
+router.post("/payouts/:payoutId/retry", requireAdmin, financialActionLimiter, retryAdminPayout);
 router.put("/payouts/:payoutId", requireAdmin, financialActionLimiter, updatePayoutStatus);
 
 // 5. Host Onboarding / Lady Registration (Protected by requireAdmin)
@@ -88,9 +104,31 @@ router.delete("/clients/:userId", requireAdmin, accountActionLimiter, deleteClie
 router.get("/clients/:userId/identity", requireAdmin, accountActionLimiter, getClientIdentity);
 router.get("/clients/:userId/audit-trail", requireAdmin, accountActionLimiter, getUserAuditTrail);
 
-// 8. Abuse Reports & Moderation (Protected by requireAdmin)
+// 8. Abuse Reports, Grievances & Moderation (Protected by requireAdmin)
 router.get("/reports", requireAdmin, getReports);
 router.put("/reports/:reportId", requireAdmin, resolveReport);
 router.put("/reports/:reportId/warn", requireAdmin, warnReport);
+router.post("/grievances/:reportId/reply", requireAdmin, accountActionLimiter, replyToGrievance);
+
+// 9. Payment Orders & Cashfree PG Refunds (Protected by requireAdmin)
+router.get("/orders", requireAdmin, getAdminOrders);
+router.post("/orders/:orderId/refund", requireAdmin, financialActionLimiter, refundAdminOrder);
+
+// 10. Dynamic Platform Settings (Protected by requireAdmin)
+router.get("/settings", requireAdmin, getPlatformSettings);
+router.put("/settings", requireAdmin, financialActionLimiter, updatePlatformSettings);
+
+// 11. Global Audit Logs Viewer (Protected by requireAdmin)
+router.get("/audit-logs", requireAdmin, getAuditLogs);
+
+// 12. Live Calls Monitor, Emergency Disconnect & Scratch Cards Audit (Protected by requireAdmin)
+router.get("/live-calls", requireAdmin, getLiveCalls);
+router.post("/live-calls/:callId/disconnect", requireAdmin, accountActionLimiter, disconnectLiveCall);
+router.get("/rewards", requireAdmin, getAdminRewards);
+
+// 13. Compliance & Accounting CSV Exports (Protected by requireAdmin)
+router.get("/exports/payouts.csv", requireAdmin, exportPayoutsCsv);
+router.get("/exports/gst-orders.csv", requireAdmin, exportGstOrdersCsv);
+router.get("/exports/tds-report.csv", requireAdmin, exportTdsReportCsv);
 
 export default router;

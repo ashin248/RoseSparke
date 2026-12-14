@@ -19,6 +19,12 @@ export const DEFAULT_STUN_SERVERS = [
 
 const turnCache = new Map();
 let warnedStaticTurnInProd = false;
+let warnedMissingTurnInProd = false;
+
+export function resetTurnWarningsForTests() {
+  warnedStaticTurnInProd = false;
+  warnedMissingTurnInProd = false;
+}
 
 function redactSecretsFromMessage(err) {
   return String(err?.message || err || "Unknown error").replace(
@@ -109,6 +115,14 @@ export async function resolveIceServers({ userId } = {}) {
   const provider = detectActiveProvider();
 
   if (provider === "stun-only") {
+    if (process.env.NODE_ENV === "production" && !warnedMissingTurnInProd) {
+      warnedMissingTurnInProd = true;
+      console.warn(
+        "⚠️ [WebRTC TURN Warning] NODE_ENV=production is running WITHOUT TURN credentials (falling back to STUN-only). " +
+          "Audio/Video calls will fail on symmetric NAT / Indian 4G/5G CGNAT networks (Jio/Airtel/Vi). " +
+          "Configure CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN or METERED_TURN_DOMAIN + METERED_TURN_API_KEY."
+      );
+    }
     return stunOnlyResult(ttlSeconds);
   }
 
@@ -309,12 +323,52 @@ export function getTurnProviderStatus() {
   };
 }
 
+/**
+ * Logs WebRTC TURN relay configuration health at server startup.
+ * Emits a prominent production warning if no TURN provider (Cloudflare/Metered/Coturn) is configured.
+ */
+export function logTurnStartupStatus() {
+  const status = getTurnProviderStatus();
+  const isProd = process.env.NODE_ENV === "production";
+
+  if (!status.hasTurn) {
+    if (isProd) {
+      warnedMissingTurnInProd = true;
+      console.warn(
+        "⚠️ [WebRTC TURN WARNING] NODE_ENV=production started WITHOUT a TURN relay (STUN-only fallback active)!\n" +
+          "   Live Audio/Video calls WILL fail for users behind mobile CGNAT (Jio/Airtel/Vi) or strict firewalls.\n" +
+          "   Configure CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN (or METERED_TURN_DOMAIN + METERED_TURN_API_KEY / COTURN_URLS + COTURN_SHARED_SECRET)."
+      );
+    } else {
+      console.log(
+        "🌐 WebRTC ICE: STUN-only mode (development). Configure Cloudflare or Metered TURN before production launch."
+      );
+    }
+    return status;
+  }
+
+  if (isProd && status.provider === "static") {
+    warnedStaticTurnInProd = true;
+    console.warn(
+      "⚠️ [WebRTC TURN Warning] Static TURN credentials are active in production. Prefer short-lived ephemeral TURN (Cloudflare, Metered, or Coturn HMAC)."
+    );
+  } else {
+    console.log(
+      `🌐 WebRTC TURN relay active (provider: ${status.provider}, iceTransportPolicy: ${status.iceTransportPolicy})`
+    );
+  }
+
+  return status;
+}
+
 export default {
   DEFAULT_STUN_SERVERS,
   clearTurnCache,
+  resetTurnWarningsForTests,
   getTurnTtlSeconds,
   getIceTransportPolicy,
   detectActiveProvider,
   resolveIceServers,
   getTurnProviderStatus,
+  logTurnStartupStatus,
 };

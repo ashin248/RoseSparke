@@ -1,5 +1,6 @@
+import crypto from "crypto";
 import {
-  rechargePackages,
+  getRechargePackages,
   buildCallPricing,
   getSplitConfig,
   getMaxSecondsForCoins,
@@ -7,10 +8,13 @@ import {
   calculateNetAmountSplit,
   round2,
 } from "../config/pricing.js";
+import { getRuntimePlatformConfig } from "../config/runtimePlatformConfig.js";
 import {
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
 } from "../config/cashfreePayout.js";
+import { verifyToken } from "../utils/tokenGenerator.js";
+import { verifyAdminTokenAgainstDb } from "../middlewares/adminMiddleware.js";
 
 const PACK_ICON_META = {
   1: { iconType: "single" },
@@ -67,19 +71,97 @@ const formatRupeeValue = (amount) => {
   return Number.isInteger(n) ? `₹${n}` : `₹${n.toFixed(2)}`;
 };
 
-export const buildPublicPricingConfig = () => {
-  const splitConfig = getSplitConfig();
-  const audioRefBreakdown = calculatePaymentNetBreakdown(500);
-  const audioRefSplit = calculateNetAmountSplit(audioRefBreakdown.netAmountINR, {
-    gatewayFeeShareINR: audioRefBreakdown.gatewayFeeINR,
-  });
-  const videoRefBreakdown = calculatePaymentNetBreakdown(840);
-  const videoRefSplit = calculateNetAmountSplit(videoRefBreakdown.netAmountINR, {
-    gatewayFeeShareINR: videoRefBreakdown.gatewayFeeINR,
-  });
+const timingSafeStringEqual = (provided, expected) => {
+  if (
+    typeof provided !== "string" ||
+    typeof expected !== "string" ||
+    !provided ||
+    !expected
+  ) {
+    return false;
+  }
+  const hashA = crypto.createHash("sha256").update(provided).digest();
+  const hashB = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+};
+
+const extractBearerToken = (req) => {
+  const authHeader = req?.headers?.authorization;
+  if (typeof authHeader === "string" && /^Bearer\s+/i.test(authHeader.trim())) {
+    return authHeader.trim().slice(7).trim();
+  }
+  return null;
+};
+
+/**
+ * Optional fail-closed Admin verifier for GET /api/config/pricing.
+ * Returns true ONLY when the requester presents a valid ADMIN_API_KEY or a DB-verified Admin JWT.
+ * Never throws or blocks unauthenticated callers.
+ */
+async function isAuthenticatedAdminRequest(req) {
+  try {
+    const providedAdminKey = req?.headers?.["x-admin-key"];
+    const configuredAdminKey = String(process.env.ADMIN_API_KEY || "").trim();
+    if (
+      providedAdminKey &&
+      configuredAdminKey &&
+      timingSafeStringEqual(String(providedAdminKey), configuredAdminKey)
+    ) {
+      return true;
+    }
+
+    const candidates = [
+      extractBearerToken(req),
+      req?.cookies?.rosesparke_admin_token,
+      req?.cookies?.rosesparke_token,
+    ].filter((t, idx, arr) => Boolean(t) && arr.indexOf(t) === idx);
+
+    for (const token of candidates) {
+      const decoded = verifyToken(token);
+      if (decoded?.role === "admin") {
+        const verified = await verifyAdminTokenAgainstDb(decoded);
+        if (verified?.ok) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Fail closed to public-only config on any verification error
+  }
+  return false;
+}
+
+/**
+ * Public-safe subset of callPricing (excludes internal Admin commission %, Host share %,
+ * Rewards pool %, Cashfree gateway fee %, and per-minute split breakdown).
+ */
+const buildPublicCallPricing = (fullCallPricing) => ({
+  billingMode: fullCallPricing.billingMode,
+  audioCoinsPerMinute: fullCallPricing.audioCoinsPerMinute,
+  videoCoinsPerMinute: fullCallPricing.videoCoinsPerMinute,
+  audioCoinsPerSecond: fullCallPricing.audioCoinsPerSecond,
+  videoCoinsPerSecond: fullCallPricing.videoCoinsPerSecond,
+  audioMinCoinsToStart: fullCallPricing.audioMinCoinsToStart,
+  videoMinCoinsToStart: fullCallPricing.videoMinCoinsToStart,
+  audioMinStartCoins: fullCallPricing.audioMinStartCoins,
+  videoMinStartCoins: fullCallPricing.videoMinStartCoins,
+  audio3MinCoins: fullCallPricing.audio3MinCoins,
+  video3MinCoins: fullCallPricing.video3MinCoins,
+  standardPackPriceINR: fullCallPricing.standardPackPriceINR,
+  standardPackCoins: fullCallPricing.standardPackCoins,
+  coinToRupeeRatio: fullCallPricing.coinToRupeeRatio,
+  rupeeToCoinRatio: fullCallPricing.rupeeToCoinRatio,
+  audioCustomerPerMinute: fullCallPricing.audioCustomerPerMinute,
+  videoCustomerPerMinute: fullCallPricing.videoCustomerPerMinute,
+});
+
+export const buildPublicPricingConfig = ({ includeAdminInternal = false } = {}) => {
+  const fullCallPricing = buildCallPricing();
+  const runtimeOverrides = getRuntimePlatformConfig();
+  const activePackages = getRechargePackages();
 
   // Compute exact per-second durations dynamically from coin count so displayed times match billing 100%
-  const coinPackages = rechargePackages.map((pkg) => {
+  const coinPackages = activePackages.map((pkg) => {
     const meta = PACK_ICON_META[pkg.id] || {};
     const audioSeconds = getMaxSecondsForCoins(pkg.coins, "audio");
     const videoSeconds = getMaxSecondsForCoins(pkg.coins, "video");
@@ -115,6 +197,38 @@ export const buildPublicPricingConfig = () => {
     video: pkg.videoTime,
   }));
 
+  const basePayload = {
+    billingMode: "per-second",
+    coinPackages,
+    callTimingTable,
+    callPricing: includeAdminInternal
+      ? fullCallPricing
+      : buildPublicCallPricing(fullCallPricing),
+    payoutMinAmount: getPayoutMinAmount(),
+    mobileOnlyMode:
+      typeof runtimeOverrides.mobileOnlyMode === "boolean"
+        ? runtimeOverrides.mobileOnlyMode
+        : parseEnvBoolean(process.env.MOBILE_ONLY_MODE, false),
+    screenProtectionEnabled:
+      typeof runtimeOverrides.screenProtectionEnabled === "boolean"
+        ? runtimeOverrides.screenProtectionEnabled
+        : parseEnvBoolean(process.env.SCREEN_PROTECTION_ENABLED, false),
+  };
+
+  if (!includeAdminInternal) {
+    return basePayload;
+  }
+
+  const splitConfig = getSplitConfig();
+  const audioRefBreakdown = calculatePaymentNetBreakdown(500);
+  const audioRefSplit = calculateNetAmountSplit(audioRefBreakdown.netAmountINR, {
+    gatewayFeeShareINR: audioRefBreakdown.gatewayFeeINR,
+  });
+  const videoRefBreakdown = calculatePaymentNetBreakdown(840);
+  const videoRefSplit = calculateNetAmountSplit(videoRefBreakdown.netAmountINR, {
+    gatewayFeeShareINR: videoRefBreakdown.gatewayFeeINR,
+  });
+
   const hourlyRevenueSplitTable = [
     {
       beneficiary: `👩‍💼 Host Share (${splitConfig.hostPercent}% Paid Net • ${splitConfig.rewardSpendHostPercent}% Reward Net)`,
@@ -145,23 +259,25 @@ export const buildPublicPricingConfig = () => {
   ];
 
   return {
-    billingMode: "per-second",
-    coinPackages,
-    callTimingTable,
+    ...basePayload,
     hourlyRevenueSplitTable,
-    callPricing: buildCallPricing(),
     splitConfig,
-    payoutMinAmount: getPayoutMinAmount(),
     dailyAutoLimitINR: getPayoutDailyAutoLimit(),
-    mobileOnlyMode: parseEnvBoolean(process.env.MOBILE_ONLY_MODE, false),
-    screenProtectionEnabled: parseEnvBoolean(process.env.SCREEN_PROTECTION_ENABLED, false),
   };
 };
 
-export const getPublicPricingConfig = (req, res) => {
-  return res.json({
-    success: true,
-    ...buildPublicPricingConfig(),
-    timestamp: new Date().toISOString(),
-  });
+export const getPublicPricingConfig = async (req, res, next) => {
+  try {
+    const isAdmin = await isAuthenticatedAdminRequest(req);
+    res.set("Cache-Control", "private, no-store");
+    res.vary("Authorization, Cookie, x-admin-key");
+    return res.json({
+      success: true,
+      ...buildPublicPricingConfig({ includeAdminInternal: isAdmin }),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    if (typeof next === "function") return next(error);
+    throw error;
+  }
 };

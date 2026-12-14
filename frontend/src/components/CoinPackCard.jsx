@@ -14,13 +14,25 @@ export default function CoinPackCard({ pack, onBuy }) {
   const formattedCoins = coinsCount.toLocaleString("en-IN");
   const formattedPrice = priceValue.toLocaleString("en-IN");
 
+  const rawBadge = typeof pack.badge === "string" ? pack.badge.trim() : "";
   const hasExplicitPopular =
-    pack.isPopular !== undefined || pack.popular !== undefined || Boolean(pack.badge);
+    pack.isPopular !== undefined ||
+    pack.popular !== undefined ||
+    pack.highlight !== undefined ||
+    Boolean(rawBadge);
   const isPopularPack = hasExplicitPopular
-    ? Boolean(pack.isPopular || pack.popular || pack.badge)
+    ? Boolean(pack.isPopular || pack.popular || pack.highlight || rawBadge)
     : priceValue === 99;
+  // Avoid duplicating long duration strings (already shown in the Audio/Video bar below)
+  // inside the compact highlight pill on narrow 2-column mobile cards.
+  const isLongDurationBadge =
+    rawBadge.length > 14 || /\b(audio|video)\b/i.test(rawBadge);
   const popularLabel =
-    typeof pack.badge === "string" && pack.badge.trim() ? pack.badge.trim() : "Popular";
+    rawBadge && !isLongDurationBadge ? rawBadge : "Popular";
+  const packTitle = String(pack.name || pack.label || "").trim();
+  const isDuplicateTitle =
+    isPopularPack &&
+    packTitle.toLowerCase() === popularLabel.toLowerCase();
   const isHighTier = coinsCount >= 500 || Number(pack.id) >= 5;
   const isMaxPack = Boolean(pack.isMax || pack.isBestValue) || priceValue >= 1999;
 
@@ -66,21 +78,13 @@ export default function CoinPackCard({ pack, onBuy }) {
       }}
       className={`relative rounded-[22px] p-3.5 bg-[#0d0f18] transition-all duration-300 flex flex-col justify-between cursor-pointer active:scale-98 select-none overflow-hidden ${cardStyle}`}
     >
-      {isPopularPack && (
-        <div className="absolute top-2.5 right-2.5 z-10">
-          <span className="px-2 py-0.5 rounded-full bg-[#f59e0b] text-black font-black text-[9px] uppercase tracking-wider shadow-sm">
-            {popularLabel}
-          </span>
-        </div>
-      )}
-
-      <div className="flex items-center justify-between gap-1.5 min-h-[64px]">
+      <div className="flex items-center justify-between gap-1.5 min-h-[60px]">
         <div
-          className={`flex flex-col justify-center ${
+          className={`flex flex-col justify-center min-w-0 ${
             isHighTier ? "order-1 text-left" : "order-2 text-right"
           }`}
         >
-          <span className="text-xl sm:text-2xl font-black text-white tracking-tight leading-none">
+          <span className="text-xl sm:text-2xl font-black text-white tracking-tight leading-none truncate">
             {formattedCoins}
           </span>
 
@@ -101,10 +105,21 @@ export default function CoinPackCard({ pack, onBuy }) {
         </div>
       </div>
 
-      <div className="mt-2 text-left">
-        <p className="text-xs sm:text-[13px] font-semibold text-zinc-300 truncate">
-          {pack.name || pack.label || ""}
-        </p>
+      <div className="mt-2 flex items-center justify-between gap-1.5 min-h-[20px] min-w-0">
+        {!isDuplicateTitle && (
+          <p className="text-xs sm:text-[13px] font-semibold text-zinc-300 truncate min-w-0">
+            {packTitle}
+          </p>
+        )}
+
+        {isPopularPack && (
+          <span
+            title={rawBadge || popularLabel}
+            className="inline-flex items-center shrink-0 max-w-full truncate px-2 py-0.5 rounded-full bg-[#f59e0b] text-black font-black text-[9px] uppercase tracking-wider shadow-sm"
+          >
+            ★ {popularLabel}
+          </span>
+        )}
       </div>
 
       <div className="mt-2 grid grid-cols-2 gap-1.5 py-1 px-1.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-[10px]">

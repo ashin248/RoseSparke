@@ -15,6 +15,11 @@
  * - Per-second billing charges users strictly for exact seconds talked so zero coins or time are wasted.
  */
 
+import {
+  getRuntimePlatformConfig,
+  subscribeRuntimePlatformConfig,
+} from "./runtimePlatformConfig.js";
+
 export function round2(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
@@ -74,15 +79,63 @@ export const INR_TO_COIN_RATIO = 5400 / 840; // ~6.428571428571429 coins per INR
 export const AUDIO_COINS_PER_MINUTE = 50;
 export const VIDEO_COINS_PER_MINUTE = 90;
 
-export const rechargePackages = [
-  { id: 1, priceINR: 29, coins: 150, audioMinutes: 3, videoMinutes: 1.67, label: "Starter" },
-  { id: 2, priceINR: 59, coins: 320, audioMinutes: 6.4, videoMinutes: 3.56, label: "Basic" },
+export const DEFAULT_RECHARGE_PACKAGES = [
+  { id: 1, priceINR: 29, coins: 150, audioMinutes: 3, videoMinutes: 1.67, label: "Starter", highlight: false },
+  { id: 2, priceINR: 59, coins: 320, audioMinutes: 6.4, videoMinutes: 3.56, label: "Basic", highlight: false },
   { id: 3, priceINR: 99, coins: 580, audioMinutes: 11.6, videoMinutes: 6.44, label: "Popular", highlight: true },
-  { id: 4, priceINR: 199, coins: 1250, audioMinutes: 25, videoMinutes: 13.89, label: "Value" },
-  { id: 5, priceINR: 499, coins: 3300, audioMinutes: 66, videoMinutes: 36.67, label: "Pro" },
-  { id: 6, priceINR: 999, coins: 7200, audioMinutes: 144, videoMinutes: 80, label: "VIP" },
-  { id: 7, priceINR: 1999, coins: 16000, audioMinutes: 320, videoMinutes: 177.78, label: "Elite" },
+  { id: 4, priceINR: 199, coins: 1250, audioMinutes: 25, videoMinutes: 13.89, label: "Value", highlight: false },
+  { id: 5, priceINR: 499, coins: 3300, audioMinutes: 66, videoMinutes: 36.67, label: "Pro", highlight: false },
+  { id: 6, priceINR: 999, coins: 7200, audioMinutes: 144, videoMinutes: 80, label: "VIP", highlight: false },
+  { id: 7, priceINR: 1999, coins: 16000, audioMinutes: 320, videoMinutes: 177.78, label: "Elite", highlight: false },
 ];
+
+export function getAudioCoinsPerMinute() {
+  const override = getRuntimePlatformConfig().audioCoinsPerMinute;
+  return Number.isFinite(Number(override)) && Number(override) >= 1
+    ? Math.floor(Number(override))
+    : AUDIO_COINS_PER_MINUTE;
+}
+
+export function getVideoCoinsPerMinute() {
+  const override = getRuntimePlatformConfig().videoCoinsPerMinute;
+  return Number.isFinite(Number(override)) && Number(override) >= 1
+    ? Math.floor(Number(override))
+    : VIDEO_COINS_PER_MINUTE;
+}
+
+function hydrateRechargePackages(rawList) {
+  const audioRate = getAudioCoinsPerMinute();
+  const videoRate = getVideoCoinsPerMinute();
+  return rawList.map((pkg, idx) => {
+    const coins = Math.max(1, Math.round(Number(pkg.coins) || 0));
+    const priceINR = Math.max(1, Math.round(Number(pkg.priceINR) || 0));
+    return {
+      id: Number(pkg.id) || idx + 1,
+      priceINR,
+      coins,
+      audioMinutes: Number((coins / audioRate).toFixed(2)),
+      videoMinutes: Number((coins / videoRate).toFixed(2)),
+      label: String(pkg.label || `Pack ${idx + 1}`).trim(),
+      highlight: Boolean(pkg.highlight),
+    };
+  });
+}
+
+export const rechargePackages = hydrateRechargePackages(DEFAULT_RECHARGE_PACKAGES);
+
+export function getRechargePackages() {
+  const overridePacks = getRuntimePlatformConfig().coinPackages;
+  const source =
+    Array.isArray(overridePacks) && overridePacks.length > 0
+      ? overridePacks
+      : DEFAULT_RECHARGE_PACKAGES;
+  return hydrateRechargePackages(source);
+}
+
+subscribeRuntimePlatformConfig(() => {
+  const latest = getRechargePackages();
+  rechargePackages.splice(0, rechargePackages.length, ...latest);
+});
 
 export function findRechargePackage(packId) {
   if (packId === undefined || packId === null) return null;
@@ -90,7 +143,7 @@ export function findRechargePackage(packId) {
   if (!clean) return null;
   const lower = clean.toLowerCase();
   return (
-    rechargePackages.find(
+    getRechargePackages().find(
       (pkg) => String(pkg.id) === clean || pkg.label.toLowerCase() === lower
     ) || null
   );
@@ -258,7 +311,7 @@ function isVideoCallType(callType) {
 
 export function getCallCoinsForMinute(callType = "voice", _minuteIndex = 1) {
   const isVideo = isVideoCallType(callType);
-  return isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE;
+  return isVideo ? getVideoCoinsPerMinute() : getAudioCoinsPerMinute();
 }
 
 export function getCallCoinsPerSecond(callType = "voice", customRate = null) {
@@ -309,13 +362,17 @@ export function buildCallPricing() {
     gatewayFeeShareINR: videoRefBreakdown.gatewayFeeINR,
   });
 
+  const audioCoinsPerMinute = getAudioCoinsPerMinute();
+  const videoCoinsPerMinute = getVideoCoinsPerMinute();
   const audioMinStart = getMinCoinsToStartCall("audio");
   const videoMinStart = getMinCoinsToStartCall("video");
+  const livePacks = getRechargePackages();
+  const standardPack = livePacks.find((p) => p.highlight) || livePacks[2] || livePacks[0];
 
   return {
     billingMode: "per-second",
-    audioCoinsPerMinute: AUDIO_COINS_PER_MINUTE,
-    videoCoinsPerMinute: VIDEO_COINS_PER_MINUTE,
+    audioCoinsPerMinute,
+    videoCoinsPerMinute,
     audioCoinsPerSecond: getCallCoinsPerSecond("audio"),
     videoCoinsPerSecond: getCallCoinsPerSecond("video"),
     audioMinCoinsToStart: audioMinStart,
@@ -323,11 +380,11 @@ export function buildCallPricing() {
     audioMinStartCoins: audioMinStart,
     videoMinStartCoins: videoMinStart,
 
-    audio3MinCoins: AUDIO_COINS_PER_MINUTE * 3,
-    video3MinCoins: VIDEO_COINS_PER_MINUTE * 3,
+    audio3MinCoins: audioCoinsPerMinute * 3,
+    video3MinCoins: videoCoinsPerMinute * 3,
 
-    standardPackPriceINR: 99,
-    standardPackCoins: 580,
+    standardPackPriceINR: standardPack?.priceINR ?? 99,
+    standardPackCoins: standardPack?.coins ?? 580,
 
     coinToRupeeRatio: COIN_TO_INR_RATIO,
     rupeeToCoinRatio: INR_TO_COIN_RATIO,
@@ -365,7 +422,7 @@ export const callPricing = buildCallPricing();
 
 export function getMinuteBilling(callType = "voice", _minuteIndex = 1, { netSpentINR = null } = {}) {
   const isVideo = isVideoCallType(callType);
-  const coins = isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE;
+  const coins = isVideo ? getVideoCoinsPerMinute() : getAudioCoinsPerMinute();
 
   let split;
   let inrValue;
@@ -446,7 +503,8 @@ export function calculateCallBilling({
   }
 
   const isVideo = isVideoCallType(callType);
-  const ratePerMin = customRate ?? (isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE);
+  const ratePerMin =
+    customRate ?? (isVideo ? getVideoCoinsPerMinute() : getAudioCoinsPerMinute());
   const coinsPerSecond = getCallCoinsPerSecond(callType, ratePerMin);
   const billedMinutes = Number((billedSeconds / 60).toFixed(2));
   const coinsDeducted = getCallCoinsForSeconds(callType, billedSeconds, ratePerMin);
@@ -519,7 +577,7 @@ export function calculateCallBilling({
 export function canStartCall(coinBalance, callType = "voice", customRate = null) {
   const isVideo = isVideoCallType(callType);
   const ratePerMin =
-    customRate ?? (isVideo ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE);
+    customRate ?? (isVideo ? getVideoCoinsPerMinute() : getAudioCoinsPerMinute());
   const minRequired = getMinCoinsToStartCall(callType, ratePerMin);
   const balance = Math.max(0, Number(coinBalance) || 0);
   const maxDurationSeconds = getMaxSecondsForCoins(balance, callType, ratePerMin);
@@ -546,9 +604,13 @@ export default {
   REWARD_SPLIT_ADMIN_PERCENT,
   AUDIO_COINS_PER_MINUTE,
   VIDEO_COINS_PER_MINUTE,
+  getAudioCoinsPerMinute,
+  getVideoCoinsPerMinute,
   COIN_TO_INR_RATIO,
   INR_TO_COIN_RATIO,
+  DEFAULT_RECHARGE_PACKAGES,
   rechargePackages,
+  getRechargePackages,
   findRechargePackage,
   calculatePaymentNetBreakdown,
   calculateNetAmountSplit,

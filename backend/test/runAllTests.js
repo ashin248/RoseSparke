@@ -459,8 +459,20 @@ async function runSuite() {
           delete process.env.CASHFREE_CLIENT_ID;
           delete process.env.CASHFREE_CLIENT_SECRET;
 
-          const createReq = createMockReqRes({
+          // Missing phone must be rejected with 400 PHONE_REQUIRED (never send dummy "9999999999")
+          const missingPhoneReq = createMockReqRes({
             body: { packId: "4", amount: 199, coins: 1250 },
+            user: { id: String(testPayer._id), _id: testPayer._id },
+          });
+          await paymentController.createPaymentOrder(missingPhoneReq.req, missingPhoneReq.res);
+          const missingPhoneResp = missingPhoneReq.res.getResponse();
+          assert(
+            missingPhoneReq.res.getStatusCode() === 400 && missingPhoneResp?.code === "PHONE_REQUIRED",
+            "createPaymentOrder rejects missing phone with HTTP 400 PHONE_REQUIRED (no dummy 9999999999)"
+          );
+
+          const createReq = createMockReqRes({
+            body: { packId: "4", amount: 199, coins: 1250, customerPhone: "9876543210" },
             user: { id: String(testPayer._id), _id: testPayer._id },
           });
           await paymentController.createPaymentOrder(createReq.req, createReq.res);
@@ -6476,7 +6488,7 @@ async function runSuite() {
       try {
         await resetAllRateLimiters();
 
-        // 18.1 GET /api/config/pricing returns full authoritative config & env feature flags
+        // 18.1 GET /api/config/pricing returns public-only config to guests & full internal splits only to Admins
         process.env.MOBILE_ONLY_MODE = "true";
         process.env.SCREEN_PROTECTION_ENABLED = "true";
         const cfgRes18 = await requestHttpT18("/api/config/pricing");
@@ -6487,14 +6499,19 @@ async function runSuite() {
             cfgRes18.json.coinPackages.length === 7 &&
             Array.isArray(cfgRes18.json?.callTimingTable) &&
             cfgRes18.json.callTimingTable.length === 7 &&
-            Array.isArray(cfgRes18.json?.hourlyRevenueSplitTable) &&
-            cfgRes18.json.hourlyRevenueSplitTable.length === 5 &&
+            cfgRes18.json?.hourlyRevenueSplitTable === undefined &&
+            cfgRes18.json?.splitConfig === undefined &&
+            cfgRes18.json?.dailyAutoLimitINR === undefined &&
             cfgRes18.json?.callPricing?.audioCoinsPerMinute === 50 &&
             cfgRes18.json?.callPricing?.videoCoinsPerMinute === 90 &&
+            cfgRes18.json?.callPricing?.platformPercentage === undefined &&
+            cfgRes18.json?.callPricing?.providerPercentage === undefined &&
+            cfgRes18.json?.callPricing?.rewardsPercentage === undefined &&
+            cfgRes18.json?.callPricing?.cashfreeFeePercentage === undefined &&
             cfgRes18.json?.payoutMinAmount >= 1 &&
             cfgRes18.json?.mobileOnlyMode === true &&
             cfgRes18.json?.screenProtectionEnabled === true,
-          "GET /api/config/pricing returns server packages, rates, splits, payout limits, and flags"
+          "Public GET /api/config/pricing returns packages/rates/flags while restricting internal splits & caps"
         );
 
         // Seed Admin, Caller, and Host for Test 18
@@ -6512,6 +6529,22 @@ async function runSuite() {
         });
         const adminToken18 = adminLogin18.json?.token;
         assert(Boolean(adminToken18), "Admin login succeeds for Test 18");
+
+        const adminCfgRes18 = await requestHttpT18("/api/config/pricing", {
+          headers: { Authorization: `Bearer ${adminToken18}` },
+        });
+        assert(
+          adminCfgRes18.status === 200 &&
+            Array.isArray(adminCfgRes18.json?.hourlyRevenueSplitTable) &&
+            adminCfgRes18.json.hourlyRevenueSplitTable.length === 5 &&
+            adminCfgRes18.json?.splitConfig?.adminPercent === 25 &&
+            adminCfgRes18.json?.splitConfig?.hostPercent === 70 &&
+            adminCfgRes18.json?.splitConfig?.rewardsPercent === 5 &&
+            typeof adminCfgRes18.json?.dailyAutoLimitINR === "number" &&
+            adminCfgRes18.json?.callPricing?.platformPercentage === 25 &&
+            adminCfgRes18.json?.callPricing?.providerPercentage === 70,
+          "Authenticated Admin GET /api/config/pricing returns full revenue splits, fees, and payout cap"
+        );
 
         const caller18A = await User.create({
           email: `cfg_callerA_${ts18}@example.com`,

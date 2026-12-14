@@ -20,9 +20,23 @@ export default function HistorySection({
 }) {
   const sortedItems = sortHistoryItems(items);
 
-  const availableCount = sortedItems.filter((i) => Boolean(i.isOnline ?? i.online) && !i.isBusy).length;
-  const busyCount = sortedItems.filter((i) => Boolean(i.isOnline ?? i.online) && Boolean(i.isBusy)).length;
-  const offlineCount = sortedItems.filter((i) => !(i.isOnline ?? i.online)).length;
+  // Deduplicate hosts by hostId so repeated call records to the same host are counted once
+  const uniqueHostMap = new Map();
+  sortedItems.forEach((item, idx) => {
+    const hostKey = String(item?.hostId || item?.id || item?._id || `row_${idx}`);
+    if (!uniqueHostMap.has(hostKey)) {
+      uniqueHostMap.set(hostKey, item);
+    }
+  });
+  const uniqueHosts = Array.from(uniqueHostMap.values());
+
+  const availableCount = uniqueHosts.filter(
+    (i) => Boolean(i.isOnline ?? i.online) && !i.isBusy
+  ).length;
+  const busyCount = uniqueHosts.filter(
+    (i) => Boolean(i.isOnline ?? i.online) && Boolean(i.isBusy)
+  ).length;
+  const offlineCount = uniqueHosts.filter((i) => !(i.isOnline ?? i.online)).length;
 
   return (
     <div className="w-full space-y-3">

@@ -232,8 +232,18 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async getClients() {
-    const res = await apiFetch("/clients");
+  async getClients(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(query ? `/clients?${query}` : "/clients");
+    return parseAdminResponse(res);
+  },
+
+  async deleteClient(userId) {
+    const res = await apiFetch(`/clients/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
+    });
     return parseAdminResponse(res);
   },
 
@@ -287,16 +297,44 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async getReports() {
-    const res = await apiFetch("/reports");
+  async getReports(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(query ? `/reports?${query}` : "/reports");
     return parseAdminResponse(res);
   },
 
-  async resolveReport(reportId, actionTaken) {
+  async resolveReport(reportId, actionTaken, status = "resolved") {
     const res = await apiFetch(`/reports/${encodeURIComponent(reportId)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "resolved", actionTaken }),
+      body: JSON.stringify({ status, actionTaken }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async warnReport(reportId, actionTaken = "Official Warning Issued by Moderator") {
+    const res = await apiFetch(`/reports/${encodeURIComponent(reportId)}/warn`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actionTaken }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async dismissReport(
+    reportId,
+    actionTaken = "Dismissed as false/unsubstantiated report by Administrator"
+  ) {
+    return this.resolveReport(reportId, actionTaken, "dismissed");
+  },
+
+  async replyToGrievance(reportId, { message, markResolved = false } = {}) {
+    const res = await apiFetch(`/grievances/${encodeURIComponent(reportId)}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, markResolved }),
     });
     return parseAdminResponse(res);
   },
@@ -354,6 +392,15 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
+  async retryPayout(payoutId, adminNotes = "") {
+    const res = await apiFetch(`/payouts/${encodeURIComponent(payoutId)}/retry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adminNotes }),
+    });
+    return parseAdminResponse(res);
+  },
+
   async getPayoutSettings() {
     const res = await apiFetch("/payout-settings");
     return parseAdminResponse(res);
@@ -389,6 +436,113 @@ export const adminApi = {
       body: JSON.stringify({ limit }),
     });
     return parseAdminResponse(res);
+  },
+
+  async getOrders(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(query ? `/orders?${query}` : "/orders");
+    return parseAdminResponse(res);
+  },
+
+  async refundOrder(orderId, { amount, reason = "Admin initiated refund" } = {}) {
+    const payload = { reason };
+    if (amount !== undefined && amount !== null && String(amount).trim() !== "") {
+      payload.amount = Number(amount);
+    }
+    const res = await apiFetch(`/orders/${encodeURIComponent(orderId)}/refund`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getPlatformSettings() {
+    const res = await apiFetch("/settings");
+    return parseAdminResponse(res);
+  },
+
+  async updatePlatformSettings(settingsPayload) {
+    const res = await apiFetch("/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settingsPayload),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getAuditLogs(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(query ? `/audit-logs?${query}` : "/audit-logs");
+    return parseAdminResponse(res);
+  },
+
+  async getLiveCalls() {
+    const res = await apiFetch("/live-calls");
+    return parseAdminResponse(res);
+  },
+
+  async disconnectLiveCall(callId, reason = "Emergency disconnect by Administrator") {
+    const res = await apiFetch(`/live-calls/${encodeURIComponent(callId)}/disconnect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    });
+    return parseAdminResponse(res);
+  },
+
+  async getRewards(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(query ? `/rewards?${query}` : "/rewards");
+    return parseAdminResponse(res);
+  },
+
+  async downloadCsvExport(exportSlug, params = {}, defaultFilename = "export.csv") {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    ).toString();
+    const res = await apiFetch(`/exports/${exportSlug}.csv${query ? `?${query}` : ""}`);
+    if (res.status === 401) {
+      adminTokenStorage.clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("rosesparke:admin-unauthorized"));
+      }
+      return { success: false, message: "Admin session expired. Please sign in again." };
+    }
+    if (!res.ok) {
+      let errMsg = `Export failed (${res.status})`;
+      try {
+        const parsed = await res.json();
+        if (parsed?.message) errMsg = parsed.message;
+      } catch {
+        // Ignore JSON parse errors on error text
+      }
+      return { success: false, message: errMsg };
+    }
+
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = /filename="?([^";]+)"?/i.exec(disposition);
+    const filename = match?.[1] || defaultFilename;
+
+    if (typeof window !== "undefined" && typeof document !== "undefined") {
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    return { success: true, filename };
   },
 };
 

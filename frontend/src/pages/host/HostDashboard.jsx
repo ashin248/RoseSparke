@@ -1,30 +1,17 @@
 /**
- * RoseSparke Host Dashboard Main Container
- * Modular orchestrator connecting custom hooks, layout, call workstations,
- * financial ledgers, profile management, and safety modals.
+ * RoseSparke Host Dashboard View
+ * Consumes persistent HostWorkspaceContext so active calls, WebRTC SDP offers,
+ * and shared modals stay mounted seamlessly across all /host/* routes.
  */
 
 import React from "react";
-import { Link } from "react-router-dom";
-import { ShieldAlert } from "lucide-react";
 
-import { useHostDashboard } from "../../hooks/host/useHostDashboard";
-
-import HostLayout from "../../components/host/layout/HostLayout";
-import HostHeader from "../../components/host/layout/HostHeader";
-import HostNavigation from "../../components/host/layout/HostNavigation";
-
+import { useHostWorkspace } from "../../context/HostWorkspaceContext";
 import HostCalls from "./HostCalls";
 import HostOverview from "./HostOverview";
 
-import PayoutHistory from "../../components/host/earnings/PayoutHistory";
-import CallSummary from "../../components/host/calls/CallSummary";
-import ReportUserModal from "../../components/host/safety/ReportUserModal";
-import BlockUserModal from "../../components/host/safety/BlockUserModal";
-import ProfileEditor from "../../components/host/profile/ProfileEditor";
-
 export function HostDashboard() {
-  const dashboard = useHostDashboard();
+  const dashboard = useHostWorkspace();
 
   const {
     activeHost,
@@ -55,81 +42,22 @@ export function HostDashboard() {
     moreMenuRef,
     audioMoreMenuRef,
     hostTopMenuRef,
-    // Modals
-    showReportModal,
+    // Modals triggers
     setShowReportModal,
-    reportSuccessToast,
-    selectedReportReason,
-    setSelectedReportReason,
-    reportNotes,
-    setReportNotes,
-    handleSubmitSafetyReportAndDisconnect,
-    showBlockConfirmModal,
     setShowBlockConfirmModal,
-    blockSuccessToast,
-    selectedBlockReason,
     setSelectedBlockReason,
-    handleConfirmBlockCaller,
-    // PIN
-    showChangePinModal,
-    setShowChangePinModal,
-    currentPinInput,
-    setCurrentPinInput,
-    newPinInput,
-    setNewPinInput,
-    confirmPinInput,
-    setConfirmPinInput,
-    showNewPin,
-    setShowNewPin,
-    pinChangeError,
-    pinSuccessToast,
     openChangePinModal,
-    handleChangePinSubmit,
-    // Photo
-    showPhotoModal,
-    setShowPhotoModal,
-    photoDraft,
-    setPhotoDraft,
-    photoError,
-    setPhotoError,
-    isUploadingHostPhoto,
-    setIsUploadingHostPhoto,
-    photoSuccessToast,
     openPhotoModal,
-    handleSavePhoto,
     // Auth
     handleSafeLogout,
   } = dashboard;
 
-  // Unauthenticated / No Host Session Guard
-  if (!activeHost || !activeHost.id) {
-    return (
-      <div className="min-h-[100dvh] h-[100dvh] w-full bg-[#070712] text-white flex flex-col items-center justify-center p-4">
-        <div className="p-6 rounded-3xl bg-[#0F0F22] border border-white/10 text-center max-w-xs space-y-3 shadow-2xl">
-          <ShieldAlert className="w-10 h-10 text-pink-500 mx-auto" />
-          <h2 className="text-base font-bold">No Host Session Found</h2>
-          <p className="text-xs text-gray-400">
-            Please log in with your Host account to view the workstation dashboard.
-          </p>
-          <div className="pt-2 flex flex-col gap-2">
-            <Link
-              to="/host/login"
-              className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-xs font-bold text-white transition-all shadow-lg shadow-pink-900/40 text-center"
-            >
-              Go to Host Login
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  if (!activeHost?.id) return null;
 
   const {
     isHostOnline,
     isAudioExperience,
-    availabilityFeedback,
     handleToggleOnline,
-    handleSelectServiceMode,
   } = hostStatus;
 
   const {
@@ -137,7 +65,6 @@ export function HostDashboard() {
     localStreamRef,
     remoteCallerVideoRef,
     attachRemoteCallerVideo,
-    remoteAudioRef,
     cameraActive,
     cameraInUseConflict,
     hasRemoteCallerStream,
@@ -158,8 +85,7 @@ export function HostDashboard() {
 
   const {
     callSeconds,
-    callSummaryModal,
-    setCallSummaryModal,
+    ringingCountdown,
     isFullscreen,
     videoCardRef,
     toggleFullscreen,
@@ -172,69 +98,18 @@ export function HostDashboard() {
   } = hostCalls;
 
   const {
-    showWithdrawModal,
     setShowWithdrawModal,
-    withdrawAmount,
-    setWithdrawAmount,
-    withdrawError,
     setWithdrawError,
-    isSubmittingPayout,
     activePayoutRequest,
     payoutHistory,
     payoutMinAmount,
-    dailyAutoLimitINR,
-    todayWithdrawnINR,
-    autoPayoutsPaused,
-    autoPayoutsPausedReason,
-    showEditPayoutModal,
     setShowEditPayoutModal,
-    payoutFormMethod,
-    setPayoutFormMethod,
-    editGpayNumber,
-    setEditGpayNumber,
-    editBankAccount,
-    setEditBankAccount,
-    editIfsc,
-    setEditIfsc,
-    editAccountName,
-    setEditAccountName,
-    payoutSaveSuccess,
-    payoutSaveError,
-    isSavingPayout,
-    handleRequestPayoutSubmit,
-    handleSavePayoutDetails,
   } = hostPayouts;
 
   const activeCallEvent = dashboard.store?.activeCallEvent ?? null;
 
   return (
-    <HostLayout
-      remoteAudioRef={remoteAudioRef}
-      reportSuccessToast={reportSuccessToast}
-      blockSuccessToast={blockSuccessToast}
-      availabilityFeedback={availabilityFeedback}
-      activeSection={activeSection}
-      header={
-        activeSection === "about" ? (
-          <HostHeader
-            activeHost={activeHost}
-            activeHostAvatar={activeHostAvatar}
-            onOpenPhotoModal={openPhotoModal}
-            onSwitchSection={handleSwitchSection}
-            onLogout={handleSafeLogout}
-            showHomeButton={true}
-          />
-        ) : null
-      }
-      footer={
-        <HostNavigation
-          activeHost={activeHost}
-          activeSection={activeSection}
-          onSelectServiceMode={handleSelectServiceMode}
-          onSwitchSection={handleSwitchSection}
-        />
-      }
-    >
+    <>
       {/* SECTION 1: Calls Workstation */}
       {activeSection === "calls" && (
         <HostCalls
@@ -244,6 +119,7 @@ export function HostDashboard() {
           activeHostAvatar={activeHostAvatar}
           activeCallEvent={activeCallEvent}
           callSeconds={callSeconds}
+          ringingCountdown={ringingCountdown}
           localVideoRef={localVideoRef}
           localStreamRef={localStreamRef}
           remoteCallerVideoRef={remoteCallerVideoRef}
@@ -316,98 +192,7 @@ export function HostDashboard() {
           onSwitchSection={handleSwitchSection}
         />
       )}
-
-      {/* MODALS */}
-      {/* 1. Request Payout Modal & Edit Payout Modal */}
-      <PayoutHistory
-        activeHost={activeHost}
-        showWithdrawModal={showWithdrawModal}
-        setShowWithdrawModal={setShowWithdrawModal}
-        withdrawAmount={withdrawAmount}
-        setWithdrawAmount={setWithdrawAmount}
-        withdrawError={withdrawError}
-        setWithdrawError={setWithdrawError}
-        isSubmittingPayout={isSubmittingPayout}
-        payoutMinAmount={payoutMinAmount}
-        dailyAutoLimitINR={dailyAutoLimitINR}
-        todayWithdrawnINR={todayWithdrawnINR}
-        autoPayoutsPaused={autoPayoutsPaused}
-        autoPayoutsPausedReason={autoPayoutsPausedReason}
-        onRequestPayoutSubmit={handleRequestPayoutSubmit}
-        showEditPayoutModal={showEditPayoutModal}
-        setShowEditPayoutModal={setShowEditPayoutModal}
-        payoutFormMethod={payoutFormMethod}
-        setPayoutFormMethod={setPayoutFormMethod}
-        editGpayNumber={editGpayNumber}
-        setEditGpayNumber={setEditGpayNumber}
-        editBankAccount={editBankAccount}
-        setEditBankAccount={setEditBankAccount}
-        editIfsc={editIfsc}
-        setEditIfsc={setEditIfsc}
-        editAccountName={editAccountName}
-        setEditAccountName={setEditAccountName}
-        payoutSaveSuccess={payoutSaveSuccess}
-        payoutSaveError={payoutSaveError}
-        isSavingPayout={isSavingPayout}
-        onSavePayoutDetails={handleSavePayoutDetails}
-      />
-
-      {/* 2. Call Summary Modal */}
-      <CallSummary
-        callSummaryModal={callSummaryModal}
-        onClose={() => setCallSummaryModal(null)}
-      />
-
-      {/* 3. Safety Report Modal */}
-      <ReportUserModal
-        showReportModal={showReportModal}
-        setShowReportModal={setShowReportModal}
-        isAudioExperience={isAudioExperience}
-        selectedReportReason={selectedReportReason}
-        setSelectedReportReason={setSelectedReportReason}
-        reportNotes={reportNotes}
-        setReportNotes={setReportNotes}
-        onSubmitReport={handleSubmitSafetyReportAndDisconnect}
-      />
-
-      {/* 4. Block User Modal */}
-      <BlockUserModal
-        showBlockConfirmModal={showBlockConfirmModal}
-        setShowBlockConfirmModal={setShowBlockConfirmModal}
-        isAudioExperience={isAudioExperience}
-        activeCallEvent={activeCallEvent}
-        selectedBlockReason={selectedBlockReason}
-        setSelectedBlockReason={setSelectedBlockReason}
-        onConfirmBlock={handleConfirmBlockCaller}
-      />
-
-      {/* 5. Profile Photo & PIN Editor */}
-      <ProfileEditor
-        showPhotoModal={showPhotoModal}
-        setShowPhotoModal={setShowPhotoModal}
-        photoDraft={photoDraft}
-        setPhotoDraft={setPhotoDraft}
-        photoError={photoError}
-        setPhotoError={setPhotoError}
-        isUploadingHostPhoto={isUploadingHostPhoto}
-        setIsUploadingHostPhoto={setIsUploadingHostPhoto}
-        photoSuccessToast={photoSuccessToast}
-        onSavePhoto={handleSavePhoto}
-        showChangePinModal={showChangePinModal}
-        setShowChangePinModal={setShowChangePinModal}
-        currentPinInput={currentPinInput}
-        setCurrentPinInput={setCurrentPinInput}
-        newPinInput={newPinInput}
-        setNewPinInput={setNewPinInput}
-        confirmPinInput={confirmPinInput}
-        setConfirmPinInput={setConfirmPinInput}
-        showNewPin={showNewPin}
-        setShowNewPin={setShowNewPin}
-        pinChangeError={pinChangeError}
-        pinSuccessToast={pinSuccessToast}
-        onChangePinSubmit={handleChangePinSubmit}
-      />
-    </HostLayout>
+    </>
   );
 }
 

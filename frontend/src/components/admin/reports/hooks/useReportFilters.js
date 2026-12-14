@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback } from "react";
-import { getEffectiveReportStatus } from "../utils/reportFormatters";
+import { getEffectiveReportStatus, isPublicGrievance } from "../utils/reportFormatters";
 
 const KNOWN_REASON_KEYWORDS = [
   "nudity",
@@ -37,11 +37,13 @@ export function useReportFilters(reports = [], getClientData = null) {
         typeof getClientData === "function" ? getClientData(r.userId) : null;
       const st = getEffectiveReportStatus(r, client);
 
-      // 1. Status Filter (aligned with effective row/card state)
+      // 1. Status / Source Filter (aligned with effective row/card state)
       if (statusFilter === "pending" && !st.isPending) return false;
       if (statusFilter === "banned" && !st.isBanned) return false;
       if (statusFilter === "frozen" && !st.isFrozen) return false;
       if (statusFilter === "resolved" && !st.isResolved) return false;
+      if (statusFilter === "dismissed" && !st.isDismissed) return false;
+      if (statusFilter === "grievance" && !isPublicGrievance(r)) return false;
 
       // 2. Reason Filter
       if (reasonFilter !== "all") {
@@ -64,9 +66,16 @@ export function useReportFilters(reports = [], getClientData = null) {
           String(r.userCode ?? "").toLowerCase().includes(query) ||
           String(r.userId ?? "").toLowerCase().includes(query) ||
           String(r.userPhone ?? "").toLowerCase().includes(query);
-        const matchesHost = String(r.hostName ?? "").toLowerCase().includes(query);
+        const matchesHost =
+          String(r.hostName ?? "").toLowerCase().includes(query) ||
+          String(r.reporterName ?? "").toLowerCase().includes(query) ||
+          String(r.complainantName ?? "").toLowerCase().includes(query) ||
+          String(r.complainantEmail ?? "").toLowerCase().includes(query) ||
+          String(r.complainantPhone ?? "").toLowerCase().includes(query) ||
+          String(r.ticketNumber ?? "").toLowerCase().includes(query);
         const matchesReason =
           String(r.reasonTag ?? "").toLowerCase().includes(query) ||
+          String(r.incidentType ?? "").toLowerCase().includes(query) ||
           String(r.reason ?? "").toLowerCase().includes(query) ||
           String(r.notes ?? "").toLowerCase().includes(query);
         if (!matchesUser && !matchesHost && !matchesReason) return false;

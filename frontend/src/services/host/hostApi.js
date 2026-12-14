@@ -137,6 +137,26 @@ export const hostApi = {
     }
   },
 
+  async forgotPin({ phone, mode = "auto", note = "" }) {
+    const res = await apiFetch("/forgot-pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone, mode, note }),
+      authToken: null,
+    });
+    return parseHostResponse(res, { clearOn401: false });
+  },
+
+  async resetPin({ phone, otp, newPin }) {
+    const res = await apiFetch("/reset-pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone, otp, newPin }),
+      authToken: null,
+    });
+    return parseHostResponse(res, { clearOn401: false });
+  },
+
   async verifyInvite(token) {
     const res = await apiFetch(`/join?invite=${encodeURIComponent(token)}`, {
       authToken: null,
@@ -200,9 +220,54 @@ export const hostApi = {
     return parseHostResponse(res);
   },
 
-  async getPayouts(hostId = "") {
-    const endpoint = hostId ? `/${encodeURIComponent(hostId)}/payouts` : "/payouts";
+  async getPayouts(hostId = "", options = {}) {
+    const base = hostId ? `/${encodeURIComponent(hostId)}/payouts` : "/payouts";
+    const query = options?.sync ? "?sync=1" : "";
+    const res = await apiFetch(`${base}${query}`);
+    return parseHostResponse(res);
+  },
+
+  async getBlockedCallers(hostId = "") {
+    const endpoint = hostId
+      ? `/${encodeURIComponent(hostId)}/blocked-callers`
+      : "/blocked-callers";
     const res = await apiFetch(endpoint);
+    return parseHostResponse(res);
+  },
+
+  async unblockCaller(hostId = "", callerId = "") {
+    const endpoint = hostId
+      ? `/${encodeURIComponent(hostId)}/blocked-callers/${encodeURIComponent(callerId)}`
+      : `/blocked-callers/${encodeURIComponent(callerId)}`;
+    const res = await apiFetch(endpoint, { method: "DELETE" });
+    return parseHostResponse(res);
+  },
+
+  async getWebRtcStatus() {
+    const res = await apiFetch("/status", {}, "/webrtc");
+    return parseHostResponse(res, { clearOn401: false });
+  },
+
+  async getCallHistory({
+    page = 1,
+    limit = 15,
+    callType = "all",
+    dateRange = "all",
+    from = "",
+    to = "",
+    search = "",
+  } = {}) {
+    const params = new URLSearchParams();
+    params.set("page", String(page));
+    params.set("limit", String(limit));
+    if (callType && callType !== "all") params.set("callType", callType);
+    if (dateRange && dateRange !== "all" && dateRange !== "custom") {
+      params.set("dateRange", dateRange);
+    }
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    if (search && search.trim()) params.set("search", search.trim());
+    const res = await apiFetch(`/call-history?${params.toString()}`, {}, "/auth");
     return parseHostResponse(res);
   },
 

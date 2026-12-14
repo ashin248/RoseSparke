@@ -1,6 +1,7 @@
 // Subtle frontend-only Web Audio API sound synthesizers for RoseSparke
 // Complies with browser autoplay policies: only triggers on user interaction
 // Gracefully falls back if Web Audio API is unsupported.
+import { isSoundEnabled } from "./userPreferences";
 
 let audioCtx = null;
 
@@ -17,8 +18,74 @@ function getAudioContext() {
   return audioCtx;
 }
 
+/**
+ * Unlocks Web Audio API synchronously within a user gesture (e.g., Host clicking "Go Online")
+ * so subsequent async incoming-call ringtones play reliably on mobile Safari & Chrome.
+ */
+export function unlockAudioContext() {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return false;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    // 1-sample silent buffer unlock for iOS / WebKit autoplay policies
+    const silentBuffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = silentBuffer;
+    source.connect(ctx.destination);
+    source.start(0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Plays a clear 3-note speaker verification chime (C5 -> E5 -> G5, ~0.65s).
+ * Intentionally runs regardless of silent UI preference when triggered explicitly from Device Check.
+ */
+export function playTestTone() {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return false;
+
+    const triggerChime = (activeCtx) => {
+      const now = activeCtx.currentTime;
+      const notes = [523.25, 659.25, 783.99];
+      notes.forEach((freq, idx) => {
+        const start = now + idx * 0.14;
+        const osc = activeCtx.createOscillator();
+        const gain = activeCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(0.14, start + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.32);
+        osc.connect(gain);
+        gain.connect(activeCtx.destination);
+        osc.start(start);
+        osc.stop(start + 0.34);
+      });
+    };
+
+    if (ctx.state === "suspended") {
+      ctx
+        .resume()
+        .then(() => triggerChime(ctx))
+        .catch(() => {});
+    } else {
+      triggerChime(ctx);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function withAudioContext(playFn) {
   try {
+    if (!isSoundEnabled()) return;
     const ctx = getAudioContext();
     if (!ctx) return;
     if (ctx.state === "suspended") {

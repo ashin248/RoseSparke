@@ -8,34 +8,6 @@ import { maskBankAccount } from "../utils/validationHelper.js";
 
 const BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$/;
 
-const shiftCallLogSchema = new mongoose.Schema(
-  {
-    callId: { type: String, required: true },
-    callerName: { type: String, default: "Client" },
-    callerId: { type: String, default: null },
-    callType: { type: String, enum: ["audio", "video", "voice"], default: "audio" },
-    durationSeconds: { type: Number, default: 0 },
-    billedMinutes: { type: Number, default: 0 },
-    coinsDeducted: { type: Number, default: 0 },
-    hostEarnings: { type: Number, default: 0 }, // in INR
-    timestamp: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
-const hostShiftSchema = new mongoose.Schema(
-  {
-    shiftId: { type: String, required: true },
-    startTime: { type: Date, required: true },
-    endTime: { type: Date, default: null },
-    durationMinutes: { type: Number, default: 0 },
-    totalCalls: { type: Number, default: 0 },
-    earnings: { type: Number, default: 0 },
-    callLogs: [shiftCallLogSchema],
-  },
-  { _id: false }
-);
-
 const hostSchema = new mongoose.Schema(
   {
     name: {
@@ -48,6 +20,12 @@ const hostSchema = new mongoose.Schema(
       required: true,
       trim: true,
       index: true,
+    },
+    email: {
+      type: String,
+      default: "",
+      lowercase: true,
+      trim: true,
     },
     pin: {
       type: String,
@@ -165,7 +143,6 @@ const hostSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
-    shifts: [hostShiftSchema],
     invitedBy: {
       type: String,
       default: "admin",

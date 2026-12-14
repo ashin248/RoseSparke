@@ -168,12 +168,16 @@ export const authApi = {
   },
 
   /**
-   * Update User Profile (Nickname or Avatar)
+   * Update User Profile (Nickname, Avatar, or Billing Mobile Number)
    */
-  async updateProfile({ nickname, avatar }) {
+  async updateProfile({ nickname, avatar, phone }) {
+    const payload = {};
+    if (nickname !== undefined) payload.nickname = nickname;
+    if (avatar !== undefined) payload.avatar = avatar;
+    if (phone !== undefined) payload.phone = phone;
     return request("/profile", {
       method: "PUT",
-      body: JSON.stringify({ nickname, avatar }),
+      body: JSON.stringify(payload),
     });
   },
 
@@ -202,6 +206,47 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify({ reportedUserId, reason, callId, notes }),
     });
+  },
+
+  /**
+   * Block a host from appearing in the caller's Discover feed
+   */
+  async blockHost(hostId) {
+    return request("/block-host", {
+      method: "POST",
+      body: JSON.stringify({ hostId }),
+    });
+  },
+
+  /**
+   * Unblock a previously blocked host
+   */
+  async unblockHost(hostId) {
+    return request(`/block-host/${encodeURIComponent(hostId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  /**
+   * Rate a host after a completed call (1-5 stars)
+   */
+  async rateHost({ hostId, callId = null, rating, feedback = "" }) {
+    return request("/rate-host", {
+      method: "POST",
+      body: JSON.stringify({ hostId, callId, rating, feedback }),
+    });
+  },
+
+  /**
+   * Permanently delete the signed-in client account (DPDPA 2023)
+   */
+  async deleteAccount({ confirmText = "DELETE" } = {}) {
+    const res = await request("/account", {
+      method: "DELETE",
+      body: JSON.stringify({ confirm: true, confirmText }),
+    });
+    tokenStorage.clear();
+    return res;
   },
 };
 

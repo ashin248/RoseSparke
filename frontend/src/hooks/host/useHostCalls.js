@@ -41,6 +41,7 @@ export function useHostCalls({
   const serverStartTimeRef = useRef(null);
   const ringingIntervalRef = useRef(null);
   const ringingTimeoutIntervalRef = useRef(null);
+  const incomingNotificationRef = useRef(null);
   const wakeLockSentinelRef = useRef(null);
   const isDraggingPipRef = useRef(false);
   const dragOffsetRef = useRef({ x: 0, y: 0 });
@@ -194,6 +195,41 @@ export function useHostCalls({
         navigator.vibrate([300, 200, 300]);
       }
 
+      // Show a system/browser notification for incoming calls (especially helpful when tab is in background)
+      if (
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        window.Notification?.permission === "granted" &&
+        (typeof document === "undefined" || document.hidden)
+      ) {
+        try {
+          if (incomingNotificationRef.current) {
+            incomingNotificationRef.current.close();
+          }
+          const callKind =
+            activeCallEvent?.type === "audio" || activeCallEvent?.type === "voice"
+              ? "Audio"
+              : "Video";
+          const notif = new window.Notification(`Incoming ${callKind} Call`, {
+            body: `${activeCallEvent?.callerName || "A caller"} is calling you on RoseSparke.`,
+            icon: DEFAULT_APP_AVATAR,
+            tag: "rosesparke-incoming-call",
+            requireInteraction: true,
+          });
+          notif.onclick = () => {
+            try {
+              window.focus();
+            } catch {
+              // ignore
+            }
+            notif.close();
+          };
+          incomingNotificationRef.current = notif;
+        } catch {
+          // Ignore environments disallowing direct Notification constructor
+        }
+      }
+
       if (typeof navigator !== "undefined" && "wakeLock" in navigator) {
         navigator.wakeLock.request("screen")
           .then((sentinel) => {
@@ -218,6 +254,14 @@ export function useHostCalls({
       if (typeof navigator !== "undefined" && navigator.vibrate) {
         navigator.vibrate(0);
       }
+      if (incomingNotificationRef.current) {
+        try {
+          incomingNotificationRef.current.close();
+        } catch {
+          // ignore
+        }
+        incomingNotificationRef.current = null;
+      }
       if (wakeLockSentinelRef.current) {
         wakeLockSentinelRef.current.release().catch(() => {});
         wakeLockSentinelRef.current = null;
@@ -230,12 +274,27 @@ export function useHostCalls({
       if (typeof navigator !== "undefined" && navigator.vibrate) {
         navigator.vibrate(0);
       }
+      if (incomingNotificationRef.current) {
+        try {
+          incomingNotificationRef.current.close();
+        } catch {
+          // ignore
+        }
+        incomingNotificationRef.current = null;
+      }
       if (wakeLockSentinelRef.current) {
         wakeLockSentinelRef.current.release().catch(() => {});
         wakeLockSentinelRef.current = null;
       }
     };
-  }, [activeCallEvent?.status, activeHost?.online, activeHost?.isOnline, activeHost?.id]);
+  }, [
+    activeCallEvent?.status,
+    activeCallEvent?.callerName,
+    activeCallEvent?.type,
+    activeHost?.online,
+    activeHost?.isOnline,
+    activeHost?.id,
+  ]);
 
   // Trigger missed call timeout strictly outside state updater (React StrictMode safe)
   useEffect(() => {

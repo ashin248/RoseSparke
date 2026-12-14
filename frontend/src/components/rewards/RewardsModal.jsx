@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { ArrowLeft, Check, Sparkles } from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import { ArrowLeft, Check, Sparkles, Info, RefreshCw } from "lucide-react";
 import ScratchCardModal from "./ScratchCardModal";
 import { triggerHaptic } from "../../utils/haptics";
 import { PurpleGiftBox3D, GoldCoinsPile3D, BetterLuckIcon, FingerTapIcon } from "./RewardGraphics";
@@ -10,13 +10,24 @@ export default function RewardsModal({
   onClose,
   rewards = [],
   onRewardClaimed,
+  onRefresh,
   coinBalance = 0,
 }) {
   const [activeScratchReward, setActiveScratchReward] = useState(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
 
   useEffect(() => {
     if (!isOpen) {
       setActiveScratchReward(null);
+      return;
+    }
+    if (typeof onRefreshRef.current === "function") {
+      setIsRefreshing(true);
+      Promise.resolve(onRefreshRef.current())
+        .catch(() => {})
+        .finally(() => setIsRefreshing(false));
     }
   }, [isOpen]);
 
@@ -59,12 +70,31 @@ export default function RewardsModal({
             <ArrowLeft className="w-4 h-4 text-white" />
           </button>
 
-          {/* Right: Balance Pill */}
-          <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#181412] border border-amber-500/40 shadow-sm">
-            <GoldCoin className="w-4 h-4" />
-            <span className="text-white font-extrabold text-xs sm:text-sm tracking-wide">
-              {formattedBalance}
-            </span>
+          {/* Right: Refresh + Balance Pill */}
+          <div className="flex items-center gap-2">
+            {typeof onRefresh === "function" && (
+              <button
+                type="button"
+                disabled={isRefreshing}
+                onClick={() => {
+                  triggerHaptic(10);
+                  setIsRefreshing(true);
+                  Promise.resolve(onRefresh())
+                    .catch(() => {})
+                    .finally(() => setIsRefreshing(false));
+                }}
+                aria-label="Refresh rewards"
+                className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 flex items-center justify-center text-gray-300 hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+              </button>
+            )}
+            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#181412] border border-amber-500/40 shadow-sm">
+              <GoldCoin className="w-4 h-4" />
+              <span className="text-white font-extrabold text-xs sm:text-sm tracking-wide">
+                {formattedBalance}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -97,6 +127,21 @@ export default function RewardsModal({
               <p className="text-xs text-purple-200/90 font-medium mt-1 leading-snug">
                 Scratch and win amazing rewards!
               </p>
+            </div>
+          </div>
+
+          {/* Reward Rules & Expiry Info Card */}
+          <div className="px-3.5 sm:px-4">
+            <div className="rounded-2xl border border-purple-400/20 bg-purple-950/35 px-3.5 py-2.5 text-[11px] text-purple-100/90 space-y-1">
+              <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                <span>Reward Rules &amp; Validity</span>
+              </div>
+              <ul className="space-y-0.5 text-[10px] text-purple-200/80 list-disc pl-4 leading-relaxed">
+                <li>Scratch cards are awarded after qualifying completed calls (max 1 card per call).</li>
+                <li>Unscratched cards never expire while your account stays active.</li>
+                <li>Won coins are credited instantly for in-app calling (non-transferable, no cash value).</li>
+              </ul>
             </div>
           </div>
 
@@ -212,7 +257,7 @@ export default function RewardsModal({
                           </span>
                         )}
 
-                        <span className="text-[8px] text-zinc-500 block mt-0.5 truncate">
+                        <span className="text-[9px] text-zinc-400 block mt-1 leading-tight">
                           {card.displayTime || "Recently"}
                         </span>
                       </div>

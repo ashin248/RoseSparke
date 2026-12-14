@@ -2,6 +2,7 @@ import React from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowLeft, ShieldCheck, Mail, Sparkles, Lock } from "lucide-react";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
+import { COMPLIANCE_INFO } from "../config/compliance";
 
 export default function TermsPage() {
   const location = useLocation();
@@ -12,16 +13,14 @@ export default function TermsPage() {
     ? "/admin/dashboard"
     : currentHost?.id
     ? "/host/dashboard"
-    : authUser?.id
-    ? "/"
-    : "/auth";
+    : "/";
   const backLabel = adminSession?.isAuthenticated
     ? "Back to Admin"
     : currentHost?.id
     ? "Back to Workstation"
     : authUser?.id
     ? "Back to App"
-    : "Back to Sign In";
+    : "Back to Home";
 
   return (
     <div className="min-h-screen bg-[#070712] text-white flex flex-col items-center justify-start py-8 px-4 sm:px-6">
@@ -35,7 +34,7 @@ export default function TermsPage() {
             <ArrowLeft className="w-4 h-4" />
             <span>{backLabel}</span>
           </Link>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <Link
               to="/terms"
               className={`px-3 py-1 rounded-full border transition-colors ${
@@ -55,6 +54,12 @@ export default function TermsPage() {
               }`}
             >
               Privacy Policy
+            </Link>
+            <Link
+              to="/refund-policy"
+              className="px-3 py-1 rounded-full border bg-white/5 border-white/10 text-gray-400 hover:text-white transition-colors"
+            >
+              Refund Policy
             </Link>
           </div>
         </div>
@@ -79,7 +84,7 @@ export default function TermsPage() {
               : "Terms of Service & Community Guidelines"}
           </h1>
           <p className="text-xs text-gray-400">
-            Effective Date: April 2026 • Governed by the Laws of India (including IT Rules 2021)
+            Effective Date: {COMPLIANCE_INFO.effectiveDate} • Governed by the Laws of India (including IT Rules 2021)
           </p>
         </div>
 
@@ -135,7 +140,13 @@ export default function TermsPage() {
                 Data Retention &amp; Deletion Rights
               </h2>
               <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
-                Pursuant to Rule 3(1)(h) of the Information Technology (Intermediary Guidelines and Digital Media Ethics Code) Rules, 2021, access logs, account identifiers, and transaction records are retained for a minimum of 180 days. You may request account closure or data review at any time by writing to <span className="text-rose-300 font-mono">grievance@rosesparke.com</span>.
+                Pursuant to Rule 3(1)(h) of the Information Technology (Intermediary Guidelines and Digital Media Ethics Code) Rules, 2021, access logs, account identifiers, and transaction records are retained for a minimum of 180 days. You may request account closure or data review at any time by writing to{" "}
+                <a
+                  href={`mailto:${COMPLIANCE_INFO.grievanceEmail}`}
+                  className="text-rose-300 hover:underline font-mono"
+                >
+                  {COMPLIANCE_INFO.grievanceEmail}
+                </a>.
               </p>
             </section>
           </>
@@ -190,9 +201,17 @@ export default function TermsPage() {
               </h2>
               <ul className="list-disc pl-6 space-y-1.5 text-xs text-gray-400">
                 <li>Voice and video calls are billed per second at the server-configured coin rates displayed before and during calls.</li>
-                <li>Purchased coins are non-transferable in-app credits for calling and are non-refundable once credited, except for verified duplicate payments or unsettled gateway charges investigated by support.</li>
+                <li>Purchased coins are non-transferable in-app credits for calling and are non-refundable once credited, except for verified duplicate payments or unsettled gateway charges investigated by support (processed within 5–7 working days to the original payment method).</li>
                 <li>Host earnings are credited in INR and eligible for withdrawal to verified UPI or bank accounts subject to platform minimum withdrawal limits, daily auto-payout caps, and security review.</li>
               </ul>
+              <div className="pt-1">
+                <Link
+                  to="/refund-policy"
+                  className="text-xs text-rose-400 hover:text-rose-300 underline font-semibold"
+                >
+                  Read full Refund &amp; Cancellation Policy &rarr;
+                </Link>
+              </div>
             </section>
 
             {/* Section 5 */}
@@ -218,20 +237,62 @@ export default function TermsPage() {
             If you face an issue, payment dispute, privacy request, or wish to report a concern about another user or host, contact our support desk:
           </p>
           <div className="text-xs font-mono text-gray-300 space-y-1.5 bg-black/40 p-4 rounded-xl border border-white/10">
-            <p>Desk: <span className="text-white">Safety &amp; Community Care, RoseSparke India</span></p>
-            <p>Email: <span className="text-rose-400">grievance@rosesparke.com</span> (CC: legal@rosesparke.com)</p>
+            <p>
+              Grievance Officer:{" "}
+              <span className="text-white">{COMPLIANCE_INFO.grievanceOfficer.name}</span>{" "}
+              ({COMPLIANCE_INFO.legalEntityName})
+            </p>
+            <p>
+              Email:{" "}
+              <a
+                href={`mailto:${COMPLIANCE_INFO.grievanceEmail}`}
+                className="text-rose-400 hover:underline"
+              >
+                {COMPLIANCE_INFO.grievanceEmail}
+              </a>{" "}
+              (CC:{" "}
+              <a
+                href={`mailto:${COMPLIANCE_INFO.legalEmail}`}
+                className="text-gray-300 hover:underline"
+              >
+                {COMPLIANCE_INFO.legalEmail}
+              </a>
+              )
+            </p>
+            <p>
+              Phone: <span className="text-cyan-300">{COMPLIANCE_INFO.grievanceOfficer.phone}</span>{" "}
+              • Office: <span className="text-gray-300 font-sans">{COMPLIANCE_INFO.grievanceOfficer.address}</span>
+            </p>
             <p>Acknowledgment: &le; 24 Hours | Resolution: &le; 15 Days</p>
           </div>
-          <div className="pt-1">
+          <div className="pt-1 flex flex-wrap items-center gap-4">
             <Link to="/grievance" className="text-xs text-rose-400 hover:text-rose-300 underline font-semibold">
-              Visit our Help &amp; Grievance Support Page &rarr;
+              Grievance &amp; Abuse Portal &rarr;
+            </Link>
+            <Link to="/refund-policy" className="text-xs text-gray-300 hover:text-white underline font-semibold">
+              Refund Policy &rarr;
+            </Link>
+            <Link to="/contact" className="text-xs text-gray-300 hover:text-white underline font-semibold">
+              Contact Us &rarr;
+            </Link>
+            <Link to="/faq" className="text-xs text-gray-300 hover:text-white underline font-semibold">
+              Help Center / FAQ &rarr;
             </Link>
           </div>
         </section>
 
         {/* Footer */}
-        <footer className="text-center text-xs text-gray-500 pt-4">
-          <p>&copy; {new Date().getFullYear()} RoseSparke. All rights reserved. Governed by the laws of India.</p>
+        <footer className="text-center text-xs text-gray-500 pt-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-gray-400">
+            <Link to="/" className="hover:text-white transition-colors">Home</Link>
+            <Link to="/about" className="hover:text-white transition-colors">About Us</Link>
+            <Link to="/refund-policy" className="hover:text-white transition-colors">Refund Policy</Link>
+            <Link to="/contact" className="hover:text-white transition-colors">Contact Us</Link>
+            <Link to="/faq" className="hover:text-white transition-colors">FAQ</Link>
+          </div>
+          <p>
+            &copy; {new Date().getFullYear()} {COMPLIANCE_INFO.brandName} ({COMPLIANCE_INFO.legalEntityName}). All rights reserved. Governed by the laws of India.
+          </p>
         </footer>
       </div>
     </div>

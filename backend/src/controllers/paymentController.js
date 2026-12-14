@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import mongoose from "mongoose";
 import { PaymentOrder } from "../models/PaymentOrder.js";
+import { CallTransaction } from "../models/CallTransaction.js";
 import { User } from "../models/User.js";
 import { AuditLog } from "../models/AuditLog.js";
 import {
@@ -26,6 +27,7 @@ import {
 } from "../config/cashfree.js";
 import { isWebhookTimestampFresh } from "../config/cashfreePayout.js";
 import { processCashfreePayoutWebhook } from "../services/payoutService.js";
+import { normalizeIndianMobileNumber } from "../utils/validationHelper.js";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_CAS_RETRIES = 6;
@@ -100,7 +102,7 @@ const sanitizeCustomerId = (val) => {
   return cleaned || `user_${Date.now()}`;
 };
 
-const resolveCustomerDetails = (userDoc, resolvedUserId, req) => {
+const resolveCustomerDetails = (userDoc, resolvedUserId, req, validatedPhone) => {
   const customerId = sanitizeCustomerId(userDoc?._id || resolvedUserId);
 
   const rawName =
@@ -116,21 +118,11 @@ const resolveCustomerDetails = (userDoc, resolvedUserId, req) => {
     ? candidateEmail
     : "payments@rosesparke.com";
 
-  const rawDigits = String(
-    userDoc?.phone || req.user?.phone || ""
-  ).replace(/\D/g, "");
-  let customerPhone = "9999999999";
-  if (rawDigits.length === 10) {
-    customerPhone = rawDigits;
-  } else if (rawDigits.length === 12 && rawDigits.startsWith("91")) {
-    customerPhone = rawDigits.slice(2);
-  }
-
   return {
     customer_id: customerId,
     customer_name: customerName,
     customer_email: customerEmail,
-    customer_phone: customerPhone,
+    customer_phone: validatedPhone,
   };
 };
 
@@ -447,7 +439,7 @@ const adjustUserPaidWalletNetDelta = async (targetUserId, netDeltaINR = 0) => {
  * Atomic CAS refund clawback for a user's unspent paid coins & paid net INR.
  * Eliminates TOCTOU race between reading walletNetValueINR and deducting coins/net INR.
  */
-const clawbackUserWalletForRefund = async (targetUserId, coinsToClawBack, refundedNetINR) => {
+export const clawbackUserWalletForRefund = async (targetUserId, coinsToClawBack, refundedNetINR) => {
   const targetCoins = Math.max(0, Math.round(Number(coinsToClawBack) || 0));
   const targetNet = round2(Math.max(0, Number(refundedNetINR) || 0));
   if (!targetUserId || !mongoose.isValidObjectId(targetUserId) || (targetCoins <= 0 && targetNet <= 0)) {
@@ -977,6 +969,44 @@ export const createPaymentOrder = async (req, res, next) => {
     }
     const storedUserId = String(userDoc._id);
 
+    // Resolve and enforce a real 10-digit Indian mobile number for Cashfree PG (never send dummy "9999999999")
+    const rawBodyPhone =
+      req.body.customerPhone !== undefined
+        ? req.body.customerPhone
+        : req.body.phone;
+    let validatedCustomerPhone = null;
+
+    if (rawBodyPhone !== undefined && rawBodyPhone !== null && String(rawBodyPhone).trim() !== "") {
+      validatedCustomerPhone = normalizeIndianMobileNumber(rawBodyPhone);
+      if (!validatedCustomerPhone) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_PHONE",
+          message: "Please enter a valid 10-digit Indian mobile number (starting with 6–9).",
+        });
+      }
+      if (userDoc.phone !== validatedCustomerPhone) {
+        await User.updateOne(
+          { _id: userDoc._id },
+          { $set: { phone: validatedCustomerPhone } }
+        ).catch(() => {});
+        userDoc.phone = validatedCustomerPhone;
+      }
+    } else {
+      validatedCustomerPhone =
+        normalizeIndianMobileNumber(userDoc.phone) ||
+        normalizeIndianMobileNumber(req.user?.phone);
+    }
+
+    if (!validatedCustomerPhone) {
+      return res.status(400).json({
+        success: false,
+        code: "PHONE_REQUIRED",
+        message:
+          "Please provide a valid 10-digit Indian mobile number before proceeding to Cashfree checkout.",
+      });
+    }
+
     let cfConfig;
     try {
       cfConfig = getCashfreeConfig();
@@ -998,7 +1028,12 @@ export const createPaymentOrder = async (req, res, next) => {
       order_id: generatedOrderId,
       order_amount: orderAmount,
       order_currency: "INR",
-      customer_details: resolveCustomerDetails(userDoc, storedUserId, req),
+      customer_details: resolveCustomerDetails(
+        userDoc,
+        storedUserId,
+        req,
+        validatedCustomerPhone
+      ),
       ...(Object.keys(orderMeta).length > 0 ? { order_meta: orderMeta } : {}),
       order_note: `RoseSparke Coin Pack ${canonicalPackId} (${parsedCoins} coins)`.slice(0, 200),
       order_tags: {
@@ -2174,11 +2209,141 @@ export const handleCashfreePayoutWebhook = async (req, res, next) => {
   }
 };
 
+/**
+ * Returns the logged-in client's recharge payment orders (Paid, Pending, Failed)
+ * and coin spend call history, plus wallet summary totals.
+ */
+export const getPaymentHistory = async (req, res, next) => {
+  try {
+    const clientId = resolveAuthenticatedClientId(req);
+    if (!clientId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required to view wallet history.",
+      });
+    }
+
+    const userDoc = await resolveUserDoc(clientId);
+    if (!userDoc?._id) {
+      return res.status(404).json({
+        success: false,
+        message: "Client account not found.",
+      });
+    }
+
+    const canonicalUserId = String(userDoc._id);
+    const [rawOrders, rawSpends] = await Promise.all([
+      PaymentOrder.find({ userId: canonicalUserId })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .select(
+          "orderId packId coins amount currency status paymentMethod paymentGroup paymentId bankReference coinsCredited paidAt createdAt errorReason refundStatus refundedAmountINR"
+        )
+        .lean(),
+      CallTransaction.find({
+        callerId: canonicalUserId,
+        coinsDeducted: { $gt: 0 },
+      })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .select(
+          "callId hostId hostName callType durationSeconds billedSeconds billedMinutes coinsDeducted createdAt"
+        )
+        .lean(),
+    ]);
+
+    let totalRechargedINR = 0;
+    let totalCoinsPurchased = 0;
+    let paidOrdersCount = 0;
+    let pendingOrdersCount = 0;
+    let failedOrdersCount = 0;
+
+    const orders = rawOrders.map((ord) => {
+      const normalized = String(ord.status || "created").toLowerCase();
+      let displayStatus = "Pending";
+      if (normalized === "paid" || ord.coinsCredited) {
+        displayStatus = "Paid";
+        paidOrdersCount += 1;
+        totalRechargedINR += Number(ord.amount) || 0;
+        totalCoinsPurchased += Number(ord.coins) || 0;
+      } else if (normalized === "failed") {
+        displayStatus = "Failed";
+        failedOrdersCount += 1;
+      } else {
+        displayStatus = "Pending";
+        pendingOrdersCount += 1;
+      }
+
+      const pkg = findRechargePackage(ord.packId);
+      return {
+        orderId: ord.orderId,
+        packId: ord.packId,
+        packLabel: pkg?.label || `Pack ${ord.packId}`,
+        coins: Number(ord.coins) || 0,
+        amount: round2(Number(ord.amount) || 0),
+        currency: ord.currency || "INR",
+        status: ord.status || "created",
+        displayStatus,
+        paymentMethod: ord.paymentMethod || "Cashfree Checkout",
+        paymentGroup: ord.paymentGroup || null,
+        paymentId: ord.paymentId || null,
+        bankReference: ord.bankReference || null,
+        coinsCredited: Boolean(ord.coinsCredited),
+        paidAt: ord.paidAt || null,
+        createdAt: ord.createdAt || null,
+        errorReason: ord.errorReason || null,
+        refundStatus: ord.refundStatus || null,
+        refundedAmountINR: round2(Number(ord.refundedAmountINR) || 0),
+      };
+    });
+
+    let totalCoinsSpent = 0;
+    const coinSpends = rawSpends.map((tx) => {
+      const coinsSpent = Number(tx.coinsDeducted) || 0;
+      totalCoinsSpent += coinsSpent;
+      const durationSec = Number(tx.durationSeconds) || 0;
+      const billedSec = Number(tx.billedSeconds) || durationSec;
+      return {
+        id: String(tx._id),
+        callId: tx.callId || String(tx._id),
+        hostId: String(tx.hostId || ""),
+        hostName: tx.hostName || "Host",
+        callType: tx.callType === "video" ? "video" : "audio",
+        durationSeconds: durationSec,
+        billedSeconds: billedSec,
+        billedMinutes: Number(tx.billedMinutes) || 0,
+        coinsDeducted: coinsSpent,
+        createdAt: tx.createdAt || null,
+      };
+    });
+
+    return res.json({
+      success: true,
+      orders,
+      coinSpends,
+      summary: {
+        coinBalance: Number(userDoc.coinBalance) || 0,
+        rewardCoinBalance: Number(userDoc.rewardCoinBalance) || 0,
+        totalRechargedINR: round2(totalRechargedINR),
+        totalCoinsPurchased,
+        totalCoinsSpent,
+        paidOrdersCount,
+        pendingOrdersCount,
+        failedOrdersCount,
+      },
+    });
+  } catch (error) {
+    if (typeof next === "function") return next(error);
+    throw error;
+  }
+};
+
 export default {
   createPaymentOrder,
   verifyPayment,
   verifyPaymentSignature,
   checkOrderStatus,
+  getPaymentHistory,
   verifyCashfreeWebhookSignature,
   handleCashfreeWebhook,
   handleCashfreePayoutWebhook,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   Mail,
   Lock,
@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Clock,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import { triggerHaptic } from "../../utils/haptics";
@@ -83,6 +84,13 @@ const GoogleIcon = () => (
 const isValidEmail = (value) =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value).trim());
 
+const formatCountdown = (totalSeconds) => {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+};
+
 export default function AuthPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -149,6 +157,7 @@ export default function AuthPage() {
   // Separated cooldowns so hitting OTP resend limit NEVER blocks verifying an already received OTP
   const [otpSendCooldown, setOtpSendCooldown] = useState(0);
   const [otpVerifyCooldown, setOtpVerifyCooldown] = useState(0);
+  const [otpExpirySeconds, setOtpExpirySeconds] = useState(0);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSendingOtp, setIsSendingOtp] = useState(false);
@@ -233,6 +242,15 @@ export default function AuthPage() {
     return () => clearTimeout(timer);
   }, [otpVerifyCooldown]);
 
+  // OTP validity countdown timer (matches backend 10-minute OTP TTL)
+  useEffect(() => {
+    if (step !== "otp" || otpExpirySeconds <= 0) return undefined;
+    const timer = setTimeout(() => {
+      setOtpExpirySeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [step, otpExpirySeconds]);
+
   const highlightTermsBox = useCallback(
     (customMessage) => {
       setTermsError(true);
@@ -273,6 +291,7 @@ export default function AuthPage() {
       if (resetStep) {
         setStep("details");
         setOtp("");
+        setOtpExpirySeconds(0);
       }
       if (!keepEmail) {
         setEmail("");
@@ -419,11 +438,10 @@ export default function AuthPage() {
       if (!validateRegisterNicknameBeforeSubmit()) {
         return false;
       }
-    }
-
-    if (!is18PlusAccepted) {
-      highlightTermsBox();
-      return false;
+      if (!is18PlusAccepted) {
+        highlightTermsBox();
+        return false;
+      }
     }
 
     if (typeof sendUserOtp !== "function") {
@@ -454,6 +472,9 @@ export default function AuthPage() {
         );
         setOtpSendCooldown(
           Number(res.remainingSeconds) > 0 ? Number(res.remainingSeconds) : 60
+        );
+        setOtpExpirySeconds(
+          Number(res.expiresInSeconds) > 0 ? Number(res.expiresInSeconds) : 600
         );
 
         setTimeout(() => {
@@ -601,13 +622,14 @@ export default function AuthPage() {
       return;
     }
 
-    if (mode === "register" && !validateRegisterNicknameBeforeSubmit()) {
-      return;
-    }
-
-    if (!is18PlusAccepted) {
-      highlightTermsBox();
-      return;
+    if (mode === "register") {
+      if (!validateRegisterNicknameBeforeSubmit()) {
+        return;
+      }
+      if (!is18PlusAccepted) {
+        highlightTermsBox();
+        return;
+      }
     }
 
     if (!/^\d{6}$/.test(cleanOtp)) {
@@ -630,8 +652,8 @@ export default function AuthPage() {
         email: cleanEmail,
         otp: cleanOtp,
         nickname: mode === "register" ? nickname.trim() : undefined,
-        is18PlusVerified: true,
-        termsAccepted: true,
+        is18PlusVerified: mode === "register" ? Boolean(is18PlusAccepted) : true,
+        termsAccepted: mode === "register" ? Boolean(is18PlusAccepted) : true,
         mode,
       });
 
@@ -690,21 +712,22 @@ export default function AuthPage() {
   };
 
   // Determine whether Google button should be intercepted to highlight missing fields in-place
+  // Returning users on Sign In are not blocked by a repeated checkbox; brand-new Google users still complete Terms in pendingGoogle.
   const isGoogleGuardActive =
-    !is18PlusAccepted ||
-    (mode === "register" &&
-      (!validateNicknameClient(nickname).valid ||
-        isCheckingNickname ||
-        (nicknameStatus !== null && nicknameStatus.available === false)));
+    mode === "register" &&
+    (!is18PlusAccepted ||
+      !validateNicknameClient(nickname).valid ||
+      isCheckingNickname ||
+      (nicknameStatus !== null && nicknameStatus.available === false));
 
   const handleGoogleGuardClick = () => {
     if (mode === "register") {
       if (!validateRegisterNicknameBeforeSubmit()) {
         return;
       }
-    }
-    if (!is18PlusAccepted) {
-      highlightTermsBox();
+      if (!is18PlusAccepted) {
+        highlightTermsBox();
+      }
     }
   };
 
@@ -716,7 +739,9 @@ export default function AuthPage() {
       return;
     }
 
-    if (!is18PlusRef.current) {
+    const currentMode = modeRef.current;
+
+    if (currentMode === "register" && !is18PlusRef.current) {
       highlightTermsBox();
       return;
     }
@@ -727,7 +752,6 @@ export default function AuthPage() {
     }
 
     const trimmedNick = nicknameRef.current.trim();
-    const currentMode = modeRef.current;
 
     setError("");
     setSuccessMsg("");
@@ -740,8 +764,8 @@ export default function AuthPage() {
       const res = await loginWithGoogle({
         credential: response.credential,
         nickname: currentMode === "register" && trimmedNick ? trimmedNick : undefined,
-        is18PlusVerified: Boolean(is18PlusRef.current),
-        termsAccepted: Boolean(is18PlusRef.current),
+        is18PlusVerified: currentMode === "register" ? Boolean(is18PlusRef.current) : false,
+        termsAccepted: currentMode === "register" ? Boolean(is18PlusRef.current) : false,
         mode: currentMode,
       });
 
@@ -932,6 +956,8 @@ export default function AuthPage() {
     triggerHaptic(10);
     setStep("details");
     setOtp("");
+    setOtpSendCooldown(0);
+    setOtpExpirySeconds(0);
     setError("");
     setSuccessMsg("");
     setTimeout(() => emailInputRef.current?.focus(), 100);
@@ -1092,6 +1118,34 @@ export default function AuthPage() {
     </div>
   );
 
+  const renderLoginConsentNote = () => (
+    <p className="text-[11px] text-gray-400 leading-relaxed text-center px-1">
+      By signing in, you confirm that you are 18+ and agree to our{" "}
+      <button
+        type="button"
+        onClick={() => setIsTermsModalOpen(true)}
+        className="text-rose-400 hover:text-rose-300 font-semibold underline underline-offset-2 cursor-pointer"
+      >
+        Terms
+      </button>
+      ,{" "}
+      <Link
+        to="/privacy"
+        className="text-rose-400 hover:text-rose-300 font-semibold underline underline-offset-2"
+      >
+        Privacy Policy
+      </Link>
+      , and{" "}
+      <Link
+        to="/refund-policy"
+        className="text-rose-400 hover:text-rose-300 font-semibold underline underline-offset-2"
+      >
+        Refund Policy
+      </Link>
+      .
+    </p>
+  );
+
   return (
     <div className="min-h-screen w-full bg-[#030308] flex items-center justify-center p-3 sm:p-6 text-white selection:bg-purple-500/30">
       {/* Background */}
@@ -1104,11 +1158,13 @@ export default function AuthPage() {
       <div className="w-full max-w-[420px] rounded-3xl bg-[#090914] border border-white/10 shadow-[0_10px_40px_rgba(0,0,0,0.8)] backdrop-blur-2xl p-6 sm:p-7 relative z-10 flex flex-col transition-all">
         {/* Brand */}
         <div className="flex items-center justify-center mb-5">
-          <img
-            src="/rosesparke.logoText.png"
-            alt="RoseSparke"
-            className="h-10 sm:h-11 w-auto object-contain drop-shadow-[0_0_20px_rgba(244,63,94,0.35)]"
-          />
+          <Link to="/" title="Back to RoseSparke Home">
+            <img
+              src="/rosesparke.logoText.png"
+              alt="RoseSparke"
+              className="h-10 sm:h-11 w-auto object-contain drop-shadow-[0_0_20px_rgba(244,63,94,0.35)]"
+            />
+          </Link>
         </div>
 
         {/* Suspended User Notice */}
@@ -1124,13 +1180,21 @@ export default function AuthPage() {
                 <strong>{authUser.banReason || "Policy violation"}</strong>.
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => logoutUser?.()}
-              className="self-end px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-[11px] font-semibold text-rose-100 cursor-pointer transition-colors"
-            >
-              Sign Out
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Link
+                to="/grievance"
+                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-semibold text-white transition-colors"
+              >
+                Appeal Suspension
+              </Link>
+              <button
+                type="button"
+                onClick={() => logoutUser?.()}
+                className="px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-[11px] font-semibold text-rose-100 cursor-pointer transition-colors"
+              >
+                Sign Out
+              </button>
+            </div>
           </div>
         )}
 
@@ -1298,8 +1362,8 @@ export default function AuthPage() {
                 {/* Mandatory Nickname (Register Mode) */}
                 {mode === "register" && renderNicknameField()}
 
-                {/* Terms & Conditions Consent */}
-                {renderTermsCheckbox()}
+                {/* Terms & Conditions Consent: mandatory checkbox for registration, concise note for returning Sign In */}
+                {mode === "register" ? renderTermsCheckbox() : renderLoginConsentNote()}
 
                 {/* Step 1 Submit: Send Verification Code */}
                 <div className="pt-1">
@@ -1485,13 +1549,36 @@ export default function AuthPage() {
                       className="bg-transparent flex-1 min-w-0 text-white placeholder-gray-600 text-base tracking-[0.35em] focus:outline-none font-mono font-bold"
                     />
                   </div>
+
+                  {/* OTP Expiry Timer & Spam Folder Hint */}
+                  <div className="mt-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-mono font-semibold ${
+                          otpExpirySeconds > 60
+                            ? "text-cyan-300"
+                            : otpExpirySeconds > 0
+                            ? "text-amber-300"
+                            : "text-rose-400"
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        {otpExpirySeconds > 0
+                          ? `Code expires in ${formatCountdown(otpExpirySeconds)}`
+                          : "Code expired — click Resend Code above"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-gray-400 leading-relaxed">
+                      Don&apos;t see the email? Check your Spam, Junk, or Promotions folder.
+                    </p>
+                  </div>
                 </div>
 
                 {/* Keep nickname editable if user wants to tweak before final verify */}
                 {mode === "register" && renderNicknameField()}
 
-                {/* Keep Terms visible on Step 2 as well */}
-                {renderTermsCheckbox()}
+                {/* Keep Terms visible on Step 2 */}
+                {mode === "register" ? renderTermsCheckbox() : renderLoginConsentNote()}
 
                 {/* Step 2 Submit: Verify & Create Account / Sign In */}
                 <div className="pt-1">
@@ -1532,12 +1619,46 @@ export default function AuthPage() {
           </form>
         )}
 
-        {/* Privacy Assurance Footer */}
-        <div className="mt-5 pt-4 border-t border-white/5 flex items-center justify-center gap-1.5 text-[11px] text-gray-500 text-center">
-          <ShieldCheck className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          <span>
-            Private by design: Your email &amp; email photo are never shared with hosts.
-          </span>
+        {/* Privacy Assurance & Legal / Host Navigation Footer */}
+        <div className="mt-5 pt-4 border-t border-white/5 space-y-3 text-center">
+          <div className="flex items-center justify-center gap-1.5 text-[11px] text-gray-500">
+            <ShieldCheck className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+            <span>
+              Private by design: Your email &amp; email photo are never shared with hosts.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-[11px] text-gray-400">
+            <Link to="/terms" className="hover:text-white transition-colors">
+              Terms
+            </Link>
+            <span className="text-white/15">•</span>
+            <Link to="/privacy" className="hover:text-white transition-colors">
+              Privacy
+            </Link>
+            <span className="text-white/15">•</span>
+            <Link to="/refund-policy" className="hover:text-white transition-colors">
+              Refund Policy
+            </Link>
+            <span className="text-white/15">•</span>
+            <Link to="/contact" className="hover:text-white transition-colors">
+              Contact
+            </Link>
+            <span className="text-white/15">•</span>
+            <Link to="/grievance" className="hover:text-rose-300 transition-colors">
+              Grievance
+            </Link>
+          </div>
+
+          <div className="pt-1 text-[11px] text-gray-400">
+            <span>Are you a registered host? </span>
+            <Link
+              to="/host/login"
+              className="text-purple-300 hover:text-purple-200 font-semibold underline underline-offset-2"
+            >
+              Host Login &rarr;
+            </Link>
+          </div>
         </div>
       </div>
 

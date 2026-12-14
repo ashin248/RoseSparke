@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
-import { AlertTriangle } from "lucide-react";
+import { Link } from "react-router-dom";
+import { AlertTriangle, Scale, ChevronLeft, ChevronRight } from "lucide-react";
 import ReportsHeader from "./components/ReportsHeader";
 import ReportsStats from "./components/ReportsStats";
 import ReportsSearch from "./components/ReportsSearch";
@@ -46,6 +47,20 @@ function getModerationConfirmCopy(action) {
         confirmLabel: "Yes, Unfreeze Wallet",
         confirmClass: "bg-emerald-600 hover:bg-emerald-500 text-white",
       };
+    case "warn":
+      return {
+        title: "Confirm Official Warning",
+        body: `Issue an official moderation warning for report #${action?.report?.id} against ${userName}? This adds +1 strike to the user's moderation record and marks the report as warned.`,
+        confirmLabel: "Yes, Issue Warning",
+        confirmClass: "bg-amber-500 hover:bg-amber-400 text-slate-950",
+      };
+    case "dismiss":
+      return {
+        title: "Confirm Dismiss False Report",
+        body: `Dismiss report #${action?.report?.id} against ${userName}? It will be marked as dismissed and excluded from the 3-strike auto-ban count.`,
+        confirmLabel: "Yes, Dismiss Report",
+        confirmClass: "bg-slate-600 hover:bg-slate-500 text-white",
+      };
     case "resolve":
     default:
       return {
@@ -60,7 +75,7 @@ function getModerationConfirmCopy(action) {
 export default function AdminReports() {
   const reports = useReports();
   const filters = useReportFilters(reports.allReports, reports.getClientData);
-  const moderation = useReportModeration(reports.showNotification);
+  const moderation = useReportModeration(reports.showNotification, reports.refreshReports);
   const dossier = useDossier();
 
   const [inspectIncidentId, setInspectIncidentId] = useState(null);
@@ -96,6 +111,21 @@ export default function AdminReports() {
       {/* Main Content Area */}
       <main className="max-w-7xl w-full mx-auto p-4 sm:p-8 space-y-6 sm:space-y-8 flex-1 relative z-10">
         {/* 1. QUICK METRICS OVERVIEW */}
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-violet-950/30 border border-violet-500/30">
+          <div className="flex items-center gap-2.5 text-xs text-violet-200">
+            <Scale className="w-4 h-4 text-violet-400 shrink-0" />
+            <span>
+              Public IT Rules 2021 grievances also have a dedicated SLA Queue with 24h/15d tracking &amp; direct email replies.
+            </span>
+          </div>
+          <Link
+            to="/admin/grievances"
+            className="px-3.5 py-1.5 rounded-xl bg-violet-600/30 hover:bg-violet-600/45 border border-violet-400/40 text-violet-100 text-xs font-bold shrink-0 transition-all"
+          >
+            Open Dedicated Grievance Queue →
+          </Link>
+        </div>
+
         <ReportsStats
           totalCount={reports.allReports.length}
           pendingCount={reports.pendingCount}
@@ -120,6 +150,8 @@ export default function AdminReports() {
             bannedCount={reports.bannedCount}
             frozenCount={reports.frozenCount}
             resolvedCount={reports.resolvedCount}
+            dismissedCount={reports.dismissedCount}
+            grievanceCount={reports.grievanceCount}
             statusFilter={filters.statusFilter}
             setStatusFilter={filters.setStatusFilter}
             reasonFilter={filters.reasonFilter}
@@ -145,6 +177,8 @@ export default function AdminReports() {
             onFreezeWallet={moderation.handleFreezeWallet}
             onUnfreezeWallet={moderation.handleUnfreezeWallet}
             onResolveReport={moderation.handleResolveReport}
+            onDismissReport={moderation.handleDismissReport}
+            onWarnReport={moderation.handleWarnReport}
             onExportDossier={dossier.handleExportDossier}
             onInspectIncident={(report) => setInspectIncidentId(report?.id ?? null)}
           />
@@ -159,9 +193,40 @@ export default function AdminReports() {
             onFreezeWallet={moderation.handleFreezeWallet}
             onUnfreezeWallet={moderation.handleUnfreezeWallet}
             onResolveReport={moderation.handleResolveReport}
+            onDismissReport={moderation.handleDismissReport}
+            onWarnReport={moderation.handleWarnReport}
             onExportDossier={dossier.handleExportDossier}
             onInspectIncident={(report) => setInspectIncidentId(report?.id ?? null)}
           />
+        )}
+
+        {/* SERVER-SIDE PAGINATION */}
+        {reports.pagination.total > reports.pagination.limit && (
+          <div className="p-4 rounded-2xl bg-[#0b0b1a]/95 border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-gray-300">
+            <span>
+              Page {reports.pagination.page} of {reports.pagination.totalPages} ({reports.pagination.total.toLocaleString()} total reports)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={reports.page <= 1 || reports.isLoadingReports}
+                onClick={() => reports.setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+              <button
+                type="button"
+                disabled={!reports.pagination.hasMore || reports.isLoadingReports}
+                onClick={() => reports.setPage((p) => p + 1)}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         )}
       </main>
 
@@ -177,6 +242,8 @@ export default function AdminReports() {
         onFreezeWallet={moderation.handleFreezeWallet}
         onUnfreezeWallet={moderation.handleUnfreezeWallet}
         onResolveReport={moderation.handleResolveReport}
+        onDismissReport={moderation.handleDismissReport}
+        onWarnReport={moderation.handleWarnReport}
         onExportDossier={dossier.handleExportDossier}
       />
 

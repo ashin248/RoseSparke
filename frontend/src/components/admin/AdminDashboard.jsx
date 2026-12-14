@@ -1,5 +1,5 @@
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Shield,
@@ -11,8 +11,16 @@ import {
   ArrowRight,
   LogOut,
   DollarSign,
+  CreditCard,
+  Scale,
+  Settings,
+  ScrollText,
+  Radio,
+  Wallet,
+  RefreshCw,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
+import adminApi from "../../services/adminApi";
 import { triggerHaptic } from "../../utils/haptics";
 import { playAdminStepSound } from "../../utils/adminAuth";
 
@@ -175,6 +183,44 @@ const CARD_THEMES = {
     arrowBackground: "bg-rose-500/20",
     arrowHover: "group-hover:bg-rose-500 group-hover:text-white",
   },
+  violet: {
+    background: "from-[#150E2D]/95 via-[#1C123B]/90 to-[#0E122B]/90",
+    border: "border-violet-500/35",
+    hoverBorder: "hover:border-violet-400",
+    hoverShadow: "hover:shadow-[0_15px_45px_rgba(139,92,246,0.28)]",
+    glow: "bg-violet-500/18",
+    iconBackground: "bg-gradient-to-tr from-violet-500/25 to-indigo-600/30",
+    iconBorder: "border-violet-400/40",
+    iconShadow: "shadow-violet-950/60",
+    iconColor: "text-violet-300",
+    badgeBackground: "bg-violet-500/20",
+    badgeBorder: "border-violet-400/35",
+    badgeColor: "text-violet-200",
+    titleHover: "group-hover:text-violet-300",
+    divider: "border-violet-500/20",
+    actionColor: "text-violet-300",
+    arrowBackground: "bg-violet-500/20",
+    arrowHover: "group-hover:bg-violet-500 group-hover:text-white",
+  },
+  amber: {
+    background: "from-[#20160B]/95 via-[#281B0E]/90 to-[#141122]/90",
+    border: "border-amber-500/35",
+    hoverBorder: "hover:border-amber-400",
+    hoverShadow: "hover:shadow-[0_15px_45px_rgba(245,158,11,0.25)]",
+    glow: "bg-amber-500/18",
+    iconBackground: "bg-gradient-to-tr from-amber-500/25 to-orange-600/30",
+    iconBorder: "border-amber-400/40",
+    iconShadow: "shadow-amber-950/60",
+    iconColor: "text-amber-300",
+    badgeBackground: "bg-amber-500/20",
+    badgeBorder: "border-amber-400/35",
+    badgeColor: "text-amber-200",
+    titleHover: "group-hover:text-amber-300",
+    divider: "border-amber-500/20",
+    actionColor: "text-amber-300",
+    arrowBackground: "bg-amber-500/20",
+    arrowHover: "group-hover:bg-amber-500 group-hover:text-black",
+  },
 };
 
 export default function AdminDashboard() {
@@ -190,12 +236,32 @@ export default function AdminDashboard() {
   } = useRoseSparkeStore();
 
   const isAuthenticated = adminSession?.isAuthenticated === true;
+  const [metrics, setMetrics] = useState(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+
+  const loadMetrics = useCallback(async () => {
+    if (!isAuthenticated) return;
+    setLoadingMetrics(true);
+    try {
+      const res = await adminApi.getMetrics();
+      if (res?.success && res.metrics) {
+        setMetrics(res.metrics);
+      }
+    } catch {
+      // Non-fatal; fallback to store counts
+    } finally {
+      setLoadingMetrics(false);
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
-    if (isAuthenticated && typeof syncAdminData === "function") {
-      syncAdminData();
+    if (isAuthenticated) {
+      if (typeof syncAdminData === "function") {
+        syncAdminData();
+      }
+      loadMetrics();
     }
-  }, [isAuthenticated, syncAdminData]);
+  }, [isAuthenticated, syncAdminData, loadMetrics]);
 
   const safeHosts = Array.isArray(hosts) ? hosts : EMPTY_ARRAY;
   const safeClients = Array.isArray(clients) ? clients : EMPTY_ARRAY;
@@ -204,15 +270,32 @@ export default function AdminDashboard() {
     : EMPTY_ARRAY;
 
   const approvedHosts = safeHosts.filter((host) => host?.isApproved !== false);
-  const liveHostsCount = approvedHosts.length;
-  const onlineHostsCount = approvedHosts.filter((host) =>
-    Boolean(host?.isOnline ?? host?.online)
-  ).length;
-  const totalClientsCount = safeClients.length;
-
-  const pendingReportsCount = safeReports.filter(
-    (report) => report?.status === "pending"
-  ).length;
+  const liveHostsCount = metrics?.totalHosts ?? approvedHosts.length;
+  const onlineHostsCount =
+    metrics?.onlineHosts ??
+    approvedHosts.filter((host) => Boolean(host?.isOnline ?? host?.online)).length;
+  const totalClientsCount = metrics?.totalClients ?? safeClients.length;
+  const totalRevenue = Number(metrics?.totalRevenue ?? 0);
+  const activeCallsCount = Number(metrics?.activeCalls ?? 0);
+  const ringingCallsCount = Number(metrics?.ringingCalls ?? 0);
+  const pendingPayoutsCount = Number(metrics?.pendingPayouts ?? 0);
+  const pendingReviewPayoutsCount = Number(metrics?.pendingReviewPayouts ?? 0);
+  const pendingGrievancesCount =
+    metrics?.pendingGrievances ??
+    safeReports.filter(
+      (report) =>
+        report?.status === "pending" &&
+        (report?.source === "grievance" || report?.isGrievance)
+    ).length;
+  const pendingAbuseCount =
+    metrics?.pendingReports ??
+    safeReports.filter(
+      (report) =>
+        report?.status === "pending" &&
+        report?.source !== "grievance" &&
+        !report?.isGrievance
+    ).length;
+  const totalPendingAlerts = pendingAbuseCount + pendingGrievancesCount;
 
   const adminLabel = adminSession?.adminName || adminSession?.adminId || "Admin";
 
@@ -264,11 +347,11 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
             <Link
               to="/admin/reports"
               className={
-                pendingReportsCount > 0
+                totalPendingAlerts > 0
                   ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-300 animate-pulse transition-all"
                   : "hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300 hover:text-white transition-all"
               }
@@ -276,8 +359,8 @@ export default function AdminDashboard() {
             >
               <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
               <span>
-                {pendingReportsCount > 0
-                  ? `${pendingReportsCount} Red Alerts`
+                {totalPendingAlerts > 0
+                  ? `${totalPendingAlerts} Pending`
                   : "Moderation"}
               </span>
             </Link>
@@ -288,12 +371,21 @@ export default function AdminDashboard() {
               title="Open Income and Financial Command"
             >
               <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Income & Splits</span>
+              <span>Income &amp; Splits</span>
+            </Link>
+
+            <Link
+              to="/admin/settings"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300 hover:text-white transition-all"
+              title="Platform Settings & Admin Password"
+            >
+              <Settings className="w-3.5 h-3.5 text-amber-400" />
+              <span>Settings</span>
             </Link>
 
             <Link
               to="/"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300 hover:text-white transition-all"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300 hover:text-white transition-all"
             >
               <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
               <span>User App</span>
@@ -301,7 +393,9 @@ export default function AdminDashboard() {
 
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 font-medium">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="font-mono font-bold truncate max-w-[120px]">{adminLabel}</span>
+              <span className="font-mono font-bold truncate max-w-[120px]">
+                {adminLabel}
+              </span>
             </div>
 
             <button
@@ -318,8 +412,120 @@ export default function AdminDashboard() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 sm:py-8 relative z-10">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 sm:gap-5">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 sm:py-8 relative z-10 space-y-6">
+        {/* LIVE KPI SUMMARY ROW */}
+        <section aria-label="Platform KPI Summary" className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-gray-400">
+              Live Platform Telemetry
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(10);
+                loadMetrics();
+              }}
+              disabled={loadingMetrics}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-gray-300 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-cyan-400 ${loadingMetrics ? "animate-spin" : ""}`}
+              />
+              <span>{loadingMetrics ? "Syncing..." : "Refresh KPIs"}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+            <Link
+              to="/admin/income"
+              onClick={handleCardClick}
+              className="p-4 sm:p-5 rounded-2xl bg-[#091815] border border-emerald-500/30 hover:border-emerald-400 transition-all flex items-center justify-between gap-3"
+            >
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300/80 block">
+                  Total Revenue (Net)
+                </span>
+                <span className="text-xl sm:text-2xl font-black text-white font-mono mt-1 block">
+                  ₹{totalRevenue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+                <span className="text-[11px] text-gray-400 mt-0.5 block">
+                  {totalClientsCount.toLocaleString()} users • {onlineHostsCount}/{liveHostsCount} hosts online
+                </span>
+              </div>
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-400 shrink-0">
+                <DollarSign className="w-5 h-5" />
+              </div>
+            </Link>
+
+            <Link
+              to="/admin/live-calls"
+              onClick={handleCardClick}
+              className="p-4 sm:p-5 rounded-2xl bg-[#0c1226] border border-cyan-500/30 hover:border-cyan-400 transition-all flex items-center justify-between gap-3"
+            >
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300/80 block">
+                  Active Calls Live
+                </span>
+                <span className="text-xl sm:text-2xl font-black text-white font-mono mt-1 block">
+                  {activeCallsCount}
+                </span>
+                <span className="text-[11px] text-gray-400 mt-0.5 block">
+                  {ringingCallsCount} ringing • {(metrics?.totalCalls ?? 0).toLocaleString()} total calls
+                </span>
+              </div>
+              <div className="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-400 shrink-0">
+                <Radio className={`w-5 h-5 ${activeCallsCount > 0 ? "animate-pulse" : ""}`} />
+              </div>
+            </Link>
+
+            <Link
+              to="/admin/income"
+              onClick={handleCardClick}
+              className="p-4 sm:p-5 rounded-2xl bg-[#1a1308] border border-amber-500/30 hover:border-amber-400 transition-all flex items-center justify-between gap-3"
+            >
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-amber-300/80 block">
+                  Pending Payouts
+                </span>
+                <span className="text-xl sm:text-2xl font-black text-white font-mono mt-1 block">
+                  {pendingPayoutsCount}
+                </span>
+                <span className="text-[11px] text-gray-400 mt-0.5 block">
+                  {pendingReviewPayoutsCount > 0
+                    ? `${pendingReviewPayoutsCount} awaiting Admin approval`
+                    : "All instant transfers synced"}
+                </span>
+              </div>
+              <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
+                <Wallet className="w-5 h-5" />
+              </div>
+            </Link>
+
+            <Link
+              to="/admin/grievances"
+              onClick={handleCardClick}
+              className="p-4 sm:p-5 rounded-2xl bg-[#180d24] border border-violet-500/35 hover:border-violet-400 transition-all flex items-center justify-between gap-3"
+            >
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-violet-300/80 block">
+                  Pending Grievances
+                </span>
+                <span className="text-xl sm:text-2xl font-black text-white font-mono mt-1 block">
+                  {pendingGrievancesCount}
+                </span>
+                <span className="text-[11px] text-gray-400 mt-0.5 block">
+                  IT Rules 2021 SLA • {pendingAbuseCount} abuse report(s)
+                </span>
+              </div>
+              <div className="w-11 h-11 rounded-2xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                <Scale className="w-5 h-5" />
+              </div>
+            </Link>
+          </div>
+        </section>
+
+        {/* ADMIN COMMAND MODULES */}
+        <section aria-label="Admin Modules" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 sm:gap-5">
           <AdminActionCard
             to="/admin/register-lady"
             onClick={handleCardClick}
@@ -337,7 +543,7 @@ export default function AdminDashboard() {
             icon={Users}
             badge={`${onlineHostsCount} Online • ${liveHostsCount} Hosts`}
             title="Hosts Directory"
-            description="Browse directory, manage online status, and inspect host earnings."
+            description="Manage hosts, suspend/unsuspend, edit bank/UPI/bio/rates, and view shifts."
             actionLabel="Manage Hosts"
             theme={CARD_THEMES.purple}
           />
@@ -348,7 +554,7 @@ export default function AdminDashboard() {
             icon={UserSquare2}
             badge={`${totalClientsCount} Users`}
             title="Users Directory"
-            description="Manage user accounts, adjust coin balances, and review call history."
+            description="Paginated users registry: coins, freeze wallet, ban, delete, and ID lookup."
             actionLabel="View All Users"
             theme={CARD_THEMES.teal}
           />
@@ -357,11 +563,22 @@ export default function AdminDashboard() {
             to="/admin/income"
             onClick={handleCardClick}
             icon={DollarSign}
-            badge="4-Way Live Ticker"
-            title="Income & Financial Command"
-            description="Revenue command: Admin, Host, Reward Fund, and Cashfree PG splits."
+            badge="Financial Ledger"
+            title="Income & Payouts"
+            description="4-way splits, Cashfree Payouts V2 retry/UTR/reversal, and CSV exports."
             actionLabel="Open Income Console"
             theme={CARD_THEMES.emerald}
+          />
+
+          <AdminActionCard
+            to="/admin/orders"
+            onClick={handleCardClick}
+            icon={CreditCard}
+            badge="Orders & Refunds"
+            title="Payment Orders"
+            description="Inspect paid, pending, failed, expired & disputed orders and issue Cashfree refunds."
+            actionLabel="Manage Orders"
+            theme={CARD_THEMES.cyan}
           />
 
           <AdminActionCard
@@ -369,16 +586,64 @@ export default function AdminDashboard() {
             onClick={handleCardClick}
             icon={ShieldAlert}
             badge={
-              pendingReportsCount > 0
-                ? `🚨 ${pendingReportsCount} Red Alerts`
+              pendingAbuseCount > 0
+                ? `${pendingAbuseCount} Pending`
                 : "Safety & Trust"
             }
-            title="Abuse Reports & Moderation"
-            description="Review incident reports, moderation actions, and account restrictions."
+            title="Abuse Reports"
+            description="Review in-call abuse reports, issue strikes/warnings, dismiss false reports, or ban."
             actionLabel="Open Moderation Feed"
             theme={CARD_THEMES.rose}
           />
-        </div>
+
+          <AdminActionCard
+            to="/admin/grievances"
+            onClick={handleCardClick}
+            icon={Scale}
+            badge={
+              pendingGrievancesCount > 0
+                ? `${pendingGrievancesCount} Open SLA`
+                : "IT Rules 2021"
+            }
+            title="Grievance Queue"
+            description="Dedicated public grievance desk with 24h/15d SLA timers and email ticket replies."
+            actionLabel="Open Grievance Desk"
+            theme={CARD_THEMES.violet}
+          />
+
+          <AdminActionCard
+            to="/admin/live-calls"
+            onClick={handleCardClick}
+            icon={Radio}
+            badge={activeCallsCount > 0 ? `${activeCallsCount} Live Now` : "Live Ops"}
+            title="Live Calls & Rewards"
+            description="Monitor active calls with emergency disconnect, audit Scratch Cards & export CSVs."
+            actionLabel="Open Live Monitor"
+            theme={CARD_THEMES.amber}
+          />
+
+          <AdminActionCard
+            to="/admin/audit-logs"
+            onClick={handleCardClick}
+            icon={ScrollText}
+            badge="Forensic Trail"
+            title="Global Audit Logs"
+            description="Paginated immutable audit trail across Admin, Host, Client, and financial events."
+            actionLabel="Inspect Audit Logs"
+            theme={CARD_THEMES.teal}
+          />
+
+          <AdminActionCard
+            to="/admin/settings"
+            onClick={handleCardClick}
+            icon={Settings}
+            badge="Live Config"
+            title="Admin Settings"
+            description="Change Admin password (12+ chars), coin packs, call rates, mobile guard & payout caps."
+            actionLabel="Configure Platform"
+            theme={CARD_THEMES.purple}
+          />
+        </section>
       </main>
 
       {/* Footer */}

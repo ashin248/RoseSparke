@@ -17,7 +17,7 @@ import {
   Check,
 } from "lucide-react";
 
-import { playCallSound, playConnectedSound } from "../utils/soundEffects";
+import { playCallSound, playConnectedSound, playCallEndSound } from "../utils/soundEffects";
 import { triggerHaptic } from "../utils/haptics";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
 import { authApi } from "../services/authApi";
@@ -75,7 +75,7 @@ export default function CallModal({
   const [selectedReportReason, setSelectedReportReason] = useState(
     "Inappropriate behavior or explicit content"
   );
-
+  const [reportNotes, setReportNotes] = useState("");
   const [isSubmittingReport, setIsSubmittingReport] = useState(false);
 
   // Live user camera states
@@ -1266,6 +1266,7 @@ export default function CallModal({
     (exhausted = false, { wasHostBusy = false } = {}) => {
       if (endedRef.current) return;
       endedRef.current = true;
+      playCallEndSound();
       triggerHaptic(15);
       // Clean up all camera and microphone media stream tracks & WebRTC connection
       cleanUpMediaStreams();
@@ -1375,10 +1376,13 @@ export default function CallModal({
 
     if (reportedUserId) {
       try {
+        const cleanNotes = reportNotes.trim();
         const res = await authApi.reportIncident({
           reportedUserId,
           reason: selectedReportReason,
-          notes: `Live call report: ${selectedReportReason}`,
+          notes: cleanNotes
+            ? `${cleanNotes} (Live ${isVideo ? "video" : "audio"} call report)`
+            : `Live ${isVideo ? "video" : "audio"} call report: ${selectedReportReason}`,
           callId: resolvedCallId || null,
         });
         reportedSuccessfully = Boolean(res?.success !== false);
@@ -1402,6 +1406,7 @@ export default function CallModal({
     }
 
     setIsSubmittingReport(false);
+    setReportNotes("");
     setShowSafetyModal(false);
     terminateCall(false);
   };
@@ -1916,14 +1921,14 @@ export default function CallModal({
             <p className="text-xs text-gray-300 leading-relaxed">
               If this host violated community guidelines or made you feel unsafe, select a reason below. The call will end immediately and a confidential report will be filed.
             </p>
-            {/* Reasons Selection */}
+            {/* Reasons Selection (hide video-only reason on audio-only calls) */}
             <div className="space-y-2">
               {[
                 "Inappropriate behavior or explicit content",
                 "Abusive language or verbal harassment",
                 "Commercial scam, extortion or fraud",
                 "Underage host or safety concern",
-                "Host was not visible or static image",
+                ...(isVideo ? ["Host was not visible or static image"] : []),
               ].map((reasonOption) => {
                 const isSelected = selectedReportReason === reasonOption;
                 return (
@@ -1943,6 +1948,26 @@ export default function CallModal({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Optional Free-Text Details */}
+            <div className="space-y-1">
+              <label
+                htmlFor="in-call-report-notes"
+                className="text-[11px] font-semibold text-gray-300"
+              >
+                Additional Notes (Optional)
+              </label>
+              <textarea
+                id="in-call-report-notes"
+                rows={2}
+                maxLength={500}
+                disabled={isSubmittingReport}
+                value={reportNotes}
+                onChange={(e) => setReportNotes(e.target.value)}
+                placeholder="Describe what happened..."
+                className="w-full resize-none rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-xs text-white placeholder-gray-500 focus:border-rose-500/70 focus:outline-none select-text"
+              />
             </div>
             {/* Modal Actions */}
             <div className="pt-2 flex flex-col gap-2">

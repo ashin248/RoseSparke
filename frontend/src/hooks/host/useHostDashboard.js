@@ -12,7 +12,7 @@ import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
 } from "../../utils/imageUpload";
-import hostApi from "../../services/hostApi";
+import hostApi from "../../services/host/hostApi";
 import hostSocket from "../../services/host/hostSocket";
 import {
   formatDurationHHMMSS,
@@ -111,6 +111,23 @@ export function useHostDashboard() {
     }
   });
 
+  // Honor explicit dashboard section passed via router navigation state
+  useEffect(() => {
+    const requestedSection = location.state?.section;
+    if (requestedSection === "calls" || requestedSection === "about") {
+      setActiveSection(requestedSection);
+      try {
+        localStorage.setItem("rosesparke_host_active_section", requestedSection);
+      } catch {
+        // ignore
+      }
+    }
+  }, [location.state?.section]);
+
+  const isOnDashboardRoute =
+    String(location.pathname || "").replace(/\/+$/, "").toLowerCase() === "/host/dashboard";
+  const effectiveMediaSection = isOnDashboardRoute ? activeSection : "about";
+
   const handleSwitchSection = useCallback((section) => {
     triggerHaptic(10);
     setActiveSection(section);
@@ -143,11 +160,11 @@ export function useHostDashboard() {
   const cleanupCallWebRTCRef = useRef(null);
   const handleEndActiveCallRef = useRef(null);
 
-  // WebRTC Hook
+  // WebRTC Hook (stays mounted inside HostWorkspaceLayout across all /host/* routes)
   const hostWebRTC = useHostWebRTC({
     isAudioExperience,
     isHostOnline: hostStatus.isHostOnline,
-    activeSection,
+    activeSection: effectiveMediaSection,
     activeCallStatus: activeCallEvent?.status,
     activeCallId: activeCallEvent?.callId || null,
     onAvailabilityFeedback: setAvailabilityFeedback,

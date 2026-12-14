@@ -11,6 +11,8 @@ export default function ReportsCards({
   onFreezeWallet,
   onUnfreezeWallet,
   onResolveReport,
+  onDismissReport,
+  onWarnReport,
   onExportDossier,
   onInspectIncident,
 }) {
@@ -28,6 +30,8 @@ export default function ReportsCards({
           onFreezeWallet={onFreezeWallet}
           onUnfreezeWallet={onUnfreezeWallet}
           onResolveReport={onResolveReport}
+          onDismissReport={onDismissReport}
+          onWarnReport={onWarnReport}
           onExportDossier={onExportDossier}
           onInspectIncident={onInspectIncident}
         />

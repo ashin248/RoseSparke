@@ -49,7 +49,7 @@ const otpVerificationSchema = new mongoose.Schema(
     },
     purpose: {
       type: String,
-      enum: ["verification", "login", "forgot-password"],
+      enum: ["verification", "login", "forgot-password", "host-pin-reset"],
       default: "verification",
     },
     expiresAt: {

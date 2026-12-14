@@ -2,23 +2,36 @@
   "id": "/",
   "name": "RoseSparke",
   "short_name": "RoseSparke",
-  "description": "RoseSparke Social Discovery & Calling App",
+  "description": "RoseSparke — 18+ real-time social audio and video calling platform with verified hosts and transparent per-second coin billing.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#070712",
   "theme_color": "#070712",
+  "categories": ["social", "communication", "entertainment"],
   "icons": [
     {
-      "src": "/app_logo.png",
-      "sizes": "1254x1254",
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/app_logo.png",
-      "sizes": "1254x1254",
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     }

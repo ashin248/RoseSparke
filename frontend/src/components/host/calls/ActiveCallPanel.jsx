@@ -43,6 +43,7 @@ export function ActiveCallPanel({
   activeHostAvatar,
   activeCallEvent,
   callSeconds,
+  ringingCountdown = 30,
 
   // WebRTC & Media
   localVideoRef,
@@ -104,11 +105,20 @@ export function ActiveCallPanel({
     [localStreamRef]
   );
 
+  const safeCountdown = Math.max(0, Math.min(30, Number(ringingCountdown) || 0));
+  const countdownPct = Math.round((safeCountdown / 30) * 100);
+  const countdownUrgencyClass =
+    safeCountdown <= 5
+      ? "border-rose-400/60 bg-rose-500/20 text-rose-200 animate-pulse"
+      : safeCountdown <= 10
+      ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+      : "border-cyan-400/40 bg-cyan-500/15 text-cyan-200";
+
   const callDuration =
     activeCallEvent?.status === "connected"
       ? formatDurationHHMMSS(callSeconds)
       : activeCallEvent?.status === "ringing"
-        ? "Ringing..."
+        ? `Ringing • ${safeCountdown}s`
         : "00:00";
 
   const closeHostMenu = () => {
@@ -524,6 +534,30 @@ export function ActiveCallPanel({
                         </div>
                       );
                     })()}
+
+                  {activeCallEvent?.status === "ringing" && (
+                    <div className="mt-2 flex flex-col items-center gap-1.5">
+                      <div
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-mono font-extrabold ${countdownUrgencyClass}`}
+                        aria-live="polite"
+                      >
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        <span>Auto-dismiss in {safeCountdown}s</span>
+                      </div>
+                      <div className="h-1.5 w-44 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className={`h-full rounded-full transition-all duration-1000 linear ${
+                            safeCountdown <= 5
+                              ? "bg-rose-500"
+                              : safeCountdown <= 10
+                              ? "bg-amber-400"
+                              : "bg-gradient-to-r from-emerald-400 to-cyan-400"
+                          }`}
+                          style={{ width: `${countdownPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -619,6 +653,28 @@ export function ActiveCallPanel({
                         </div>
                       );
                     })()}
+
+                    <div className="mt-2 flex flex-col items-center gap-1.5">
+                      <div
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-mono font-extrabold ${countdownUrgencyClass}`}
+                        aria-live="polite"
+                      >
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        <span>Auto-dismiss in {safeCountdown}s</span>
+                      </div>
+                      <div className="h-1.5 w-44 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className={`h-full rounded-full transition-all duration-1000 linear ${
+                            safeCountdown <= 5
+                              ? "bg-rose-500"
+                              : safeCountdown <= 10
+                              ? "bg-amber-400"
+                              : "bg-gradient-to-r from-emerald-400 to-cyan-400"
+                          }`}
+                          style={{ width: `${countdownPct}%` }}
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
               ) : activeCallEvent?.status === "connected" ? (

@@ -8,9 +8,15 @@ let hasSavedGetDisplayMedia = false;
 let savedMediaCaptureStream = undefined;
 let savedCanvasCaptureStream = undefined;
 
-function isScreenShieldExemptRoute() {
+function isScreenShieldExemptRoute(isAuthenticatedClient = false) {
   if (typeof window === "undefined") return false;
-  const path = String(window.location?.pathname || "").toLowerCase();
+  const path =
+    String(window.location?.pathname || "/")
+      .toLowerCase()
+      .replace(/\/+$/, "") || "/";
+  if (path === "/" && !isAuthenticatedClient) {
+    return true;
+  }
   return (
     path.startsWith("/admin") ||
     path.startsWith("/auth") ||
@@ -18,6 +24,12 @@ function isScreenShieldExemptRoute() {
     path.startsWith("/register") ||
     path.startsWith("/host/login") ||
     path.startsWith("/host/join") ||
+    path === "/welcome" ||
+    path === "/about" ||
+    path === "/contact" ||
+    path === "/refund-policy" ||
+    path === "/faq" ||
+    path === "/help" ||
     path.startsWith("/terms") ||
     path.startsWith("/privacy") ||
     path.startsWith("/grievance") ||
@@ -102,6 +114,11 @@ export function useScreenProtection(enabledOverride = undefined) {
       ? Boolean(enabledOverride)
       : Boolean(storeContext?.screenProtectionEnabled);
 
+  const isAuthenticatedClientRef = useRef(false);
+  isAuthenticatedClientRef.current = Boolean(
+    storeContext?.authUser?.id && storeContext.authUser.isBanned !== true
+  );
+
   const [isProtected, setIsProtected] = useState(false);
   const [protectionReason, setProtectionReason] = useState("");
   const timeoutRef = useRef(null);
@@ -113,8 +130,11 @@ export function useScreenProtection(enabledOverride = undefined) {
       return;
     }
 
+    const checkExempt = () =>
+      isScreenShieldExemptRoute(isAuthenticatedClientRef.current);
+
     const triggerShield = (reason = "Screen capture blocked", duration = 3000) => {
-      if (isScreenShieldExemptRoute()) return;
+      if (checkExempt()) return;
       setIsProtected(true);
       setProtectionReason(reason);
 
@@ -132,7 +152,7 @@ export function useScreenProtection(enabledOverride = undefined) {
     };
 
     const handleVisibilityChange = () => {
-      if (isScreenShieldExemptRoute()) {
+      if (checkExempt()) {
         setIsProtected(false);
         return;
       }
@@ -157,7 +177,7 @@ export function useScreenProtection(enabledOverride = undefined) {
     };
 
     const handleMultiTouch = (e) => {
-      if (isScreenShieldExemptRoute()) return;
+      if (checkExempt()) return;
       if (e.touches && e.touches.length >= 3) {
         e.preventDefault();
         e.stopPropagation();
@@ -166,7 +186,7 @@ export function useScreenProtection(enabledOverride = undefined) {
     };
 
     const handleKeyDown = (e) => {
-      if (isScreenShieldExemptRoute()) return;
+      if (checkExempt()) return;
       const isPrintScreen =
         e.key === "PrintScreen" || e.code === "PrintScreen" || e.keyCode === 44;
       const isDevTools =
@@ -197,7 +217,7 @@ export function useScreenProtection(enabledOverride = undefined) {
     };
 
     const handleKeyUp = (e) => {
-      if (isScreenShieldExemptRoute()) return;
+      if (checkExempt()) return;
       if (e.key === "PrintScreen" || e.code === "PrintScreen" || e.keyCode === 44) {
         e.preventDefault();
         triggerShield("Screenshot shortcut blocked", 3500);
@@ -205,7 +225,7 @@ export function useScreenProtection(enabledOverride = undefined) {
     };
 
     const handleContextMenu = (e) => {
-      if (isScreenShieldExemptRoute()) return;
+      if (checkExempt()) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       e.preventDefault();
@@ -213,14 +233,14 @@ export function useScreenProtection(enabledOverride = undefined) {
     };
 
     const handleDragStart = (e) => {
-      if (isScreenShieldExemptRoute()) return;
+      if (checkExempt()) return;
       e.preventDefault();
       return false;
     };
 
     const handleCopyCut = (e) => {
       if (
-        isScreenShieldExemptRoute() ||
+        checkExempt() ||
         e.target?.tagName === "INPUT" ||
         e.target?.tagName === "TEXTAREA"
       ) {

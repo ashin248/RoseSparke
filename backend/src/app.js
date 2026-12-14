@@ -34,8 +34,6 @@ app.set(
 
 // Security and utility middlewares with strict Content Security Policy
 const isProdEnv = process.env.NODE_ENV === "production";
-const allowSandboxCsp =
-  !isProdEnv || String(process.env.ALLOW_SANDBOX_IN_PROD || "").toLowerCase() === "true";
 
 app.use(
   helmet({
@@ -55,12 +53,12 @@ app.use(
         ],
         fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
         imgSrc: ["'self'", "data:", "blob:", "https:"],
+        mediaSrc: ["'self'", "blob:", "data:"],
         connectSrc: [
           "'self'",
           "wss:",
           "https://accounts.google.com",
-          "https://api.cashfree.com",
-          ...(allowSandboxCsp ? ["https://sandbox.cashfree.com"] : []),
+          "https://*.cashfree.com",
           ...(isProdEnv
             ? []
             : ["ws:", "http://localhost:*", "http://127.0.0.1:*", "ws://localhost:*", "ws://127.0.0.1:*"]),
@@ -68,15 +66,14 @@ app.use(
         frameSrc: [
           "'self'",
           "https://accounts.google.com",
-          "https://sdk.cashfree.com",
-          "https://api.cashfree.com",
-          ...(allowSandboxCsp ? ["https://sandbox.cashfree.com"] : []),
+          "https://*.cashfree.com",
         ],
         formAction: [
           "'self'",
-          "https://api.cashfree.com",
-          ...(allowSandboxCsp ? ["https://sandbox.cashfree.com"] : []),
+          "https://*.cashfree.com",
         ],
+        workerSrc: ["'self'", "blob:"],
+        manifestSrc: ["'self'"],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         frameAncestors: ["'self'"],

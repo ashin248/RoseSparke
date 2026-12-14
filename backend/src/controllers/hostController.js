@@ -7,6 +7,9 @@ import { CallTransaction } from "../models/CallTransaction.js";
 import { User } from "../models/User.js";
 import { Payout } from "../models/Payout.js";
 import { AuditLog } from "../models/AuditLog.js";
+import { Report } from "../models/Report.js";
+import { OtpVerification } from "../models/OtpVerification.js";
+import { sendOtpEmail } from "../services/emailService.js";
 import { creditLedgerFromCall, getMainLedger } from "../models/PlatformLedger.js";
 import {
   callPricing,
@@ -22,7 +25,10 @@ import {
   isValidBankAccount,
   isValidUpiVpa,
 } from "../config/cashfreePayout.js";
-import { initiateHostWithdrawal } from "../services/payoutService.js";
+import {
+  initiateHostWithdrawal,
+  syncSinglePayoutStatusWithCashfree,
+} from "../services/payoutService.js";
 import {
   deductUserCoinsAndNetValue,
   createCappedCallReward,
@@ -36,12 +42,26 @@ import {
   parseStrictBoolean,
   phonesMatch,
 } from "../utils/validationHelper.js";
+import { getAuthCookieOptions } from "../utils/cookieConfig.js";
 
 const BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MAX_SOCKET_AVATAR_BYTES = 200 * 1024;
+const DEFAULT_CLIENT_AVATAR = "/rosesparke.logoMain.png";
 const DUMMY_HOST_BCRYPT_HASH =
   "$2a$10$CwTycUXWue0Thq9StjUM0uJ8uX2P2jL3p3X9nH6z0Y8w2M4r1Q5mG";
 const isBcryptHash = (value) => typeof value === "string" && BCRYPT_HASH_REGEX.test(value);
 const hashPin = (plainPin) => bcrypt.hash(String(plainPin).trim(), 10);
+
+const maskEmailAddress = (email) => {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+};
 
 const PUBLIC_HOST_PROJECTION =
   "_id name avatar image bio age languages servicePreference serviceType ratePerMinute isOnline online isBusy status lastOnlineAt createdAt";
@@ -69,12 +89,7 @@ const serializePublicHost = (host) => {
   };
 };
 
-const getCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
-  path: "/",
-});
+const getCookieOptions = () => getAuthCookieOptions();
 
 const normalizeServiceFields = (servicePreference, serviceType, { strict = false } = {}) => {
   const rawInput =
@@ -155,6 +170,7 @@ export const joinHostWithInvite = async (req, res, next) => {
       token,
       name,
       phone,
+      email,
       pin,
       languages,
       age,
@@ -165,6 +181,8 @@ export const joinHostWithInvite = async (req, res, next) => {
       bankDetails,
       gpayNumber,
       bankAccount,
+      bankAccountName,
+      accountName,
       ifsc,
     } = req.body;
     const inviteToken = String(token || req.query.invite || req.query.token || "").trim();
@@ -260,9 +278,22 @@ export const joinHostWithInvite = async (req, res, next) => {
       });
     }
 
+    const cleanEmail = email !== undefined && email !== null ? String(email).trim().toLowerCase() : "";
+    if (cleanEmail && (cleanEmail.length > 160 || !EMAIL_REGEX.test(cleanEmail))) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid recovery email address or leave it blank.",
+      });
+    }
+
     const rawBankObj = bankDetails && typeof bankDetails === "object" ? bankDetails : {};
     const cleanBankAcc = String(bankAccount ?? rawBankObj.accountNumber ?? "").trim();
     const cleanIfsc = String(ifsc ?? rawBankObj.ifsc ?? "").trim().toUpperCase();
+    const cleanBankAccName = String(
+      bankAccountName ?? accountName ?? rawBankObj.accountName ?? ""
+    )
+      .trim()
+      .slice(0, 120);
     if (cleanBankAcc !== "" && !isValidBankAccount(cleanBankAcc)) {
       return res.status(400).json({
         success: false,
@@ -279,6 +310,12 @@ export const joinHostWithInvite = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: "Both Bank Account Number and IFSC code are required together.",
+      });
+    }
+    if (cleanBankAcc && cleanBankAccName && cleanBankAccName.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: "Account holder legal name must be at least 2 characters.",
       });
     }
 
@@ -357,6 +394,7 @@ export const joinHostWithInvite = async (req, res, next) => {
       host = await Host.create({
         name: cleanName,
         phone: cleanPhone,
+        email: cleanEmail,
         pin: hashedPin,
         languages: resolvedLanguages,
         servicePreference: serviceFields.servicePreference,
@@ -366,10 +404,11 @@ export const joinHostWithInvite = async (req, res, next) => {
         avatar: resolvedPhoto,
         image: resolvedPhoto,
         upiId: cleanUpi,
+        preferredPayoutMethod: cleanBankAcc ? "bank" : cleanUpi ? "upi" : "",
         bankDetails: {
           accountNumber: cleanBankAcc,
           ifsc: cleanIfsc,
-          accountName: String(rawBankObj.accountName || cleanName).trim().slice(0, 120),
+          accountName: cleanBankAcc ? cleanBankAccName || cleanName : cleanBankAccName,
           bankName: String(rawBankObj.bankName || "").trim().slice(0, 120),
         },
         status: "active",
@@ -416,7 +455,9 @@ export const joinHostWithInvite = async (req, res, next) => {
         id: host._id,
         name: host.name,
         phone: host.phone,
+        email: host.email || "",
         age: host.age,
+        bio: host.bio,
         avatar: host.avatar,
         image: host.image,
         languages: host.languages,
@@ -431,7 +472,14 @@ export const joinHostWithInvite = async (req, res, next) => {
         upiId: host.upiId || "",
         gpayNumber: host.upiId || "",
         bankAccount: maskBankAccount(host.bankDetails?.accountNumber),
+        bankAccountLast4:
+          host.bankDetails?.accountNumberLast4 ||
+          getBankAccountLast4(host.bankDetails?.accountNumber),
+        bankAccountName: host.bankDetails?.accountName || "",
         ifsc: host.bankDetails?.ifsc || "",
+        preferredPayoutMethod:
+          host.preferredPayoutMethod ||
+          (host.bankDetails?.accountNumber ? "bank" : host.upiId ? "upi" : ""),
       },
     });
   } catch (error) {
@@ -531,6 +579,7 @@ export const getHostDashboard = async (req, res, next) => {
         id: host._id,
         name: host.name,
         phone: host.phone,
+        email: host.email || "",
         avatar: host.avatar || host.image,
         bio: host.bio,
         age: host.age,
@@ -599,6 +648,15 @@ export const getHosts = async (req, res, next) => {
     }
     if (callerId) {
       filter.blockedUserIds = { $ne: callerId };
+      const callerDoc = await User.findById(callerId).select("blockedHostIds").lean();
+      if (Array.isArray(callerDoc?.blockedHostIds) && callerDoc.blockedHostIds.length > 0) {
+        const validBlockedIds = callerDoc.blockedHostIds
+          .filter((id) => mongoose.isValidObjectId(id))
+          .map((id) => new mongoose.Types.ObjectId(String(id)));
+        if (validBlockedIds.length > 0) {
+          filter._id = { $nin: validBlockedIds };
+        }
+      }
     }
 
     const rawHosts = await Host.find(filter)
@@ -767,6 +825,7 @@ export const login = async (req, res, next) => {
         id: host._id,
         name: host.name,
         phone: host.phone,
+        email: host.email || "",
         avatar: host.avatar || host.image,
         image: host.image || host.avatar,
         servicePreference: host.servicePreference,
@@ -842,6 +901,7 @@ export const registerHost = async (req, res, next) => {
     const {
       name,
       phone,
+      email,
       pin,
       languages,
       servicePreference,
@@ -854,6 +914,8 @@ export const registerHost = async (req, res, next) => {
       gpayNumber,
       bankDetails,
       bankAccount,
+      bankAccountName,
+      accountName,
       ifsc,
     } = req.body;
 
@@ -899,9 +961,22 @@ export const registerHost = async (req, res, next) => {
       });
     }
 
+    const cleanEmail = email !== undefined && email !== null ? String(email).trim().toLowerCase() : "";
+    if (cleanEmail && (cleanEmail.length > 160 || !EMAIL_REGEX.test(cleanEmail))) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid recovery email address or leave it blank.",
+      });
+    }
+
     const rawBankObj = bankDetails && typeof bankDetails === "object" ? bankDetails : {};
     const cleanBankAcc = String(bankAccount ?? rawBankObj.accountNumber ?? "").trim();
     const cleanIfsc = String(ifsc ?? rawBankObj.ifsc ?? "").trim().toUpperCase();
+    const cleanBankAccName = String(
+      bankAccountName ?? accountName ?? rawBankObj.accountName ?? ""
+    )
+      .trim()
+      .slice(0, 120);
     if (cleanBankAcc !== "" && !isValidBankAccount(cleanBankAcc)) {
       return res.status(400).json({
         success: false,
@@ -918,6 +993,12 @@ export const registerHost = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: "Both Bank Account Number and IFSC code are required together.",
+      });
+    }
+    if (cleanBankAcc && cleanBankAccName && cleanBankAccName.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: "Account holder legal name must be at least 2 characters.",
       });
     }
 
@@ -953,6 +1034,7 @@ export const registerHost = async (req, res, next) => {
     const host = await Host.create({
       name: cleanName,
       phone: cleanPhone,
+      email: cleanEmail,
       pin: hashedPin,
       languages: cleanLanguages.length > 0 ? cleanLanguages : ["English", "Hindi"],
       servicePreference: serviceFields.servicePreference,
@@ -962,10 +1044,11 @@ export const registerHost = async (req, res, next) => {
       avatar: resolvedPhoto,
       image: resolvedPhoto,
       upiId: cleanUpi,
+      preferredPayoutMethod: cleanBankAcc ? "bank" : cleanUpi ? "upi" : "",
       bankDetails: {
         accountNumber: cleanBankAcc,
         ifsc: cleanIfsc,
-        accountName: String(rawBankObj.accountName || cleanName).trim().slice(0, 120),
+        accountName: cleanBankAcc ? cleanBankAccName || cleanName : cleanBankAccName,
         bankName: String(rawBankObj.bankName || "").trim().slice(0, 120),
       },
       status: "active",
@@ -1005,6 +1088,7 @@ export const updateHostProfile = async (req, res, next) => {
       name,
       age,
       bio,
+      email,
       avatar,
       image,
       languages,
@@ -1018,6 +1102,8 @@ export const updateHostProfile = async (req, res, next) => {
       bankAccount,
       ifsc,
       preferredPayoutMethod,
+      unlinkBank,
+      unlinkUpi,
     } = req.body;
 
     let host = null;
@@ -1034,17 +1120,23 @@ export const updateHostProfile = async (req, res, next) => {
       return res.status(404).json({ success: false, message: "Host not found." });
     }
 
+    let publicProfileChanged = false;
     if (name !== undefined) {
       const cleanName = String(name || "").trim();
-      if (cleanName) {
-        if (cleanName.length > 80) {
-          return res.status(400).json({
-            success: false,
-            message: "Host name cannot exceed 80 characters.",
-          });
-        }
-        host.name = cleanName;
+      if (!cleanName) {
+        return res.status(400).json({
+          success: false,
+          message: "Host display name cannot be empty.",
+        });
       }
+      if (cleanName.length > 80) {
+        return res.status(400).json({
+          success: false,
+          message: "Host name cannot exceed 80 characters.",
+        });
+      }
+      if (cleanName !== host.name) publicProfileChanged = true;
+      host.name = cleanName;
     }
     if (age !== undefined && age !== null && String(age).trim() !== "") {
       const parsedAge = Number(age);
@@ -1054,14 +1146,37 @@ export const updateHostProfile = async (req, res, next) => {
           message: "Age must be an integer between 18 and 99.",
         });
       }
+      if (parsedAge !== host.age) publicProfileChanged = true;
       host.age = parsedAge;
     }
-    if (bio !== undefined) host.bio = String(bio).trim().slice(0, 500);
+    if (bio !== undefined) {
+      const cleanBio = String(bio).trim().slice(0, 500);
+      if (cleanBio !== host.bio) publicProfileChanged = true;
+      host.bio = cleanBio;
+    }
+    if (email !== undefined) {
+      const cleanEmail = String(email || "").trim().toLowerCase();
+      if (cleanEmail !== "" && (cleanEmail.length > 160 || !EMAIL_REGEX.test(cleanEmail))) {
+        return res.status(400).json({
+          success: false,
+          message: "Please enter a valid recovery email address or leave it blank.",
+        });
+      }
+      host.email = cleanEmail;
+    }
     if (languages !== undefined && Array.isArray(languages)) {
-      host.languages = languages
+      const nextLanguages = languages
         .map((l) => String(l || "").trim().slice(0, 40))
         .filter(Boolean)
         .slice(0, 20);
+      if (nextLanguages.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Please select at least one spoken language.",
+        });
+      }
+      host.languages = nextLanguages;
+      publicProfileChanged = true;
     }
     if (servicePreference !== undefined || serviceType !== undefined) {
       const serviceFields = normalizeServiceFields(servicePreference, serviceType, { strict: true });
@@ -1073,6 +1188,7 @@ export const updateHostProfile = async (req, res, next) => {
       }
       host.servicePreference = serviceFields.servicePreference;
       host.serviceType = serviceFields.serviceType;
+      publicProfileChanged = true;
     }
     let pinUpdated = false;
     if (pin !== undefined && pin !== null && String(pin).trim() !== "") {
@@ -1121,12 +1237,20 @@ export const updateHostProfile = async (req, res, next) => {
       const nextPhoto = rawNextPhoto || "/rosesparke.logoMain.png";
       host.image = nextPhoto;
       host.avatar = nextPhoto;
+      publicProfileChanged = true;
     }
 
-    // Payment & payout destination fields (with validation + beneficiary cache invalidation)
+    // Payment & payout destination fields (with validation + unlink + beneficiary cache invalidation)
     let payoutDetailsChanged = false;
+    const shouldUnlinkUpi = parseStrictBoolean(unlinkUpi) === true;
+    const shouldUnlinkBank = parseStrictBoolean(unlinkBank) === true;
 
-    if (upiId !== undefined || gpayNumber !== undefined) {
+    if (shouldUnlinkUpi) {
+      if (String(host.upiId || "").trim()) {
+        payoutDetailsChanged = true;
+      }
+      host.upiId = "";
+    } else if (upiId !== undefined || gpayNumber !== undefined) {
       const nextUpi = String(upiId ?? gpayNumber ?? "").trim();
       if (nextUpi !== "" && !isValidUpiVpa(nextUpi)) {
         return res.status(400).json({
@@ -1140,7 +1264,22 @@ export const updateHostProfile = async (req, res, next) => {
       host.upiId = nextUpi;
     }
 
-    if (
+    if (shouldUnlinkBank) {
+      if (
+        host.bankDetails?.accountNumber ||
+        host.bankDetails?.ifsc ||
+        host.bankDetails?.accountName
+      ) {
+        payoutDetailsChanged = true;
+      }
+      host.bankDetails = {
+        accountName: "",
+        accountNumber: "",
+        accountNumberLast4: "",
+        ifsc: "",
+        bankName: "",
+      };
+    } else if (
       bankDetails ||
       bankAccount !== undefined ||
       ifsc !== undefined ||
@@ -1219,12 +1358,45 @@ export const updateHostProfile = async (req, res, next) => {
       }
     }
 
+    // Reconcile preferredPayoutMethod after unlinking so default always points to an active destination
+    const hasLinkedBankNow = Boolean(
+      host.bankDetails?.accountNumber && host.bankDetails?.ifsc
+    );
+    const hasLinkedUpiNow = Boolean(String(host.upiId || "").trim());
+    if (host.preferredPayoutMethod === "bank" && !hasLinkedBankNow) {
+      host.preferredPayoutMethod = hasLinkedUpiNow ? "upi" : "";
+    } else if (host.preferredPayoutMethod === "upi" && !hasLinkedUpiNow) {
+      host.preferredPayoutMethod = hasLinkedBankNow ? "bank" : "";
+    } else if (!host.preferredPayoutMethod) {
+      if (hasLinkedBankNow) host.preferredPayoutMethod = "bank";
+      else if (hasLinkedUpiNow) host.preferredPayoutMethod = "upi";
+    }
+
     if (payoutDetailsChanged) {
       host.cashfreeBeneficiaryId = "";
       host.cashfreeBeneficiaryHash = "";
     }
 
     await host.save();
+
+    if (publicProfileChanged) {
+      const io = req.app?.get?.("io");
+      const safeAvatar =
+        typeof host.avatar === "string" && host.avatar.length <= MAX_SOCKET_AVATAR_BYTES
+          ? host.avatar
+          : undefined;
+      io?.emit?.("host:status-changed", {
+        userId: String(host._id),
+        hostId: String(host._id),
+        name: host.name,
+        age: host.age,
+        bio: host.bio,
+        languages: host.languages,
+        servicePreference: host.servicePreference,
+        serviceType: host.serviceType,
+        ...(safeAvatar ? { avatar: safeAvatar, image: safeAvatar } : {}),
+      });
+    }
 
     await AuditLog.create({
       userId: String(
@@ -1240,8 +1412,24 @@ export const updateHostProfile = async (req, res, next) => {
         hostId: String(host._id),
         pinUpdated,
         payoutDetailsChanged,
+        unlinkedBank: shouldUnlinkBank,
+        unlinkedUpi: shouldUnlinkUpi,
       },
     }).catch(() => {});
+
+    const hostJson = typeof host.toJSON === "function" ? host.toJSON() : host;
+    const responseHost = {
+      ...hostJson,
+      email: host.email || "",
+      bankAccountLast4:
+        host.bankDetails?.accountNumberLast4 ||
+        getBankAccountLast4(host.bankDetails?.accountNumber) ||
+        "",
+      bankAccountName: host.bankDetails?.accountName || "",
+      preferredPayoutMethod:
+        host.preferredPayoutMethod ||
+        (hasLinkedBankNow ? "bank" : hasLinkedUpiNow ? "upi" : ""),
+    };
 
     if (pinUpdated && req.userRole === "host") {
       const refreshedToken = generateToken({
@@ -1254,10 +1442,10 @@ export const updateHostProfile = async (req, res, next) => {
         ...getCookieOptions(),
         maxAge: parseJwtExpiryMs(),
       });
-      return res.json({ success: true, host, token: refreshedToken });
+      return res.json({ success: true, host: responseHost, token: refreshedToken });
     }
 
-    return res.json({ success: true, host });
+    return res.json({ success: true, host: responseHost });
   } catch (error) {
     next(error);
   }
@@ -1963,6 +2151,31 @@ export const getPayouts = async (req, res, next) => {
       return res.status(404).json({ success: false, message: "Host not found." });
     }
 
+    // Optional live Cashfree reconciliation for in-flight processing payouts when host taps Refresh
+    const shouldSyncProcessing =
+      req.query?.sync === "1" || req.query?.sync === "true";
+    if (shouldSyncProcessing) {
+      const processingPayouts = await Payout.find({
+        recipientType: "host",
+        hostId: host._id,
+        status: "processing",
+        isDevSandbox: { $ne: true },
+      })
+        .sort({ createdAt: -1 })
+        .limit(5);
+
+      if (processingPayouts.length > 0) {
+        const io = req.app?.get?.("io") || null;
+        for (const pendingPayout of processingPayouts) {
+          await syncSinglePayoutStatusWithCashfree(pendingPayout, { io }).catch(() => {});
+        }
+        const refreshedHost = await Host.findById(host._id);
+        if (refreshedHost) {
+          host = refreshedHost;
+        }
+      }
+    }
+
     const startOfToday = getIstStartOfToday();
     const [payouts, ledger, todayAgg] = await Promise.all([
       Payout.find({ recipientType: "host", hostId: host._id }).sort({ createdAt: -1 }),
@@ -1988,6 +2201,7 @@ export const getPayouts = async (req, res, next) => {
     return res.json({
       success: true,
       payouts,
+      walletBalance: host.earningsPending || 0,
       payoutMinAmount: getPayoutMinAmount(),
       dailyAutoLimitINR: getPayoutDailyAutoLimit(),
       todayWithdrawnINR: round2(Number(todayAgg?.[0]?.totalToday) || 0),
@@ -2002,6 +2216,419 @@ export const getPayouts = async (req, res, next) => {
   }
 };
 
+/**
+ * Host Forgot PIN Recovery (Email OTP self-reset when recovery email is on file,
+ * or Admin-assisted reset ticket logged to Admin Reports & AuditLog).
+ */
+export const forgotPin = async (req, res, next) => {
+  try {
+    const rawPhone = String(req.body?.phone ?? req.body?.identifier ?? "").trim();
+    const requestedMode = String(req.body?.mode || "auto").trim().toLowerCase();
+    const cleanNote = String(req.body?.note || "").trim().slice(0, 400);
+
+    if (!rawPhone || !isValidPhoneNumber(rawPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid 10-digit registered mobile number.",
+      });
+    }
+
+    const digitsOnly = rawPhone.replace(/\D/g, "");
+    const last10 = digitsOnly.slice(-10);
+    const phoneConditions = [{ phone: rawPhone }];
+    if (last10.length >= 10) {
+      phoneConditions.push({ phone: { $regex: last10 + "$" } });
+    }
+
+    const host = await Host.findOne({
+      isDeleted: { $ne: true },
+      status: "active",
+      $or: phoneConditions,
+    });
+
+    if (!host) {
+      return res.json({
+        success: true,
+        recoveryMode: "submitted",
+        ticketNumber: null,
+        message:
+          "If an active Host account is registered with this mobile number, PIN recovery has been initiated. Please contact your Administrator if you need urgent assistance.",
+      });
+    }
+
+    const hostRecoveryEmail = String(host.email || "").trim().toLowerCase();
+    if (hostRecoveryEmail && EMAIL_REGEX.test(hostRecoveryEmail) && requestedMode !== "admin_request") {
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+      await OtpVerification.updateMany(
+        {
+          email: hostRecoveryEmail,
+          purpose: "host-pin-reset",
+          isVerified: false,
+          invalidatedAt: null,
+        },
+        { $set: { invalidatedAt: new Date() } }
+      );
+
+      await OtpVerification.create({
+        email: hostRecoveryEmail,
+        otp,
+        purpose: "host-pin-reset",
+        expiresAt,
+      });
+
+      const emailResult = await sendOtpEmail(hostRecoveryEmail, otp, "host-pin-reset");
+      if (!emailResult?.success) {
+        return res.status(503).json({
+          success: false,
+          message:
+            "Unable to deliver the verification code right now. Please try again or use Request Admin Reset.",
+        });
+      }
+
+      await AuditLog.create({
+        userId: String(host._id),
+        userRole: "host",
+        action: "HOST_PIN_RESET_OTP_SENT",
+        ipAddress: req.ip || "Unknown",
+        userAgent: req.headers?.["user-agent"] || "Host Portal",
+        details: { hostId: String(host._id), maskedEmail: maskEmailAddress(hostRecoveryEmail) },
+      }).catch(() => {});
+
+      return res.json({
+        success: true,
+        recoveryMode: "otp",
+        maskedEmail: maskEmailAddress(hostRecoveryEmail),
+        expiresInSeconds: 600,
+        message: `A 6-digit verification code has been sent to ${maskEmailAddress(hostRecoveryEmail)}.`,
+      });
+    }
+
+    // Admin-assisted PIN reset ticket (reuses any open ticket created in the last 15 minutes)
+    const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
+    let ticketReport = await Report.findOne({
+      reporterId: String(host._id),
+      reporterRole: "host",
+      incidentType: "Host PIN Reset Request",
+      status: "pending",
+      createdAt: { $gte: fifteenMinsAgo },
+    });
+
+    if (!ticketReport) {
+      const ticketNumber = `PIN-${Date.now().toString(36).toUpperCase()}-${crypto
+        .randomBytes(2)
+        .toString("hex")
+        .toUpperCase()}`;
+
+      ticketReport = await Report.create({
+        reporterId: String(host._id),
+        reporterRole: "host",
+        source: "grievance",
+        reportedUserId: String(host._id),
+        reason: "Host Security PIN Reset Request",
+        reasonTag: "Host PIN Reset",
+        notes:
+          cleanNote ||
+          "Host requested an Admin-assisted Security PIN reset from the Host Login portal.",
+        ticketNumber,
+        complainantName: host.name,
+        complainantPhone: host.phone,
+        complainantEmail: hostRecoveryEmail || null,
+        incidentType: "Host PIN Reset Request",
+        ipAddress: req.ip || null,
+        status: "pending",
+      });
+
+      const io = req.app?.get?.("io");
+      io?.to?.("admin")?.emit?.("admin:report-created", {
+        reportId: String(ticketReport._id),
+        ticketNumber,
+        source: "grievance",
+        incidentType: "Host PIN Reset Request",
+        hostName: host.name,
+      });
+    }
+
+    await AuditLog.create({
+      userId: String(host._id),
+      userRole: "host",
+      action: "HOST_PIN_RESET_ADMIN_REQUESTED",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Host Portal",
+      details: {
+        hostId: String(host._id),
+        ticketNumber: ticketReport.ticketNumber,
+        hasRecoveryEmail: Boolean(hostRecoveryEmail),
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      recoveryMode: "admin_request",
+      ticketNumber: ticketReport.ticketNumber,
+      message: `Admin PIN reset request logged (Ref: ${ticketReport.ticketNumber}). Please share this reference with your Admin coordinator to set a temporary PIN.`,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Complete Host PIN Reset using 6-digit OTP sent to Host's registered recovery email.
+ */
+export const resetPin = async (req, res, next) => {
+  try {
+    const rawPhone = String(req.body?.phone ?? req.body?.identifier ?? "").trim();
+    const cleanOtp = String(req.body?.otp || "").trim();
+    const cleanNewPin = String(req.body?.newPin ?? req.body?.pin ?? "").trim();
+
+    if (!rawPhone || !isValidPhoneNumber(rawPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid 10-digit registered mobile number.",
+      });
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter the 6-digit verification code sent to your recovery email.",
+      });
+    }
+    if (cleanNewPin.length < 4 || cleanNewPin.length > 12) {
+      return res.status(400).json({
+        success: false,
+        message: "New Security PIN must be between 4 and 12 characters.",
+      });
+    }
+
+    const digitsOnly = rawPhone.replace(/\D/g, "");
+    const last10 = digitsOnly.slice(-10);
+    const phoneConditions = [{ phone: rawPhone }];
+    if (last10.length >= 10) {
+      phoneConditions.push({ phone: { $regex: last10 + "$" } });
+    }
+
+    const host = await Host.findOne({
+      isDeleted: { $ne: true },
+      status: "active",
+      $or: phoneConditions,
+    }).select("+pin +tokenVersion");
+
+    const hostRecoveryEmail = String(host?.email || "").trim().toLowerCase();
+    if (!host || !hostRecoveryEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired verification code.",
+      });
+    }
+
+    const otpRecord = await OtpVerification.findOne({
+      email: hostRecoveryEmail,
+      purpose: "host-pin-reset",
+      isVerified: false,
+      invalidatedAt: null,
+      expiresAt: { $gt: new Date() },
+    }).sort({ createdAt: -1 });
+
+    if (!otpRecord) {
+      return res.status(400).json({
+        success: false,
+        message: "Verification code expired or not found. Please request a new code.",
+      });
+    }
+
+    if ((Number(otpRecord.failedAttempts) || 0) >= 5) {
+      otpRecord.invalidatedAt = new Date();
+      await otpRecord.save();
+      return res.status(400).json({
+        success: false,
+        message: "Too many incorrect attempts. Please request a new verification code.",
+      });
+    }
+
+    const isMatch = OtpVerification.verifyOtp(
+      otpRecord.otp,
+      hostRecoveryEmail,
+      "host-pin-reset",
+      cleanOtp
+    );
+
+    if (!isMatch) {
+      const nextAttempts = (Number(otpRecord.failedAttempts) || 0) + 1;
+      otpRecord.failedAttempts = nextAttempts;
+      if (nextAttempts >= 5) {
+        otpRecord.invalidatedAt = new Date();
+      }
+      await otpRecord.save();
+      return res.status(400).json({
+        success: false,
+        message:
+          nextAttempts >= 5
+            ? "Too many incorrect attempts. Please request a new verification code."
+            : "Incorrect verification code. Please check your email and try again.",
+      });
+    }
+
+    otpRecord.isVerified = true;
+    await otpRecord.save();
+
+    host.pin = await hashPin(cleanNewPin);
+    host.tokenVersion = (Number(host.tokenVersion) || 0) + 1;
+    host.isOnline = false;
+    host.online = false;
+    host.isBusy = false;
+    await host.save();
+
+    const io = req.app?.get?.("io");
+    io?.in?.(`user:${host._id}`)?.disconnectSockets?.(true);
+
+    await AuditLog.create({
+      userId: String(host._id),
+      userRole: "host",
+      action: "HOST_PIN_RESET_VIA_OTP",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Host Portal",
+      details: { hostId: String(host._id) },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: "Your Security PIN has been reset. You can now sign in with your new PIN.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * List Callers Blocked by the Authenticated Host (strictly privacy-safe: NEVER returns caller email/phone).
+ */
+export const getBlockedCallers = async (req, res, next) => {
+  try {
+    const hostId = req.params.hostId || req.hostUser?._id || req.user?._id;
+    if (!hostId || !mongoose.isValidObjectId(hostId)) {
+      return res.status(400).json({ success: false, message: "Valid Host ID is required." });
+    }
+
+    const host = await Host.findById(hostId).select("+blockedUserIds");
+    if (!host) {
+      return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
+    const rawIds = Array.isArray(host.blockedUserIds)
+      ? Array.from(new Set(host.blockedUserIds.map((id) => String(id || "").trim()).filter(Boolean)))
+      : [];
+
+    if (rawIds.length === 0) {
+      return res.json({ success: true, blockedCallers: [] });
+    }
+
+    const validObjectIds = rawIds.filter((id) => mongoose.isValidObjectId(id));
+    const [callerDocs, blockReports] = await Promise.all([
+      validObjectIds.length
+        ? User.find({ _id: { $in: validObjectIds } })
+            .select("_id nickname userCode isBanned")
+            .lean()
+        : [],
+      Report.find({
+        reporterId: String(host._id),
+        source: "host_block",
+        reportedUserId: { $in: rawIds },
+      })
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
+    const callerMap = new Map(callerDocs.map((u) => [String(u._id), u]));
+    const reportMap = new Map();
+    for (const r of blockReports) {
+      const uid = String(r.reportedUserId || "");
+      if (uid && !reportMap.has(uid)) {
+        reportMap.set(uid, r);
+      }
+    }
+
+    const blockedCallers = rawIds.map((callerId) => {
+      const userDoc = callerMap.get(callerId);
+      const reportDoc = reportMap.get(callerId);
+      return {
+        callerId,
+        nickname: userDoc?.nickname || "Caller",
+        userCode: userDoc?.userCode || null,
+        avatar: DEFAULT_CLIENT_AVATAR,
+        isBanned: Boolean(userDoc?.isBanned),
+        reason: reportDoc?.reason || "Blocked by Host",
+        blockedAt: reportDoc?.createdAt || null,
+      };
+    });
+
+    blockedCallers.sort((a, b) => {
+      const ta = a.blockedAt ? new Date(a.blockedAt).getTime() : 0;
+      const tb = b.blockedAt ? new Date(b.blockedAt).getTime() : 0;
+      return tb - ta;
+    });
+
+    return res.json({ success: true, blockedCallers });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Unblock a Previously Blocked Caller for the Authenticated Host.
+ */
+export const unblockCaller = async (req, res, next) => {
+  try {
+    const hostId = req.params.hostId || req.hostUser?._id || req.user?._id;
+    const cleanCallerId = String(req.params.callerId || "").trim();
+
+    if (!hostId || !mongoose.isValidObjectId(hostId)) {
+      return res.status(400).json({ success: false, message: "Valid Host ID is required." });
+    }
+    if (!cleanCallerId) {
+      return res.status(400).json({ success: false, message: "Caller ID is required." });
+    }
+
+    const updatedHost = await Host.findByIdAndUpdate(
+      hostId,
+      { $pull: { blockedUserIds: cleanCallerId } },
+      { new: true }
+    ).select("+blockedUserIds");
+
+    if (!updatedHost) {
+      return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
+    await AuditLog.create({
+      userId: String(
+        req.userRole === "admin"
+          ? req.admin?._id || req.admin?.username || "admin"
+          : updatedHost._id
+      ),
+      userRole: req.userRole === "admin" ? "admin" : "host",
+      action: "HOST_UNBLOCK_USER",
+      ipAddress: req.ip || "Unknown",
+      userAgent: req.headers?.["user-agent"] || "Host Portal",
+      details: {
+        hostId: String(updatedHost._id),
+        unblockedCallerId: cleanCallerId,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      callerId: cleanCallerId,
+      blockedCount: Array.isArray(updatedHost.blockedUserIds)
+        ? updatedHost.blockedUserIds.length
+        : 0,
+      message: "Caller has been unblocked and can reach your profile again.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export default {
   verifyInvite,
   joinHostWithInvite,
@@ -2010,6 +2637,10 @@ export default {
   getHost,
   login,
   logout,
+  forgotPin,
+  resetPin,
+  getBlockedCallers,
+  unblockCaller,
   registerHost,
   updateHostProfile,
   updateStatus,

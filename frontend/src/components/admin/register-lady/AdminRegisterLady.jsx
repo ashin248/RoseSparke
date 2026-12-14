@@ -64,10 +64,14 @@ export default function AdminRegisterLady() {
                 setAge={registration.setAge}
                 phone={registration.phone}
                 setPhone={registration.setPhone}
+                serviceType={registration.serviceType}
+                setServiceType={registration.setServiceType}
                 selectedLanguages={registration.selectedLanguages}
                 onToggleLanguage={registration.handleToggleLanguage}
                 gpayNumber={registration.gpayNumber}
                 setGpayNumber={registration.setGpayNumber}
+                bankAccountName={registration.bankAccountName}
+                setBankAccountName={registration.setBankAccountName}
                 bankAccount={registration.bankAccount}
                 setBankAccount={registration.setBankAccount}
                 ifsc={registration.ifsc}

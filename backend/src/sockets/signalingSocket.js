@@ -30,7 +30,7 @@ const SERVER_INSTANCE_ID =
 
 const MAX_SDP_PAYLOAD_BYTES = 65536; // 64KB max SDP offer/answer
 const MAX_ICE_CANDIDATE_BYTES = 8192; // 8KB max ICE candidate
-const MAX_BROADCAST_DATA_URI_LENGTH = 8192; // Avoid 512KB broadcast amplification DoS
+const MAX_BROADCAST_DATA_URI_LENGTH = 256 * 1024; // 256KB max matching MAX_SOCKET_AVATAR_LENGTH (supports 20-100KB compressed Base64 host avatars safely)
 
 const round6 = (value) => {
   const n = Number(value);
@@ -1492,7 +1492,11 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
         name: String(existingHost?.name || name || "User").slice(0, 80),
         avatar:
           verifiedRole === "host"
-            ? sanitizeBroadcastAvatar(avatar)
+            ? sanitizeBroadcastAvatar(
+                avatar !== undefined && avatar !== null && String(avatar).trim() !== ""
+                  ? avatar
+                  : existingHost?.avatar || existingHost?.image || ""
+              )
             : DEFAULT_CLIENT_AVATAR,
         online: normOnline,
         isOnline: normOnline,
@@ -2677,9 +2681,175 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
     cancelledStartingCalls.clear();
   };
 
+  /**
+   * Returns a real-time snapshot of all active calls and ringing/connecting calls
+   * for the Admin Live Calls Monitor.
+   */
+  const getActiveCallsSnapshot = () => {
+    const now = Date.now();
+    const active = [];
+    for (const session of activeCallSessions.values()) {
+      const elapsedSeconds = Math.max(
+        Number(session.billedSeconds) || 0,
+        Math.floor((now - (Number(session.startTime) || now)) / 1000)
+      );
+      const split = calculateCombinedCallSplit({
+        paidNetSpentINR: round2(session.paidNetSpentINR || 0),
+        rewardNetSpentINR: round2(session.rewardNetSpentINR || 0),
+      });
+      active.push({
+        callId: session.callId,
+        status: "in-progress",
+        callType: session.callType || "audio",
+        callerId: session.resolvedCallerId || session.callerId,
+        callerName: session.callerName || "Caller",
+        hostId: session.hostId,
+        hostName: session.hostName || "Host",
+        ratePerMin: Number(session.ratePerMin) || 0,
+        startedAt: session.startTime ? new Date(session.startTime).toISOString() : null,
+        elapsedSeconds,
+        billedSeconds: Number(session.billedSeconds) || 0,
+        coinsDeducted: Number(session.coinsDeducted) || 0,
+        estimatedRemainingCoins: Number(session.estimatedRemainingCoins) || 0,
+        netSpentINR: round2(session.netSpentINR || 0),
+        hostEarningsRupees: split.hostEarningsRupees,
+        adminCommissionRupees: split.adminCommissionRupees,
+      });
+    }
+
+    const ringing = [];
+    for (const [cid, entry] of pendingCalls.entries()) {
+      if (activeCallSessions.has(cid)) continue;
+      ringing.push({
+        callId: cid,
+        status: entry?.state || "ringing",
+        callType: entry?.callType || "audio",
+        callerId: entry?.callerId || "",
+        callerName: entry?.callerName || "Caller",
+        hostId: entry?.hostId || "",
+        hostName: entry?.hostName || "Host",
+        startedAt: entry?.createdAt ? new Date(entry.createdAt).toISOString() : null,
+        elapsedSeconds: entry?.createdAt
+          ? Math.max(0, Math.floor((now - Number(entry.createdAt)) / 1000))
+          : 0,
+        billedSeconds: 0,
+        coinsDeducted: 0,
+        netSpentINR: 0,
+        hostEarningsRupees: 0,
+        adminCommissionRupees: 0,
+      });
+    }
+
+    return { active, ringing };
+  };
+
+  /**
+   * Emergency Admin Disconnect: forcibly disconnects an active or ringing call,
+   * notifies both caller and host, settles billing cleanly, and releases host busy lock.
+   */
+  const forceDisconnectCall = async (
+    callId,
+    reason = "Terminated by Administrator for safety/moderation review"
+  ) => {
+    const key = String(callId || "").trim();
+    if (!key) {
+      return { ok: false, notFound: true, message: "Call ID is required." };
+    }
+
+    const safeReason =
+      String(reason || "").trim().slice(0, 240) ||
+      "Terminated by Administrator";
+
+    // Handle ringing/connecting call that has not entered billing yet
+    if (pendingCalls.has(key) && !activeCallSessions.has(key)) {
+      const pending = pendingCalls.get(key);
+      clearPendingCall(key, { releaseBusyIfAccepted: true });
+      if (pending?.hostId) {
+        await releaseHostBusyState(pending.hostId).catch(() => {});
+      }
+      const payload = {
+        callId: key,
+        reason: "admin_force_disconnect",
+        message: `Call terminated by Admin: ${safeReason}`,
+      };
+      if (pending?.callerSocketId) {
+        io.to(pending.callerSocketId).emit("call:force-disconnect", payload);
+      } else if (pending?.callerId) {
+        io.to(`user:${pending.callerId}`).emit("call:force-disconnect", payload);
+      }
+      if (pending?.hostSocketId) {
+        io.to(pending.hostSocketId).emit("call:force-disconnect", payload);
+      } else if (pending?.hostId) {
+        io.to(`user:${pending.hostId}`).emit("call:force-disconnect", payload);
+      }
+      return {
+        ok: true,
+        wasRinging: true,
+        callId: key,
+        callerId: pending?.callerId || null,
+        hostId: pending?.hostId || null,
+      };
+    }
+
+    const session = activeCallSessions.get(key);
+    if (!session) {
+      return { ok: false, notFound: true, message: "Active call session not found." };
+    }
+
+    clearPendingCall(key, { releaseBusyIfAccepted: false });
+    deleteSessionMappings(key, session);
+
+    const finalized = await finalizeCallSession(session, "admin_force_disconnect", {
+      skipFinalDeduction: false,
+    });
+
+    const payload = {
+      callId: key,
+      reason: "admin_force_disconnect",
+      message: `Call ended by Administrator: ${safeReason}`,
+      billedSeconds: Number(session.billedSeconds) || 0,
+      coinsDeducted: Number(session.coinsDeducted) || 0,
+    };
+
+    const callerSocketTarget =
+      session.callerSocketId ||
+      getPrimaryUserSocketId(session.resolvedCallerId) ||
+      getPrimaryUserSocketId(session.callerId);
+    if (callerSocketTarget) {
+      io.to(callerSocketTarget).emit("call:force-disconnect", payload);
+    } else if (session.resolvedCallerId || session.callerId) {
+      io.to(`user:${session.resolvedCallerId || session.callerId}`).emit(
+        "call:force-disconnect",
+        payload
+      );
+    }
+
+    const hostSocketTarget =
+      session.hostSocketId || getPrimaryUserSocketId(session.hostId);
+    if (hostSocketTarget) {
+      io.to(hostSocketTarget).emit("call:force-disconnect", payload);
+    } else if (session.hostId) {
+      io.to(`user:${session.hostId}`).emit("call:force-disconnect", payload);
+    }
+
+    return {
+      ok: true,
+      wasRinging: false,
+      callId: key,
+      callerId: session.resolvedCallerId || session.callerId,
+      hostId: session.hostId,
+      billedSeconds: Number(session.billedSeconds) || 0,
+      coinsDeducted: Number(session.coinsDeducted) || 0,
+      finalized: Boolean(finalized),
+    };
+  };
+
   return {
     recoverStaleCallSessions,
     activeCallSessions,
+    pendingCalls,
+    getActiveCallsSnapshot,
+    forceDisconnectCall,
     stopActiveCallSession,
     shutdownActiveCalls,
     cleanup: () => {

@@ -31,7 +31,6 @@ export function useModerationActions({
   setBannedUsers,
   reportedUsers,
   setReportedUsers,
-  setPayoutLogs,
   adminSession,
   setAdminSession,
   authUser,
@@ -48,8 +47,8 @@ export function useModerationActions({
     try {
       const [ladiesRes, clientsRes, reportsRes] = await Promise.all([
         adminApi.getLadies().catch(() => null),
-        adminApi.getClients().catch(() => null),
-        adminApi.getReports().catch(() => null),
+        adminApi.getClients({ page: 1, limit: 25 }).catch(() => null),
+        adminApi.getReports({ page: 1, limit: 50 }).catch(() => null),
       ]);
 
       if (ladiesRes && ladiesRes.success && Array.isArray(ladiesRes.ladies)) {
@@ -90,13 +89,14 @@ export function useModerationActions({
       if (reportsRes && reportsRes.success && Array.isArray(reportsRes.reports)) {
         setReportedUsers(
           reportsRes.reports.map((r) => {
-            const uid = String(r.reportedUserId || r.userId);
+            const uid = String(r.resolvedTargetUserId || r.reportedUserId || r.userId || "");
             const nextReport = {
               ...r,
               id: String(r._id || r.id),
               userId: uid,
               userCode: r.userCode || clientCodeMap.get(uid) || "",
               userAvatar: DEFAULT_APP_AVATAR,
+              isGrievance: Boolean(r.isGrievance || r.source === "grievance"),
             };
             delete nextReport.userEmail;
             delete nextReport.email;
@@ -121,13 +121,12 @@ export function useModerationActions({
       setAdminSession({ isAuthenticated: false, adminId: null });
       setClients([]);
       setReportedUsers([]);
-      if (setPayoutLogs) setPayoutLogs([]);
       setBannedUsers([]);
       setIsAdminAuthLoading(false);
     };
     window.addEventListener("rosesparke:admin-unauthorized", handleUnauthorized);
     return () => window.removeEventListener("rosesparke:admin-unauthorized", handleUnauthorized);
-  }, [setAdminSession, setClients, setReportedUsers, setPayoutLogs, setBannedUsers]);
+  }, [setAdminSession, setClients, setReportedUsers, setBannedUsers]);
 
   // Restore Admin session strictly from backend JWT/cookie when on /admin* or when an admin token exists
   useEffect(() => {
@@ -437,7 +436,7 @@ export function useModerationActions({
       if (!reportId) return { success: false, message: "Report ID is required." };
 
       try {
-        const res = await adminApi.resolveReport(reportId, actionTaken);
+        const res = await adminApi.resolveReport(reportId, actionTaken, "resolved");
         if (!res?.success) {
           return {
             success: false,
@@ -468,6 +467,155 @@ export function useModerationActions({
       return { success: true };
     },
     [setReportedUsers]
+  );
+
+  // 4b. Admin Moderation: Dismiss False Report (excluded from 3-strike auto-ban)
+  const dismissReport = useCallback(
+    async (
+      reportId,
+      actionTaken = "Dismissed as false/unsubstantiated report by Administrator"
+    ) => {
+      if (!reportId) return { success: false, message: "Report ID is required." };
+
+      let res = null;
+      try {
+        res = await adminApi.dismissReport(reportId, actionTaken);
+        if (!res?.success) {
+          return {
+            success: false,
+            message: res?.message || "Failed to dismiss report on server.",
+          };
+        }
+      } catch (err) {
+        return {
+          success: false,
+          message: err?.data?.message || err?.message || "Failed to dismiss report on server.",
+        };
+      }
+
+      const actionTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const targetUserId = res?.report?.reportedUserId
+        ? String(res.report.reportedUserId)
+        : null;
+      const recalculatedStrikes =
+        typeof res?.targetStrikeCount === "number" ? res.targetStrikeCount : null;
+
+      setReportedUsers((prev) =>
+        prev.map((r) =>
+          String(r.id) === String(reportId)
+            ? {
+                ...r,
+                status: "dismissed",
+                adminAction: "dismissed",
+                actionTaken,
+                actionTimestamp: `Today, ${actionTime}`,
+                ...(recalculatedStrikes !== null
+                  ? { targetStrikeCount: recalculatedStrikes }
+                  : {}),
+              }
+            : r
+        )
+      );
+
+      if (targetUserId && recalculatedStrikes !== null) {
+        setClients((prev) =>
+          prev.map((c) =>
+            String(c.id) === targetUserId
+              ? { ...c, strikeCount: recalculatedStrikes }
+              : c
+          )
+        );
+      }
+
+      return {
+        success: true,
+        targetStrikeCount: recalculatedStrikes,
+      };
+    },
+    [setReportedUsers, setClients]
+  );
+
+  // 4c. Admin Moderation: Issue Official Warning (adds 1 strike & marks report warned)
+  const warnReport = useCallback(
+    async (reportId, actionTaken = "Official Warning Issued by Moderator") => {
+      if (!reportId) return { success: false, message: "Report ID is required." };
+
+      let res = null;
+      try {
+        res = await adminApi.warnReport(reportId, actionTaken);
+        if (!res?.success) {
+          return {
+            success: false,
+            message: res?.message || "Failed to issue warning on server.",
+          };
+        }
+      } catch (err) {
+        return {
+          success: false,
+          message: err?.data?.message || err?.message || "Failed to issue warning on server.",
+        };
+      }
+
+      const actionTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const targetUserId = res?.report?.reportedUserId
+        ? String(res.report.reportedUserId)
+        : null;
+
+      setReportedUsers((prev) =>
+        prev.map((r) =>
+          String(r.id) === String(reportId)
+            ? {
+                ...r,
+                status: "warned",
+                adminAction: "warned",
+                actionTaken,
+                actionTimestamp: `Today, ${actionTime}`,
+                targetStrikeCount: Number(r.targetStrikeCount || 0) + 1,
+              }
+            : r
+        )
+      );
+
+      if (targetUserId) {
+        setClients((prev) =>
+          prev.map((c) =>
+            String(c.id) === targetUserId
+              ? { ...c, strikeCount: Number(c.strikeCount || 0) + 1 }
+              : c
+          )
+        );
+      }
+
+      return { success: true, report: res?.report };
+    },
+    [setReportedUsers, setClients]
+  );
+
+  // 4d. Admin Moderation: Soft-Delete Client Account
+  const deleteClient = useCallback(
+    async (userId) => {
+      if (!userId) return { success: false, message: "User ID is required." };
+      const idStr = String(userId);
+
+      try {
+        const res = await adminApi.deleteClient(idStr);
+        if (!res?.success) {
+          return {
+            success: false,
+            message: res?.message || "Failed to delete client account on server.",
+          };
+        }
+      } catch (err) {
+        return {
+          success: false,
+          message: err?.data?.message || err?.message || "Failed to delete client account.",
+        };
+      }
+
+      setClients((prev) => prev.filter((c) => String(c.id) !== idStr));
+      return { success: true, message: "Client account deactivated and removed from registry." };
+    },
+    [setClients]
   );
 
   // 5. Admin Moderation: Unban User (Pardon)
@@ -794,11 +942,10 @@ export function useModerationActions({
       setAdminSession({ isAuthenticated: false, adminId: null });
       setClients([]);
       setReportedUsers([]);
-      if (setPayoutLogs) setPayoutLogs([]);
       setBannedUsers([]);
       setIsAdminAuthLoading(false);
     }
-  }, [setAdminSession, setClients, setReportedUsers, setPayoutLogs, setBannedUsers]);
+  }, [setAdminSession, setClients, setReportedUsers, setBannedUsers]);
 
   return {
     isAdminAuthLoading,
@@ -809,6 +956,9 @@ export function useModerationActions({
     freezeUserWallet,
     unfreezeUserWallet,
     resolveReport,
+    dismissReport,
+    warnReport,
+    deleteClient,
     unbanUser,
     blockCaller,
     updateClientCoins,

@@ -27,7 +27,9 @@ export function useUserAuth({ setUserBalance }) {
     async function checkSession() {
       const hasStoredToken = Boolean(tokenStorage.get());
       const pathname =
-        typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
+        typeof window !== "undefined"
+          ? window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/"
+          : "";
       const isPublicOrOtherPortalRoute =
         pathname.startsWith("/host") ||
         pathname.startsWith("/admin") ||
@@ -35,6 +37,12 @@ export function useUserAuth({ setUserBalance }) {
           "/auth",
           "/login",
           "/register",
+          "/welcome",
+          "/about",
+          "/contact",
+          "/refund-policy",
+          "/faq",
+          "/help",
           "/terms",
           "/privacy",
           "/grievance",
@@ -175,11 +183,12 @@ export function useUserAuth({ setUserBalance }) {
     }
   }, [setUserBalance]);
 
-  const updateUserProfile = useCallback(async ({ nickname, avatar }) => {
+  const updateUserProfile = useCallback(async ({ nickname, avatar, phone }) => {
     try {
       const payload = {};
       if (nickname !== undefined) payload.nickname = nickname;
       if (avatar !== undefined) payload.avatar = resolveAvatarSrc(avatar);
+      if (phone !== undefined) payload.phone = phone;
       const res = await authApi.updateProfile(payload);
       if (res.success && res.user) {
         setAuthUser((prev) => (prev ? { ...prev, ...res.user } : res.user));
@@ -217,6 +226,77 @@ export function useUserAuth({ setUserBalance }) {
     }
   }, []);
 
+  const blockHost = useCallback(async (hostId) => {
+    try {
+      const res = await authApi.blockHost(hostId);
+      if (res?.success) {
+        const nextBlocked = Array.isArray(res.blockedHostIds) ? res.blockedHostIds : null;
+        setAuthUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                blockedHostIds: nextBlocked || [
+                  ...new Set([...(prev.blockedHostIds || []), String(hostId)]),
+                ],
+              }
+            : prev
+        );
+      }
+      return res;
+    } catch (err) {
+      return {
+        success: false,
+        message: err?.data?.message || err?.message || "Failed to block host.",
+      };
+    }
+  }, []);
+
+  const unblockHost = useCallback(async (hostId) => {
+    try {
+      const res = await authApi.unblockHost(hostId);
+      if (res?.success) {
+        const nextBlocked = Array.isArray(res.blockedHostIds) ? res.blockedHostIds : null;
+        setAuthUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                blockedHostIds:
+                  nextBlocked ||
+                  (prev.blockedHostIds || []).filter((id) => String(id) !== String(hostId)),
+              }
+            : prev
+        );
+      }
+      return res;
+    } catch (err) {
+      return {
+        success: false,
+        message: err?.data?.message || err?.message || "Failed to unblock host.",
+      };
+    }
+  }, []);
+
+  const deleteUserAccount = useCallback(
+    async ({ confirmText = "DELETE" } = {}) => {
+      try {
+        const res = await authApi.deleteAccount({ confirmText });
+        if (res?.success) {
+          socketService.resetSession();
+          clearIceConfigCache();
+          setAuthUser(null);
+          setUserBalance(0);
+        }
+        return res;
+      } catch (err) {
+        return {
+          success: false,
+          message: err?.data?.message || err?.message || "Failed to delete account.",
+        };
+      }
+    },
+    [setUserBalance]
+  );
+
   return {
     authUser,
     setAuthUser,
@@ -228,6 +308,9 @@ export function useUserAuth({ setUserBalance }) {
     updateUserProfile,
     updateUserNickname,
     checkNicknameAvailability,
+    blockHost,
+    unblockHost,
+    deleteUserAccount,
   };
 }
 

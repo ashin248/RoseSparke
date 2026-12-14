@@ -13,10 +13,14 @@ export default function RegistrationForm({
   setAge,
   phone,
   setPhone,
+  serviceType,
+  setServiceType,
   selectedLanguages,
   onToggleLanguage,
   gpayNumber,
   setGpayNumber,
+  bankAccountName,
+  setBankAccountName,
   bankAccount,
   setBankAccount,
   ifsc,
@@ -51,6 +55,8 @@ export default function RegistrationForm({
         setAge={setAge}
         phone={phone}
         setPhone={setPhone}
+        serviceType={serviceType}
+        setServiceType={setServiceType}
         hostImage={hostImage}
         isUploadingPhoto={isUploadingPhoto}
         onPhotoUpload={onPhotoUpload}
@@ -101,6 +107,8 @@ export default function RegistrationForm({
       <HostBankDetails
         gpayNumber={gpayNumber}
         setGpayNumber={setGpayNumber}
+        bankAccountName={bankAccountName}
+        setBankAccountName={setBankAccountName}
         bankAccount={bankAccount}
         setBankAccount={setBankAccount}
         ifsc={ifsc}

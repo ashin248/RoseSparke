@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Smartphone, Laptop, Check } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 
@@ -62,9 +62,22 @@ export default function MobileOnlyGuard({ children }) {
   const mobileOnlyMode = Boolean(store?.mobileOnlyMode);
   const [isMobile, setIsMobile] = useState(() => detectIsMobileDevice());
 
-  const normalizedPath = String(location.pathname || "").toLowerCase();
+  const normalizedPath =
+    String(location.pathname || "/")
+      .toLowerCase()
+      .replace(/\/+$/, "") || "/";
+  const isAuthenticatedClient = Boolean(
+    store?.authUser?.id && store.authUser.isBanned !== true
+  );
   const isExemptRoute =
     normalizedPath.startsWith("/admin") ||
+    (normalizedPath === "/" && !isAuthenticatedClient) ||
+    normalizedPath === "/welcome" ||
+    normalizedPath === "/about" ||
+    normalizedPath === "/contact" ||
+    normalizedPath === "/refund-policy" ||
+    normalizedPath === "/faq" ||
+    normalizedPath === "/help" ||
     normalizedPath === "/terms" ||
     normalizedPath === "/privacy" ||
     normalizedPath === "/grievance" ||
@@ -233,8 +246,45 @@ export default function MobileOnlyGuard({ children }) {
         </div>
       </main>
 
-      {/* Balanced Bottom Spacer */}
-      <footer className="w-full py-2 sm:py-3 shrink-0" />
+      {/* Public & Legal Footer Links (Accessible on Desktop) */}
+      <footer className="w-full px-6 py-4 shrink-0 z-20 border-t border-white/5 bg-[#05020c]/70 backdrop-blur-md">
+        <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[11px] sm:text-xs text-slate-400">
+          <Link
+            to={isAuthenticatedClient ? "/welcome" : "/"}
+            className="hover:text-white transition-colors"
+          >
+            Home
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/about" className="hover:text-white transition-colors">
+            About Us
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/faq" className="hover:text-white transition-colors">
+            FAQ
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/terms" className="hover:text-white transition-colors">
+            Terms
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/privacy" className="hover:text-white transition-colors">
+            Privacy
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/refund-policy" className="hover:text-white transition-colors">
+            Refund Policy
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/contact" className="hover:text-white transition-colors">
+            Contact Us
+          </Link>
+          <span className="text-white/20">•</span>
+          <Link to="/grievance" className="text-rose-300 hover:text-rose-200 transition-colors">
+            Grievance Portal
+          </Link>
+        </div>
+      </footer>
     </div>
   );
 }

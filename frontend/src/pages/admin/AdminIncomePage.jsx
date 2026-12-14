@@ -20,13 +20,16 @@ import {
   Clock,
   ShieldCheck,
   RefreshCw,
+  Download,
+  RotateCcw,
+  Calendar,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import adminApi from "../../services/adminApi";
 import socketService from "../../services/socketService";
 import { triggerHaptic } from "../../utils/haptics";
 import { playAdminStepSound } from "../../utils/adminAuth";
-import CallTimingSection from "../../components/CallTimingSection";
+import CallTimingSection from "../../components/admin/CallTimingSection";
 import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
@@ -111,9 +114,6 @@ function AdminPayoutStatusBadge({ status, refundedAt }) {
 export default function AdminIncomePage() {
   const {
     hosts,
-    adminEarnings,
-    rewardFund,
-    cashfreeFees,
     callPricing,
     payoutMinAmount: configPayoutMinAmount,
   } = useRoseSparkeStore();
@@ -121,14 +121,21 @@ export default function AdminIncomePage() {
   // Tab State: 'my_income' | 'host_income' | 'deposit_income' | 'payouts_ledger'
   const [activeTab, setActiveTab] = useState("my_income");
 
-  // Date Filter: 'today' | 'yesterday' | 'all'
+  // Date Filter: 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom'
   const [dateFilter, setDateFilter] = useState("today");
+  const [customDate, setCustomDate] = useState("");
 
   const periodLabel =
-    dateFilter === "today"
+    dateFilter === "custom" && customDate
+      ? customDate
+      : dateFilter === "today"
       ? "Today"
       : dateFilter === "yesterday"
       ? "Yesterday"
+      : dateFilter === "week"
+      ? "This Week"
+      : dateFilter === "month"
+      ? "This Month"
       : "All Time";
   const periodLabelLower = periodLabel.toLowerCase();
   const periodLabelUpper = periodLabel.toUpperCase();
@@ -179,12 +186,21 @@ export default function AdminIncomePage() {
   const [isTogglingPause, setIsTogglingPause] = useState(false);
   const [isReconcilingFees, setIsReconcilingFees] = useState(false);
   const [isSyncingProcessing, setIsSyncingProcessing] = useState(false);
+  const [exportingCsvSlug, setExportingCsvSlug] = useState("");
+
+  // Manual UTR Completion Modal State
+  const [manualUtrPayout, setManualUtrPayout] = useState(null);
+  const [manualUtrValue, setManualUtrValue] = useState("");
+  const [manualUtrNotes, setManualUtrNotes] = useState("");
+  const [manualUtrError, setManualUtrError] = useState("");
 
   const fetchCoreFinancialData = useCallback(async () => {
     const seq = ++coreFetchSeqRef.current;
     try {
+      const effectiveFilter = dateFilter === "custom" ? "today" : dateFilter;
+      const effectiveDate = dateFilter === "custom" && customDate ? customDate : null;
       const [incRes, settingsRes, ladiesRes, pendingRevRes] = await Promise.all([
-        adminApi.getIncome(dateFilter, null).catch(() => null),
+        adminApi.getIncome(effectiveFilter, effectiveDate).catch(() => null),
         adminApi.getPayoutSettings().catch(() => null),
         adminApi.getLadies().catch(() => null),
         adminApi.getPayouts({ status: "pending", limit: 50 }).catch(() => null),
@@ -225,7 +241,7 @@ export default function AdminIncomePage() {
         setLoading(false);
       }
     }
-  }, [dateFilter]);
+  }, [dateFilter, customDate]);
 
   const fetchPayoutsOnly = useCallback(async () => {
     const seq = ++payoutFetchSeqRef.current;
@@ -322,18 +338,18 @@ export default function AdminIncomePage() {
   const activeHostsList = incomeData?.activeHostsToday || [];
   const inactiveHostsList = incomeData?.inactiveHostsToday || [];
 
-  const liveOwnerTotal = Number(incomeData?.ownerTotalIncome ?? adminEarnings ?? 0);
+  const liveOwnerTotal = Number(incomeData?.ownerTotalIncome ?? 0);
   const liveHostTotal = Number(incomeData?.hostTotalIncome ?? 0);
   const clientDepositGross = Number(
     incomeData?.clientDepositGross ?? incomeData?.clientDepositIncome ?? 0
   );
   const clientDepositNet = Number(incomeData?.clientDepositNet ?? 0);
-  const liveRewardFundTotal = Number(incomeData?.rewardFundTotal ?? rewardFund ?? 0);
+  const liveRewardFundTotal = Number(incomeData?.rewardFundTotal ?? 0);
   const liveRewardFundAvailable = Number(
     incomeData?.rewardFundAvailable ?? liveRewardFundTotal ?? 0
   );
   const liveCashfreeFeesTotal = Number(
-    incomeData?.cashfreeFeesActual ?? incomeData?.cashfreeFeesTotal ?? cashfreeFees ?? 0
+    incomeData?.cashfreeFeesActual ?? incomeData?.cashfreeFeesTotal ?? 0
   );
   const unspentWalletLiability = Number(
     incomeData?.unspentUserWalletLiabilityINR ?? 0
@@ -375,9 +391,9 @@ export default function AdminIncomePage() {
   const rewardsPct = getFiniteNumber(callPricing?.rewardsPercentage, 5);
   const cashfreePct = getFiniteNumber(
     callPricing?.cashfreeFeePercentage ?? callPricing?.cashfreePercentage,
-    2.36
+    2.5
   );
-  const coinToRupeeRatio = getFiniteNumber(callPricing?.coinToRupeeRatio, 0.25);
+  const coinToRupeeRatio = getFiniteNumber(callPricing?.coinToRupeeRatio, 840 / 5400);
   const videoCoinsPerMin = getFiniteNumber(callPricing?.videoCoinsPerMinute, 90);
   const audioCoinsPerMin = getFiniteNumber(callPricing?.audioCoinsPerMinute, 50);
 
@@ -672,6 +688,119 @@ export default function AdminIncomePage() {
     }
   };
 
+  const executeRetryFailedPayout = async (payoutId) => {
+    if (payoutActionBusyId) return;
+    setPayoutActionBusyId(payoutId);
+    setPayoutActionMessage(null);
+    try {
+      const res = await adminApi.retryPayout(payoutId, "Retried by Administrator");
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text:
+          res?.message ||
+          (res?.success ? "Retry payout transfer initiated." : "Failed to retry payout."),
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error retrying failed payout.",
+      });
+    } finally {
+      setPayoutActionBusyId(null);
+    }
+  };
+
+  const executeReverseCompletedPayout = async (payoutId) => {
+    if (payoutActionBusyId) return;
+    setPayoutActionBusyId(payoutId);
+    setPayoutActionMessage(null);
+    try {
+      const res = await adminApi.updatePayoutStatus(
+        payoutId,
+        "reversed",
+        "Reversed by Administrator — funds restored to recipient balance"
+      );
+      setPayoutActionMessage({
+        type: res?.success ? "success" : "error",
+        text: res?.success
+          ? "Completed payout reversed and exact amount restored to recipient wallet."
+          : res?.message || "Failed to reverse payout.",
+      });
+      await fetchAllFinancialData();
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "Error reversing payout.",
+      });
+    } finally {
+      setPayoutActionBusyId(null);
+    }
+  };
+
+  const handleManualUtrSubmit = async (e) => {
+    e.preventDefault();
+    if (!manualUtrPayout || payoutActionBusyId) return;
+    const cleanUtr = manualUtrValue.trim();
+    if (cleanUtr.length < 4) {
+      setManualUtrError("Please enter a valid bank UTR / Reference ID (at least 4 characters).");
+      return;
+    }
+    setManualUtrError("");
+    setPayoutActionBusyId(manualUtrPayout.payoutId);
+    try {
+      const res = await adminApi.updatePayoutStatus(
+        manualUtrPayout.payoutId,
+        "completed",
+        manualUtrNotes.trim() || `Manual bank settlement UTR ${cleanUtr}`,
+        cleanUtr
+      );
+      if (res?.success) {
+        setPayoutActionMessage({
+          type: "success",
+          text: `Payout ${manualUtrPayout.payoutId} marked completed with UTR ${cleanUtr}.`,
+        });
+        setManualUtrPayout(null);
+        setManualUtrValue("");
+        setManualUtrNotes("");
+        await fetchAllFinancialData();
+      } else {
+        setManualUtrError(res?.message || "Failed to complete payout manually.");
+      }
+    } catch (err) {
+      setManualUtrError(err?.message || "Error completing payout manually.");
+    } finally {
+      setPayoutActionBusyId(null);
+    }
+  };
+
+  const handleDownloadCsv = async (slug, filename) => {
+    if (exportingCsvSlug) return;
+    setExportingCsvSlug(slug);
+    setPayoutActionMessage(null);
+    try {
+      const res = await adminApi.downloadCsvExport(slug, {}, filename);
+      if (res?.success) {
+        setPayoutActionMessage({
+          type: "success",
+          text: `Exported ${res.filename || filename}.`,
+        });
+      } else {
+        setPayoutActionMessage({
+          type: "error",
+          text: res?.message || "CSV export failed.",
+        });
+      }
+    } catch (err) {
+      setPayoutActionMessage({
+        type: "error",
+        text: err?.message || "CSV export failed.",
+      });
+    } finally {
+      setExportingCsvSlug("");
+    }
+  };
+
   const handleConfirmFinancialAction = async () => {
     if (!confirmFinancialAction) return;
     const action = confirmFinancialAction;
@@ -683,6 +812,10 @@ export default function AdminIncomePage() {
       await executeTriggerPendingPayout(action.payout.payoutId);
     } else if (action.type === "rejectPayout") {
       await executeRejectPendingPayout(action.payout.payoutId);
+    } else if (action.type === "retryPayout") {
+      await executeRetryFailedPayout(action.payout.payoutId);
+    } else if (action.type === "reversePayout") {
+      await executeReverseCompletedPayout(action.payout.payoutId);
     }
   };
 
@@ -816,53 +949,57 @@ export default function AdminIncomePage() {
             </button>
 
             {/* Date Filters Bar */}
-            <div className="flex items-center bg-[#070e17] p-1 rounded-xl border border-[#1b2636] text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10);
-                  setDateFilter("today");
-                }}
-                className={`px-4 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                  dateFilter === "today"
-                    ? "bg-[#0284c7] text-white shadow-sm"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                Today
-              </button>
+            <div className="flex flex-wrap items-center gap-1 bg-[#070e17] p-1 rounded-xl border border-[#1b2636] text-xs">
+              {[
+                { key: "today", label: "Today" },
+                { key: "yesterday", label: "Yesterday" },
+                { key: "week", label: "This Week" },
+                { key: "month", label: "This Month" },
+                { key: "all", label: "All Time" },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10);
+                    setDateFilter(opt.key);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                    dateFilter === opt.key
+                      ? "bg-[#0284c7] text-white shadow-sm font-bold"
+                      : "text-gray-400 hover:text-white font-medium"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
 
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10);
-                  setDateFilter("yesterday");
-                }}
-                className={`px-3 py-1.5 font-medium transition-all cursor-pointer ${
-                  dateFilter === "yesterday"
-                    ? "bg-[#0284c7] text-white rounded-lg shadow-sm font-bold"
-                    : "text-gray-400 hover:text-white"
+              <label
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
+                  dateFilter === "custom" && customDate
+                    ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                    : "bg-[#040911] border-white/10 text-gray-300"
                 }`}
+                title="Pick custom IST date"
               >
-                Yesterday
-              </button>
-
-              <span className="text-gray-600 px-1 select-none">|</span>
-
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10);
-                  setDateFilter("all");
-                }}
-                className={`px-3 py-1.5 font-medium transition-all cursor-pointer ${
-                  dateFilter === "all"
-                    ? "bg-[#0284c7] text-white rounded-lg shadow-sm font-bold"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                All Time
-              </button>
+                <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <input
+                  type="date"
+                  aria-label="Custom IST date filter"
+                  value={customDate}
+                  max={new Date().toISOString().slice(0, 10)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomDate(val);
+                    if (val) {
+                      setDateFilter("custom");
+                    } else if (dateFilter === "custom") {
+                      setDateFilter("today");
+                    }
+                  }}
+                  className="bg-transparent text-[11px] font-mono text-white outline-none cursor-pointer [color-scheme:dark]"
+                />
+              </label>
             </div>
           </div>
         </div>
@@ -1576,20 +1713,38 @@ export default function AdminIncomePage() {
         {/* TAB 3: CLIENT DEPOSIT INCOME */}
         {activeTab === "deposit_income" && (
           <div className="space-y-4">
-            <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex items-center justify-between">
+            <div className="p-4 sm:p-5 rounded-2xl bg-[#070e17] border border-[#182332] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-white">Client Coin Recharge Inflow</h3>
                 <p className="text-xs text-gray-400 mt-0.5">
                   Gross deposits, Cashfree PG fees, and Net Bank Settlement via Cashfree Checkout.
                 </p>
               </div>
-              <div className="text-right font-mono">
-                <span className="text-xl font-black text-emerald-400 block">
-                  Gross: ₹{clientDepositGross.toFixed(2)}
-                </span>
-                <span className="text-xs text-cyan-300 block">
-                  Net: ₹{clientDepositNet.toFixed(2)}
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={Boolean(exportingCsvSlug)}
+                  onClick={() => handleDownloadCsv("gst-orders", "rosesparke-gst-orders.csv")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportingCsvSlug === "gst-orders" ? "Exporting..." : "GST Orders CSV"}</span>
+                </button>
+                <Link
+                  to="/admin/orders"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-xs font-bold"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>All Orders &amp; Refunds →</span>
+                </Link>
+                <div className="text-right font-mono pl-2">
+                  <span className="text-xl font-black text-emerald-400 block">
+                    Gross: ₹{clientDepositGross.toFixed(2)}
+                  </span>
+                  <span className="text-xs text-cyan-300 block">
+                    Net: ₹{clientDepositNet.toFixed(2)}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1732,6 +1887,28 @@ export default function AdminIncomePage() {
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                 <button
                   type="button"
+                  disabled={Boolean(exportingCsvSlug)}
+                  onClick={() => handleDownloadCsv("payouts", "rosesparke-payouts.csv")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                  title="Export Host & Admin Payouts CSV"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportingCsvSlug === "payouts" ? "Exporting..." : "Payouts CSV"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(exportingCsvSlug)}
+                  onClick={() => handleDownloadCsv("tds-report", "rosesparke-tds-report.csv")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-200 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                  title="Export Host TDS Summary CSV (Sec 194J/194O)"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportingCsvSlug === "tds-report" ? "Exporting..." : "TDS Report CSV"}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleSyncAllProcessingPayouts}
                   disabled={isSyncingProcessing}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
@@ -1816,16 +1993,83 @@ export default function AdminIncomePage() {
                           <div>
                             <AdminPayoutStatusBadge status={p.status} refundedAt={p.refundedAt} />
                           </div>
-                          {p.status === "processing" && !p.isDevSandbox && (
-                            <button
-                              type="button"
-                              disabled={payoutActionBusyId === p.payoutId}
-                              onClick={() => handleSyncSinglePayout(p.payoutId)}
-                              className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 cursor-pointer disabled:opacity-50"
-                            >
-                              {payoutActionBusyId === p.payoutId ? "Checking..." : "Check Live Status"}
-                            </button>
-                          )}
+                          <div className="flex items-center justify-end gap-1 flex-wrap">
+                            {p.status === "processing" && !p.isDevSandbox && (
+                              <button
+                                type="button"
+                                disabled={payoutActionBusyId === p.payoutId}
+                                onClick={() => handleSyncSinglePayout(p.payoutId)}
+                                className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 cursor-pointer disabled:opacity-50"
+                              >
+                                {payoutActionBusyId === p.payoutId ? "Checking..." : "Live Sync"}
+                              </button>
+                            )}
+                            {p.status === "pending" && (
+                              <button
+                                type="button"
+                                disabled={payoutActionBusyId === p.payoutId}
+                                onClick={() =>
+                                  setConfirmFinancialAction({
+                                    type: "approvePayout",
+                                    payout: p,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[10px] font-bold text-emerald-200 cursor-pointer disabled:opacity-50"
+                              >
+                                Trigger
+                              </button>
+                            )}
+                            {(p.status === "pending" || p.status === "processing") && (
+                              <button
+                                type="button"
+                                disabled={payoutActionBusyId === p.payoutId}
+                                onClick={() => {
+                                  setManualUtrPayout(p);
+                                  setManualUtrValue(p.utr || "");
+                                  setManualUtrNotes("");
+                                  setManualUtrError("");
+                                }}
+                                className="px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-[10px] font-bold text-violet-200 cursor-pointer disabled:opacity-50"
+                                title="Manually record bank UTR and mark payout completed"
+                              >
+                                Manual UTR
+                              </button>
+                            )}
+                            {p.status === "failed" && (
+                              <button
+                                type="button"
+                                disabled={payoutActionBusyId === p.payoutId}
+                                onClick={() =>
+                                  setConfirmFinancialAction({
+                                    type: "retryPayout",
+                                    payout: p,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[10px] font-bold text-amber-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title="Create a fresh Cashfree transfer retrying this failed payout"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                            {p.status === "completed" && (
+                              <button
+                                type="button"
+                                disabled={payoutActionBusyId === p.payoutId}
+                                onClick={() =>
+                                  setConfirmFinancialAction({
+                                    type: "reversePayout",
+                                    payout: p,
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[10px] font-bold text-rose-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title="Reverse completed payout and restore recipient balance"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                <span>Reverse</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))
@@ -2211,6 +2455,10 @@ export default function AdminIncomePage() {
                   ? "Confirm Real-Money Payout Transfer"
                   : confirmFinancialAction.type === "rejectPayout"
                   ? "Confirm Reject & Refund Payout"
+                  : confirmFinancialAction.type === "retryPayout"
+                  ? "Confirm Retry Failed Payout"
+                  : confirmFinancialAction.type === "reversePayout"
+                  ? "Confirm Payout Reversal"
                   : confirmFinancialAction.nextPaused
                   ? "Pause All Automatic Host Payouts?"
                   : "Resume Automatic Host Payouts?"}
@@ -2238,6 +2486,24 @@ export default function AdminIncomePage() {
                   back to <span className="font-bold text-white">{confirmFinancialAction.payout?.hostName}</span>&apos;s
                   wallet?
                 </>
+              ) : confirmFinancialAction.type === "retryPayout" ? (
+                <>
+                  Retry failed payout{" "}
+                  <span className="font-mono text-white">{confirmFinancialAction.payout?.payoutId}</span>{" "}
+                  for{" "}
+                  <span className="font-mono font-bold text-amber-300">
+                    ₹{Number(confirmFinancialAction.payout?.amount || 0).toFixed(2)}
+                  </span>{" "}
+                  to <span className="font-bold text-white">{confirmFinancialAction.payout?.hostName}</span>?
+                  A fresh Cashfree transfer ID will be created and the refunded balance will be re-debited atomically.
+                </>
+              ) : confirmFinancialAction.type === "reversePayout" ? (
+                <>
+                  Mark completed payout{" "}
+                  <span className="font-mono text-white">{confirmFinancialAction.payout?.payoutId}</span>{" "}
+                  (<span className="font-mono font-bold text-rose-300">₹{Number(confirmFinancialAction.payout?.amount || 0).toFixed(2)}</span>)
+                  as REVERSED? This restores the exact amount to the recipient&apos;s balance and updates the Platform Ledger. Only use this if the bank returned the funds.
+                </>
               ) : confirmFinancialAction.nextPaused ? (
                 "Enabling Emergency Pause will halt instant host payouts and queue all new withdrawal requests for manual Admin review."
               ) : (
@@ -2257,9 +2523,11 @@ export default function AdminIncomePage() {
                 type="button"
                 onClick={handleConfirmFinancialAction}
                 className={`px-4 py-2 rounded-xl text-xs font-black cursor-pointer ${
-                  confirmFinancialAction.type === "approvePayout"
+                  confirmFinancialAction.type === "approvePayout" ||
+                  confirmFinancialAction.type === "retryPayout"
                     ? "bg-emerald-500 hover:bg-emerald-600 text-slate-950"
-                    : confirmFinancialAction.type === "rejectPayout"
+                    : confirmFinancialAction.type === "rejectPayout" ||
+                      confirmFinancialAction.type === "reversePayout"
                     ? "bg-rose-600 hover:bg-rose-500 text-white"
                     : confirmFinancialAction.nextPaused
                     ? "bg-rose-600 hover:bg-rose-500 text-white"
@@ -2270,11 +2538,112 @@ export default function AdminIncomePage() {
                   ? "Yes, Approve & Transfer"
                   : confirmFinancialAction.type === "rejectPayout"
                   ? "Yes, Reject & Refund"
+                  : confirmFinancialAction.type === "retryPayout"
+                  ? "Yes, Retry Transfer"
+                  : confirmFinancialAction.type === "reversePayout"
+                  ? "Yes, Reverse Payout"
                   : confirmFinancialAction.nextPaused
                   ? "Yes, Pause Payouts"
                   : "Yes, Resume Payouts"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MANUAL UTR COMPLETION MODAL */}
+      {manualUtrPayout && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onMouseDown={(event) => {
+            if (!payoutActionBusyId && event.target === event.currentTarget) {
+              setManualUtrPayout(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manual-utr-title"
+            className="max-w-md w-full bg-[#070e17] border border-violet-500/40 rounded-3xl p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 id="manual-utr-title" className="text-base font-black text-white">
+                Manual UTR Payout Completion
+              </h3>
+              <button
+                type="button"
+                onClick={() => setManualUtrPayout(null)}
+                className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                aria-label="Close manual UTR modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Mark payout <span className="font-mono text-white">{manualUtrPayout.payoutId}</span> (
+              <span className="font-mono font-bold text-emerald-300">
+                ₹{Number(manualUtrPayout.amount || 0).toFixed(2)}
+              </span>{" "}
+              to <span className="font-bold text-white">{manualUtrPayout.hostName}</span>) as{" "}
+              <span className="text-emerald-300 font-bold">COMPLETED</span> using a verified bank UTR.
+            </p>
+
+            {manualUtrError && (
+              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs">
+                {manualUtrError}
+              </div>
+            )}
+
+            <form onSubmit={handleManualUtrSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-gray-300 mb-1">
+                  Bank UTR / Transaction Reference *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  maxLength={64}
+                  placeholder="e.g., 428917391042"
+                  value={manualUtrValue}
+                  onChange={(e) => setManualUtrValue(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#040911] border border-white/15 focus:border-violet-400 text-sm text-white font-mono outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-300 mb-1">
+                  Admin Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  placeholder="e.g., Settled manually via NEFT/IMPS"
+                  value={manualUtrNotes}
+                  onChange={(e) => setManualUtrNotes(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#040911] border border-white/15 focus:border-violet-400 text-xs text-white outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setManualUtrPayout(null)}
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(payoutActionBusyId)}
+                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                >
+                  {payoutActionBusyId ? "Saving..." : "Mark Completed"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

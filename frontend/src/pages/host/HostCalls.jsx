@@ -15,6 +15,7 @@ export function HostCalls(props) {
   const activeHostAvatar = props.activeHostAvatar;
   const activeCallEvent = props.activeCallEvent;
   const callSeconds = props.callSeconds ?? 0;
+  const ringingCountdown = props.ringingCountdown ?? 30;
 
   const localVideoRef = props.localVideoRef;
   const localStreamRef = props.localStreamRef;
@@ -71,6 +72,7 @@ export function HostCalls(props) {
       activeHostAvatar={activeHostAvatar}
       activeCallEvent={activeCallEvent}
       callSeconds={callSeconds}
+      ringingCountdown={ringingCountdown}
       localVideoRef={localVideoRef}
       localStreamRef={localStreamRef}
       remoteCallerVideoRef={remoteCallerVideoRef}

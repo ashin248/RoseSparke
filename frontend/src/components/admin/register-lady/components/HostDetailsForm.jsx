@@ -9,6 +9,8 @@ export default function HostDetailsForm({
   setAge,
   phone,
   setPhone,
+  serviceType = "both",
+  setServiceType,
   hostImage,
   isUploadingPhoto,
   onPhotoUpload,
@@ -61,26 +63,47 @@ export default function HostDetailsForm({
         </div>
       </div>
 
-      <div>
-        <label className="block text-xs font-semibold text-gray-300 mb-1.5">
-          Mobile Number (India Only) <span className="text-red-500">*</span>
-        </label>
-        <div className="flex items-center bg-[#0b0b17] border border-[#23233b] focus-within:border-[#00f2fe]/60 rounded-xl px-4 py-3 gap-2.5 transition-colors">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-gray-200 font-mono shrink-0 pr-2.5 border-r border-white/10 select-none">
-            <span>🇮🇳</span>
-            <span>+91</span>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label className="block text-xs font-semibold text-gray-300 mb-1.5">
+            Mobile Number (India Only) <span className="text-red-500">*</span>
+          </label>
+          <div className="flex items-center bg-[#0b0b17] border border-[#23233b] focus-within:border-[#00f2fe]/60 rounded-xl px-4 py-3 gap-2.5 transition-colors">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-gray-200 font-mono shrink-0 pr-2.5 border-r border-white/10 select-none">
+              <span>🇮🇳</span>
+              <span>+91</span>
+            </div>
+            <input
+              type="tel"
+              inputMode="numeric"
+              pattern="[0-9]{10}"
+              required
+              maxLength={10}
+              placeholder="Enter 10-digit mobile number"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+              className="w-full bg-transparent text-sm text-white placeholder-gray-500 focus:outline-none font-mono"
+            />
           </div>
-          <input
-            type="tel"
-            inputMode="numeric"
-            pattern="[0-9]{10}"
-            required
-            maxLength={10}
-            placeholder="Enter 10-digit mobile number"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
-            className="w-full bg-transparent text-sm text-white placeholder-gray-500 focus:outline-none font-mono"
-          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="register-host-service-type"
+            className="block text-xs font-semibold text-gray-300 mb-1.5"
+          >
+            Service Type <span className="text-red-500">*</span>
+          </label>
+          <select
+            id="register-host-service-type"
+            value={serviceType}
+            onChange={(e) => setServiceType?.(e.target.value)}
+            className="w-full px-4 py-3 rounded-xl bg-[#0b0b17] border border-[#23233b] text-sm text-white focus:outline-none focus:border-[#00f2fe]/60 transition-colors cursor-pointer"
+          >
+            <option value="both">Both (Audio &amp; Video Calls)</option>
+            <option value="audio">Audio Call Only</option>
+            <option value="video">Video Call Only</option>
+          </select>
         </div>
       </div>
     </div>

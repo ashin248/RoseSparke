@@ -1,13 +1,13 @@
 /**
- * RoseSparke Payout History & Modals Component
+ * RoseSparke Payout Modals Component
  *
  * Handles:
  * - Instant withdrawal requests (min ₹300, 0% fee deduction)
- * - UPI VPA / Bank Account + IFSC configuration
+ * - UPI VPA / Bank Account + IFSC configuration & unlinking
  */
 
-import React from "react";
-import { X, Building2, Check, AlertTriangle, ShieldCheck } from "lucide-react";
+import React, { useState } from "react";
+import { X, Building2, Check, AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
 import { UPI_VPA_REGEX } from "../../../utils/payoutValidation";
 
 const DEFAULT_MIN_WITHDRAWAL_AMOUNT = 300;
@@ -17,15 +17,18 @@ const formatCurrency = (value) => {
   return Number.isFinite(amount) && amount >= 0 ? amount.toFixed(2) : "0.00";
 };
 
-export function PayoutHistory({
+export function PayoutModals({
   activeHost,
   showWithdrawModal,
   setShowWithdrawModal,
   withdrawAmount,
   setWithdrawAmount,
+  withdrawMethod,
+  setWithdrawMethod,
   withdrawError,
   setWithdrawError,
   isSubmittingPayout = false,
+  isUnlinkingPayout = false,
   payoutMinAmount = DEFAULT_MIN_WITHDRAWAL_AMOUNT,
   dailyAutoLimitINR = 0,
   todayWithdrawnINR = 0,
@@ -48,7 +51,9 @@ export function PayoutHistory({
   payoutSaveError,
   isSavingPayout = false,
   onSavePayoutDetails,
+  onUnlinkPayoutMethod,
 }) {
+  const [confirmUnlinkType, setConfirmUnlinkType] = useState(null);
   const minWithdraw =
     Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
       ? Math.floor(Number(payoutMinAmount))
@@ -79,6 +84,17 @@ export function PayoutHistory({
     ? `••••${String(activeHost?.bankAccountLast4 || resolvedBank.slice(-4)).slice(-4)}`
     : "";
   const preferUpi = activeHost?.preferredPayoutMethod === "upi" && Boolean(resolvedUpi);
+  const hasBothMethods = Boolean(resolvedBank) && Boolean(resolvedUpi);
+  const activeWithdrawMethod =
+    withdrawMethod === "upi" && resolvedUpi
+      ? "upi"
+      : withdrawMethod === "bank" && resolvedBank
+      ? "bank"
+      : !preferUpi && resolvedBank
+      ? "bank"
+      : resolvedUpi
+      ? "upi"
+      : "";
 
   const hasPayoutDestination = Boolean(resolvedBank) || Boolean(resolvedUpi);
   const parsedRequested = Number(withdrawAmount) || 0;
@@ -142,7 +158,14 @@ export function PayoutHistory({
   };
 
   const handleMethodChange = (method) => {
+    setConfirmUnlinkType(null);
     setPayoutFormMethod?.(method);
+  };
+
+  const handleConfirmUnlink = async (method) => {
+    if (typeof onUnlinkPayoutMethod !== "function" || isUnlinkingPayout) return;
+    await onUnlinkPayoutMethod(method);
+    setConfirmUnlinkType(null);
   };
 
   const quickPresets = [minWithdraw, 500, 1000].filter(
@@ -220,30 +243,65 @@ export function PayoutHistory({
               </div>
             )}
 
-            {/* Payout Destination */}
-            <div className="p-3 rounded-2xl bg-[#090b1c] border border-white/10 space-y-1">
-              <span className="text-[10px] text-gray-400 uppercase tracking-wider font-bold block">
-                Destination Account
-              </span>
-
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-white font-bold truncate">
-                  {!preferUpi && maskedBankDisplay
-                    ? `Bank Account: ${maskedBankDisplay}${
-                        activeHost?.ifsc ? ` (${activeHost.ifsc})` : ""
-                      }`
-                    : resolvedUpi
-                      ? `UPI ID: ${resolvedUpi}`
-                      : "No payout method linked"}
+            {/* Payout Destination (with live Bank / UPI switcher when both are linked) */}
+            <div className="p-3 rounded-2xl bg-[#090b1c] border border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-gray-400 uppercase tracking-wider font-bold">
+                  Destination Account
                 </span>
 
                 <button
                   type="button"
                   onClick={openEditPayoutModal}
-                  className="text-pink-400 hover:text-pink-300 font-bold underline shrink-0"
+                  className="text-[11px] text-pink-400 hover:text-pink-300 font-bold underline shrink-0 cursor-pointer"
                 >
-                  Edit
+                  {hasPayoutDestination ? "Edit / Add" : "Link Account"}
                 </button>
+              </div>
+
+              {hasBothMethods && typeof setWithdrawMethod === "function" && (
+                <div
+                  className="grid grid-cols-2 gap-1.5 p-1 bg-white/5 rounded-xl border border-white/10"
+                  role="group"
+                  aria-label="Choose withdrawal destination"
+                >
+                  <button
+                    type="button"
+                    disabled={isSubmittingPayout}
+                    aria-pressed={activeWithdrawMethod === "bank"}
+                    onClick={() => setWithdrawMethod("bank")}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      activeWithdrawMethod === "bank"
+                        ? "bg-purple-600 text-white shadow-sm"
+                        : "text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    Bank ({maskedBankDisplay})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmittingPayout}
+                    aria-pressed={activeWithdrawMethod === "upi"}
+                    onClick={() => setWithdrawMethod("upi")}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      activeWithdrawMethod === "upi"
+                        ? "bg-purple-600 text-white shadow-sm"
+                        : "text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    UPI ID
+                  </button>
+                </div>
+              )}
+
+              <div className="text-xs text-white font-bold truncate">
+                {activeWithdrawMethod === "bank" && maskedBankDisplay
+                  ? `Bank Account: ${maskedBankDisplay}${
+                      activeHost?.ifsc ? ` (${activeHost.ifsc})` : ""
+                    }`
+                  : activeWithdrawMethod === "upi" && resolvedUpi
+                  ? `UPI ID: ${resolvedUpi}`
+                  : "No payout method linked"}
               </div>
             </div>
 
@@ -540,11 +598,57 @@ export function PayoutHistory({
 
               <button
                 type="submit"
-                disabled={isSavingPayout || typeof onSavePayoutDetails !== "function"}
-                className="w-full py-2.5 rounded-full bg-gradient-to-r from-purple-600 to-pink-600 text-white font-bold text-xs shadow-lg shadow-purple-950/60 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                disabled={isSavingPayout || isUnlinkingPayout || typeof onSavePayoutDetails !== "function"}
+                className="w-full py-2.5 rounded-full bg-gradient-to-r from-purple-600 to-pink-600 text-white font-bold text-xs shadow-lg shadow-purple-950/60 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isSavingPayout ? "Saving..." : "Save Payout Details"}
               </button>
+
+              {/* Unlink existing Bank or UPI destination */}
+              {typeof onUnlinkPayoutMethod === "function" &&
+                ((normalizedMethod === "upi" && resolvedUpi) ||
+                  (normalizedMethod === "bank" && resolvedBank)) && (
+                  <div className="pt-2 border-t border-white/10">
+                    {confirmUnlinkType === normalizedMethod ? (
+                      <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 space-y-2 text-center">
+                        <p className="text-[11px] text-rose-200 font-medium">
+                          Remove your saved{" "}
+                          {normalizedMethod === "bank" ? "Bank Account" : "UPI ID"}?
+                        </p>
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isUnlinkingPayout}
+                            onClick={() => handleConfirmUnlink(normalizedMethod)}
+                            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isUnlinkingPayout ? "Removing..." : "Confirm Unlink"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUnlinkingPayout}
+                            onClick={() => setConfirmUnlinkType(null)}
+                            className="px-3 py-1 rounded-lg bg-white/10 text-gray-300 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSavingPayout || isUnlinkingPayout}
+                        onClick={() => setConfirmUnlinkType(normalizedMethod)}
+                        className="w-full py-1.5 rounded-xl bg-white/5 hover:bg-rose-500/15 border border-white/10 hover:border-rose-500/35 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>
+                          Unlink Saved {normalizedMethod === "bank" ? "Bank Account" : "UPI ID"}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
             </form>
           </div>
         </div>
@@ -553,4 +657,4 @@ export function PayoutHistory({
   );
 }
 
-export default PayoutHistory;
+export default PayoutModals;

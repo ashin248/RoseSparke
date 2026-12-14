@@ -93,9 +93,14 @@ export function RoseSparkeProvider({ children }) {
   }, [currentHost]);
 
   const [adminSession, setAdminSession] = useState(initialData.adminSession);
-  const [adminEarnings] = useState(initialData.adminEarnings);
-  const [rewardFund] = useState(initialData.rewardFund ?? 0);
-  const [cashfreeFees] = useState(initialData.cashfreeFees ?? 0);
+  const prevAdminAuthRef = useRef(Boolean(initialData.adminSession?.isAuthenticated));
+  useEffect(() => {
+    const isAdminNow = Boolean(adminSession?.isAuthenticated);
+    if (prevAdminAuthRef.current !== isAdminNow) {
+      prevAdminAuthRef.current = isAdminNow;
+      loadPlatformConfig(0);
+    }
+  }, [adminSession?.isAuthenticated, loadPlatformConfig]);
 
   const [userBalance, setUserBalance] = useState(initialData.userBalance);
   const userBalanceRef = useRef(initialData.userBalance);
@@ -105,7 +110,6 @@ export function RoseSparkeProvider({ children }) {
 
   const [reportedUsers, setReportedUsers] = useState(initialData.reportedUsers);
   const [activeCallEvent, setActiveCallEvent] = useState(null);
-  const [payoutLogs, setPayoutLogs] = useState(initialData.payoutLogs);
   const [bannedUsers, setBannedUsers] = useState(initialData.bannedUsers);
   const [callTransactions, setCallTransactions] = useState(initialData.callTransactions);
   const [clients, setClients] = useState(initialData.clients);
@@ -136,7 +140,6 @@ export function RoseSparkeProvider({ children }) {
     currentHostRef,
     setHosts,
     setCurrentHost,
-    setPayoutLogs,
     userBalanceRef,
     setUserBalance,
     setClients,
@@ -156,7 +159,6 @@ export function RoseSparkeProvider({ children }) {
     setBannedUsers,
     reportedUsers,
     setReportedUsers,
-    setPayoutLogs,
     adminSession,
     setAdminSession,
     authUser: userAuth.authUser,
@@ -203,13 +205,9 @@ export function RoseSparkeProvider({ children }) {
       hosts,
       currentHost,
       adminSession,
-      adminEarnings,
-      rewardFund,
-      cashfreeFees,
       userBalance,
       reportedUsers,
       activeCallEvent,
-      payoutLogs,
       bannedUsers,
       callTransactions,
       clients,
@@ -250,6 +248,9 @@ export function RoseSparkeProvider({ children }) {
       freezeUserWallet: moderationActions.freezeUserWallet,
       unfreezeUserWallet: moderationActions.unfreezeUserWallet,
       resolveReport: moderationActions.resolveReport,
+      dismissReport: moderationActions.dismissReport,
+      warnReport: moderationActions.warnReport,
+      deleteClient: moderationActions.deleteClient,
       isUserBanned: moderationActions.isUserBanned,
       updateClientCoins: moderationActions.updateClientCoins,
       toggleBanClient: moderationActions.toggleBanClient,
@@ -267,6 +268,9 @@ export function RoseSparkeProvider({ children }) {
       updateUserProfile: userAuth.updateUserProfile,
       updateUserNickname: userAuth.updateUserNickname,
       checkNicknameAvailability: userAuth.checkNicknameAvailability,
+      blockHost: userAuth.blockHost,
+      unblockHost: userAuth.unblockHost,
+      deleteUserAccount: userAuth.deleteUserAccount,
     }),
     [
       platformConfig,
@@ -274,13 +278,9 @@ export function RoseSparkeProvider({ children }) {
       hosts,
       currentHost,
       adminSession,
-      adminEarnings,
-      rewardFund,
-      cashfreeFees,
       userBalance,
       reportedUsers,
       activeCallEvent,
-      payoutLogs,
       bannedUsers,
       callTransactions,
       clients,

@@ -38,6 +38,7 @@ import {
   updateAdminPayoutSettings,
   initiateAdminWithdrawal,
   triggerPendingHostPayout,
+  retryFailedPayout,
   completePayoutAtomically,
   refundPayoutAtomically,
   syncSinglePayoutStatusWithCashfree,
@@ -51,6 +52,7 @@ import {
   generateToken,
   verifyToken,
   parseJwtExpiryMs,
+  MIN_ADMIN_PASSWORD_LENGTH,
   isWeakAdminPassword,
 } from "../utils/tokenGenerator.js";
 import {
@@ -61,6 +63,7 @@ import {
   maskBankAccount,
   parseStrictBoolean,
 } from "../utils/validationHelper.js";
+import { getAuthCookieOptions } from "../utils/cookieConfig.js";
 
 const DUMMY_ADMIN_BCRYPT_HASH =
   "$2a$10$CwTycUXWue0Thq9StjUM0uJ8uX2P2jL3p3X9nH6z0Y8w2M4r1Q5mG";
@@ -88,12 +91,7 @@ const sanitizeAdminClientPayload = (doc) => {
   return obj;
 };
 
-const getCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
-  path: "/",
-});
+const getCookieOptions = () => getAuthCookieOptions();
 
 const BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$/;
 const isBcryptHash = (value) => typeof value === "string" && BCRYPT_HASH_REGEX.test(value);
@@ -320,16 +318,11 @@ export const adminChangePassword = async (req, res, next) => {
       return res.status(400).json({ success: false, message: "New password cannot exceed 128 characters." });
     }
 
-    if (process.env.NODE_ENV === "production") {
-      if (isWeakAdminPassword(cleanNew)) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "New admin password must be at least 8 characters and cannot be a common default.",
-        });
-      }
-    } else if (cleanNew.length < 8) {
-      return res.status(400).json({ success: false, message: "New password must be at least 8 characters." });
+    if (isWeakAdminPassword(cleanNew)) {
+      return res.status(400).json({
+        success: false,
+        message: `New admin password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters and cannot be a common default.`,
+      });
     }
 
     let adminDoc =
@@ -410,31 +403,56 @@ export const adminChangePassword = async (req, res, next) => {
 
 export const getMetrics = async (req, res, next) => {
   try {
-    const [totalClients, totalHosts, onlineHosts, totalCalls, revenueAgg] =
-      await Promise.all([
-        User.countDocuments({ role: "client", isDeleted: { $ne: true } }),
-        Host.countDocuments({ status: "active", isDeleted: { $ne: true } }),
-        Host.countDocuments({
-          status: "active",
-          isDeleted: { $ne: true },
-          $or: [{ isOnline: true }, { online: true }],
-        }),
-        CallTransaction.countDocuments(),
-        PaymentOrder.aggregate([
-          { $match: { status: "paid" } },
-          {
-            $group: {
-              _id: null,
-              gross: { $sum: { $ifNull: ["$amount", 0] } },
-              refunded: { $sum: { $ifNull: ["$refundedAmountINR", 0] } },
-            },
+    const signaling = req.app?.get?.("signaling");
+    const liveSnapshot =
+      typeof signaling?.getActiveCallsSnapshot === "function"
+        ? signaling.getActiveCallsSnapshot()
+        : null;
+
+    const [
+      totalClients,
+      totalHosts,
+      onlineHosts,
+      totalCalls,
+      revenueAgg,
+      pendingPayouts,
+      pendingReviewPayouts,
+      pendingGrievances,
+      pendingReports,
+      dbActiveCalls,
+    ] = await Promise.all([
+      User.countDocuments({ role: "client", isDeleted: { $ne: true } }),
+      Host.countDocuments({ status: "active", isDeleted: { $ne: true } }),
+      Host.countDocuments({
+        status: "active",
+        isDeleted: { $ne: true },
+        $or: [{ isOnline: true }, { online: true }],
+      }),
+      CallTransaction.countDocuments(),
+      PaymentOrder.aggregate([
+        { $match: { status: "paid" } },
+        {
+          $group: {
+            _id: null,
+            gross: { $sum: { $ifNull: ["$amount", 0] } },
+            refunded: { $sum: { $ifNull: ["$refundedAmountINR", 0] } },
           },
-        ]),
-      ]);
+        },
+      ]),
+      Payout.countDocuments({ status: { $in: ["pending", "processing"] } }),
+      Payout.countDocuments({ status: "pending", requiresAdminReview: true }),
+      Report.countDocuments({ source: "grievance", status: "pending" }),
+      Report.countDocuments({ source: { $ne: "grievance" }, status: "pending" }),
+      liveSnapshot
+        ? Promise.resolve(liveSnapshot.active.length)
+        : CallTransaction.countDocuments({ status: "in-progress" }),
+    ]);
 
     const rawGross = Number(revenueAgg?.[0]?.gross) || 0;
     const rawRefunded = Number(revenueAgg?.[0]?.refunded) || 0;
     const totalRevenue = round2(Math.max(0, rawGross - rawRefunded));
+    const activeCalls = liveSnapshot ? liveSnapshot.active.length : Number(dbActiveCalls) || 0;
+    const ringingCalls = liveSnapshot ? liveSnapshot.ringing.length : 0;
 
     const summaryData = {
       totalClients,
@@ -442,6 +460,12 @@ export const getMetrics = async (req, res, next) => {
       onlineHosts,
       activeHosts: onlineHosts,
       totalCalls,
+      activeCalls,
+      ringingCalls,
+      pendingPayouts,
+      pendingReviewPayouts,
+      pendingGrievances,
+      pendingReports,
       totalRevenue,
       systemStatus: "online",
       timestamp: new Date().toISOString(),
@@ -1696,12 +1720,79 @@ export const deleteLady = async (req, res, next) => {
 
 export const getClients = async (req, res, next) => {
   try {
-    const filter = req.query.includeDeleted === "true"
-      ? { role: "client" }
-      : { role: "client", isDeleted: { $ne: true } };
+    const baseFilter =
+      req.query.includeDeleted === "true"
+        ? { role: "client" }
+        : { role: "client", isDeleted: { $ne: true } };
+
+    const statusParam = String(req.query?.status || "all").trim().toLowerCase();
+    const search = String(req.query?.search || "").trim();
+    const hasPagingParams = req.query?.page !== undefined || req.query?.limit !== undefined;
+    const page = Math.max(1, Number.parseInt(String(req.query?.page || "1"), 10) || 1);
+    const defaultLimit = hasPagingParams ? 24 : 100;
+    const limit = Math.min(
+      200,
+      Math.max(1, Number.parseInt(String(req.query?.limit || defaultLimit), 10) || defaultLimit)
+    );
+    const skip = (page - 1) * limit;
+
+    const filterClauses = [baseFilter];
+    if (statusParam === "banned") {
+      filterClauses.push({ isBanned: true });
+    } else if (statusParam === "frozen") {
+      filterClauses.push({ isWalletFrozen: true, isBanned: { $ne: true } });
+    } else if (statusParam === "active") {
+      filterClauses.push({ isBanned: { $ne: true } });
+    }
+
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rx = new RegExp(escaped, "i");
+      const searchOr = [{ nickname: rx }, { userCode: rx }, { phone: rx }];
+      if (mongoose.isValidObjectId(search)) {
+        searchOr.push({ _id: new mongoose.Types.ObjectId(search) });
+      }
+      filterClauses.push({ $or: searchOr });
+    }
+
+    const queryFilter = filterClauses.length > 1 ? { $and: filterClauses } : baseFilter;
+
     // Privacy enforcement: NEVER return user email addresses in bulk Admin client listings.
-    const clientDocs = await User.find(filter).select("-email").sort({ createdAt: -1 });
+    const [clientDocs, total, statsAgg, lifetimePurchasedAgg] = await Promise.all([
+      User.find(queryFilter)
+        .select("-email")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit),
+      User.countDocuments(queryFilter),
+      User.aggregate([
+        { $match: baseFilter },
+        {
+          $group: {
+            _id: null,
+            totalClients: { $sum: 1 },
+            bannedClients: { $sum: { $cond: [{ $eq: ["$isBanned", true] }, 1, 0] } },
+            frozenClients: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $eq: ["$isWalletFrozen", true] }, { $ne: ["$isBanned", true] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
+            activeClients: { $sum: { $cond: [{ $ne: ["$isBanned", true] }, 1, 0] } },
+          },
+        },
+      ]),
+      PaymentOrder.aggregate([
+        { $match: { status: "paid" } },
+        { $group: { _id: null, totalCoins: { $sum: { $ifNull: ["$coins", 0] } } } },
+      ]),
+    ]);
+
     const clientIds = clientDocs.map((c) => String(c._id));
+    const perPageHistoryCap = Math.min(1000, Math.max(100, clientIds.length * 40));
 
     const [callAgg, orderAgg, callTxs, paidOrders] = clientIds.length
       ? await Promise.all([
@@ -1726,11 +1817,11 @@ export const getClients = async (req, res, next) => {
           ]),
           CallTransaction.find({ callerId: { $in: clientIds } })
             .sort({ createdAt: -1 })
-            .limit(4000)
+            .limit(perPageHistoryCap)
             .lean(),
           PaymentOrder.find({ userId: { $in: clientIds }, status: "paid" })
             .sort({ createdAt: -1 })
-            .limit(4000)
+            .limit(perPageHistoryCap)
             .lean(),
         ])
       : [[], [], [], []];
@@ -1834,7 +1925,28 @@ export const getClients = async (req, res, next) => {
       };
     });
 
-    return res.json({ success: true, clients, data: clients });
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const st = statsAgg?.[0] || {};
+
+    return res.json({
+      success: true,
+      clients,
+      data: clients,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasMore: page < totalPages,
+      },
+      stats: {
+        totalClients: Number(st.totalClients) || 0,
+        activeClients: Number(st.activeClients) || 0,
+        bannedClients: Number(st.bannedClients) || 0,
+        frozenClients: Number(st.frozenClients) || 0,
+        totalLifetimePurchasedCoins: Number(lifetimePurchasedAgg?.[0]?.totalCoins) || 0,
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -2327,6 +2439,29 @@ export const getReports = async (req, res, next) => {
       }
     }
 
+    const sourceParam = String(req.query?.source || "all").trim().toLowerCase();
+    if (sourceParam === "grievance") {
+      filter.source = "grievance";
+    } else if (sourceParam === "abuse") {
+      filter.source = { $ne: "grievance" };
+    }
+
+    const search = String(req.query?.search || "").trim();
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rx = new RegExp(escaped, "i");
+      filter.$or = [
+        { ticketNumber: rx },
+        { complainantName: rx },
+        { complainantEmail: rx },
+        { complainantPhone: rx },
+        { reportedUserId: rx },
+        { reason: rx },
+        { reasonTag: rx },
+        { incidentType: rx },
+      ];
+    }
+
     const page = Math.max(1, Number.parseInt(String(req.query?.page || "1"), 10) || 1);
     const limit = Math.min(
       500,
@@ -2334,16 +2469,51 @@ export const getReports = async (req, res, next) => {
     );
     const skip = (page - 1) * limit;
 
-    const [rawReports, total] = await Promise.all([
+    const [rawReports, total, countsAgg] = await Promise.all([
       Report.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       Report.countDocuments(filter),
+      Report.aggregate([
+        {
+          $group: {
+            _id: null,
+            all: { $sum: 1 },
+            pending: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
+            grievances: { $sum: { $cond: [{ $eq: ["$source", "grievance"] }, 1, 0] } },
+            pendingGrievances: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $eq: ["$source", "grievance"] }, { $eq: ["$status", "pending"] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
+            abuse: { $sum: { $cond: [{ $ne: ["$source", "grievance"] }, 1, 0] } },
+            pendingAbuse: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $ne: ["$source", "grievance"] }, { $eq: ["$status", "pending"] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ]),
     ]);
 
     const userIds = new Set();
+    const userCodes = new Set();
     const hostIds = new Set();
     const callIds = new Set();
     for (const r of rawReports) {
-      if (mongoose.isValidObjectId(r.reportedUserId)) userIds.add(String(r.reportedUserId));
+      const rawReported = String(r.reportedUserId || "").trim();
+      if (mongoose.isValidObjectId(rawReported)) {
+        userIds.add(rawReported);
+      } else if (/^RSU-\d{6}$/i.test(rawReported)) {
+        userCodes.add(rawReported.toUpperCase());
+      }
       if (r.reporterRole === "host" && mongoose.isValidObjectId(r.reporterId)) {
         hostIds.add(String(r.reporterId));
       } else if (mongoose.isValidObjectId(r.reporterId)) {
@@ -2352,9 +2522,13 @@ export const getReports = async (req, res, next) => {
       if (r.callId) callIds.add(String(r.callId));
     }
 
+    const userOrClauses = [];
+    if (userIds.size) userOrClauses.push({ _id: { $in: Array.from(userIds) } });
+    if (userCodes.size) userOrClauses.push({ userCode: { $in: Array.from(userCodes) } });
+
     const [users, hosts, calls] = await Promise.all([
-      userIds.size
-        ? User.find({ _id: { $in: Array.from(userIds) } })
+      userOrClauses.length
+        ? User.find({ $or: userOrClauses })
             .select("_id nickname userCode isBanned strikeCount")
             .lean()
         : [],
@@ -2370,31 +2544,90 @@ export const getReports = async (req, res, next) => {
         : [],
     ]);
 
-    const userMap = new Map(users.map((u) => [String(u._id), u]));
+    const userMap = new Map();
+    for (const u of users) {
+      userMap.set(String(u._id), u);
+      if (u.userCode) userMap.set(String(u.userCode).toUpperCase(), u);
+    }
     const hostMap = new Map(hosts.map((h) => [String(h._id), h]));
     const callMap = new Map(calls.map((c) => [String(c.callId), c]));
 
     const reports = rawReports.map((r) => {
-      const targetUser = userMap.get(String(r.reportedUserId || ""));
-      const reporterHost = r.reporterRole === "host" ? hostMap.get(String(r.reporterId || "")) : null;
-      const reporterUser = r.reporterRole !== "host" ? userMap.get(String(r.reporterId || "")) : null;
+      const rawReported = String(r.reportedUserId || "").trim();
+      const targetUser =
+        userMap.get(rawReported) || userMap.get(rawReported.toUpperCase()) || null;
+      const isGrievance = r.source === "grievance";
+      const reporterHost =
+        !isGrievance && r.reporterRole === "host"
+          ? hostMap.get(String(r.reporterId || ""))
+          : null;
+      const reporterUser =
+        !isGrievance && r.reporterRole !== "host"
+          ? userMap.get(String(r.reporterId || ""))
+          : null;
       const matchedCall = r.callId ? callMap.get(String(r.callId)) : null;
       const durationSec = Number(matchedCall?.billedSeconds ?? matchedCall?.durationSeconds) || 0;
+
+      const parsedTicketMatch =
+        isGrievance && !r.ticketNumber && typeof r.reason === "string"
+          ? r.reason.match(/^\[(GRV-[A-Z0-9-]+)\]/i)
+          : null;
+      const resolvedTicketNumber =
+        r.ticketNumber || (parsedTicketMatch ? parsedTicketMatch[1] : null);
+      const resolvedComplainantEmail =
+        r.complainantEmail ||
+        (isGrievance && typeof r.reporterId === "string" && r.reporterId.includes("@")
+          ? r.reporterId
+          : null);
+      const resolvedComplainantName = r.complainantName || null;
+      const resolvedComplainantPhone = r.complainantPhone || null;
+      const resolvedIncidentType =
+        r.incidentType || (isGrievance ? r.reasonTag || "General Grievance" : null);
+      const hasKnownReportedTarget = Boolean(
+        targetUser ||
+          (rawReported && rawReported.toLowerCase() !== "unspecified")
+      );
 
       return {
         ...r,
         id: String(r._id),
+        source: r.source || "in_call_report",
+        isGrievance,
+        ticketNumber: resolvedTicketNumber,
+        complainantName: resolvedComplainantName,
+        complainantEmail: resolvedComplainantEmail,
+        complainantPhone: resolvedComplainantPhone,
+        incidentType: resolvedIncidentType,
         timestamp: r.createdAt,
-        hostName: reporterHost?.name || matchedCall?.hostName || (r.reporterRole === "host" ? "Host" : null),
-        reporterName: reporterHost?.name || reporterUser?.nickname || r.reporterRole || "Reporter",
-        userName: targetUser?.nickname || matchedCall?.callerName || "Client",
+        hostName: isGrievance
+          ? null
+          : reporterHost?.name ||
+            matchedCall?.hostName ||
+            (r.reporterRole === "host" ? "Host" : null),
+        reporterName: isGrievance
+          ? resolvedComplainantName || resolvedComplainantEmail || "Public Complainant"
+          : reporterHost?.name || reporterUser?.nickname || r.reporterRole || "Reporter",
+        userName: targetUser?.nickname
+          || matchedCall?.callerName
+          || (isGrievance
+            ? hasKnownReportedTarget
+              ? rawReported
+              : "Unspecified"
+            : "Client"),
         userCode: targetUser?.userCode || null,
+        hasLinkedUserAccount: Boolean(targetUser),
+        resolvedTargetUserId: targetUser ? String(targetUser._id) : null,
         targetIsBanned: Boolean(targetUser?.isBanned),
         targetStrikeCount: Number(targetUser?.strikeCount) || 0,
         callType: matchedCall?.callType || null,
         callDuration: matchedCall ? formatCallClockDuration(durationSec) : null,
+        acknowledgedAt: r.acknowledgedAt || null,
+        adminReplies: Array.isArray(r.adminReplies) ? r.adminReplies : [],
       };
     });
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const c = countsAgg?.[0] || {};
 
     return res.json({
       success: true,
@@ -2403,7 +2636,16 @@ export const getReports = async (req, res, next) => {
       total,
       page,
       limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
+      totalPages,
+      hasMore: page < totalPages,
+      counts: {
+        all: Number(c.all) || 0,
+        pending: Number(c.pending) || 0,
+        grievances: Number(c.grievances) || 0,
+        pendingGrievances: Number(c.pendingGrievances) || 0,
+        abuse: Number(c.abuse) || 0,
+        pendingAbuse: Number(c.pendingAbuse) || 0,
+      },
     });
   } catch (error) {
     next(error);
@@ -2442,11 +2684,33 @@ export const resolveReport = async (req, res, next) => {
       return res.status(404).json({ success: false, message: "Report not found." });
     }
 
+    // When dismissing a false/unsubstantiated report, recalculate the user's active strike count
+    // so dismissed reports are strictly excluded from the 3-strike auto-ban policy.
+    let targetStrikeCount = null;
+    if (nextStatus === "dismissed" && report.reportedUserId) {
+      const targetUser = await resolveAdminTargetUser(report.reportedUserId);
+      if (targetUser && !targetUser.isDeleted) {
+        const targetIds = Array.from(
+          new Set([String(targetUser._id), String(report.reportedUserId)].filter(Boolean))
+        );
+        const distinctReporters = await Report.distinct("reporterId", {
+          reportedUserId: { $in: targetIds },
+          source: { $in: ["in_call_report", "host_block", "admin"] },
+          status: { $ne: "dismissed" },
+        });
+        targetStrikeCount = distinctReporters.length;
+        if (Number(targetUser.strikeCount || 0) !== targetStrikeCount) {
+          targetUser.strikeCount = targetStrikeCount;
+          await targetUser.save().catch(() => {});
+        }
+      }
+    }
+
     const adminIdentity = getAdminActorIdentity(req);
     await AuditLog.create({
       userId: adminIdentity,
       userRole: "admin",
-      action: "REPORT_RESOLVED",
+      action: nextStatus === "dismissed" ? "REPORT_DISMISSED" : "REPORT_RESOLVED",
       ipAddress: req.ip || "Unknown",
       userAgent: req.headers?.["user-agent"] || "Admin Portal",
       details: {
@@ -2454,10 +2718,15 @@ export const resolveReport = async (req, res, next) => {
         reportedUserId: report.reportedUserId,
         status: nextStatus,
         actionTaken: cleanAction || null,
+        ...(targetStrikeCount !== null ? { recalculatedStrikeCount: targetStrikeCount } : {}),
       },
     }).catch(() => {});
 
-    return res.json({ success: true, report });
+    return res.json({
+      success: true,
+      report,
+      ...(targetStrikeCount !== null ? { targetStrikeCount } : {}),
+    });
   } catch (error) {
     next(error);
   }
@@ -3023,6 +3292,25 @@ export const updatePayoutStatus = async (req, res, next) => {
   }
 };
 
+export const retryAdminPayout = async (req, res, next) => {
+  try {
+    const { payoutId } = req.params;
+    const { adminNotes } = req.body || {};
+    const io = req.app?.get?.("io");
+    const adminIdentity = getAdminActorIdentity(req);
+    const result = await retryFailedPayout({
+      payoutId,
+      adminIdentity,
+      adminNotes,
+      io,
+      req,
+    });
+    return res.status(result.statusCode).json(result.body);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export default {
   getAdminLoginStatus,
   adminLogin,
@@ -3036,6 +3324,7 @@ export default {
   updateAdminPayoutSettingsController,
   adminWithdraw,
   triggerAdminPayout,
+  retryAdminPayout,
   registerLady,
   getHostInvites,
   revokeHostInvite,

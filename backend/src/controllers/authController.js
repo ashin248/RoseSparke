@@ -16,16 +16,22 @@ import {
   parseJwtExpiryMs,
   PENDING_GOOGLE_TOKEN_TTL_SECONDS,
 } from "../utils/tokenGenerator.js";
-import { sendOtpEmail } from "../services/emailService.js";
+import {
+  AUDIO_COINS_PER_MINUTE,
+  VIDEO_COINS_PER_MINUTE,
+} from "../config/pricing.js";
+import { sendOtpEmail, sendGrievanceAckEmail } from "../services/emailService.js";
+import { getAuthCookieOptions } from "../utils/cookieConfig.js";
 import {
   DEFAULT_CLIENT_AVATAR,
   escapeRegex,
   isSafeImageUrl,
+  normalizeIndianMobileNumber,
   validateNickname,
 } from "../utils/validationHelper.js";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ALLOWED_OTP_PURPOSES = new Set(["verification", "login", "forgot-password"]);
+const ALLOWED_OTP_PURPOSES = new Set(["verification", "login"]);
 const VERIFY_OTP_ALLOWED_PURPOSES = new Set(["verification", "login"]);
 const MAX_OTP_FAILED_ATTEMPTS = 5;
 const MAX_PASSWORD_LENGTH = 128;
@@ -76,6 +82,7 @@ const serializeAuthUser = (user) => {
     _id: user._id,
     userCode: user.userCode || null,
     email: user.email,
+    phone: user.phone || null,
     nickname: user.nickname,
     avatar: isClient ? DEFAULT_CLIENT_AVATAR : user.avatar || DEFAULT_CLIENT_AVATAR,
     role: user.role || "client",
@@ -83,6 +90,7 @@ const serializeAuthUser = (user) => {
     rewardCoinBalance: Number(user.rewardCoinBalance) || 0,
     freeCoinBalance: Number(user.freeCoinBalance) || 0,
     isWalletFrozen: Boolean(user.isWalletFrozen),
+    blockedHostIds: Array.isArray(user.blockedHostIds) ? user.blockedHostIds : [],
     is18PlusVerified: Boolean(user.is18PlusVerified),
     termsAccepted: Boolean(user.termsAccepted),
     termsAcceptedAt: user.termsAcceptedAt || null,
@@ -263,12 +271,7 @@ const claimOtpRecordAtomically = async (recordId) => {
   );
 };
 
-const getCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
-  path: "/",
-});
+const getCookieOptions = () => getAuthCookieOptions();
 
 const getClientIp = (req) => {
   return (
@@ -291,8 +294,6 @@ export const getAuthStatus = (req, res) => {
     service: "RoseSparke Authentication Gateway",
     status: "active",
     endpoints: {
-      login: "POST /auth/login",
-      register: "POST /auth/register",
       otp: "POST /auth/send-otp",
       verifyOtp: "POST /auth/verify-otp",
       google: "POST /auth/google",
@@ -1158,10 +1159,132 @@ export const getCallHistory = async (req, res, next) => {
 
     const isHost = req.userRole === "host";
     const filter = isHost ? { hostId: actorId } : { callerId: actorId };
-    const txs = await CallTransaction.find(filter)
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .lean();
+
+    // Optional callType filter ("audio" | "video")
+    const rawCallType = String(req.query?.callType || "").trim().toLowerCase();
+    if (rawCallType === "video") {
+      filter.callType = "video";
+    } else if (rawCallType === "audio" || rawCallType === "voice") {
+      filter.callType = { $in: ["audio", "voice"] };
+    }
+
+    // Optional date filtering (IST calendar boundaries for Indian users/hosts)
+    const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+    const rawDateRange = String(req.query?.dateRange || "").trim().toLowerCase();
+    const rawFrom = String(req.query?.from || "").trim();
+    const rawTo = String(req.query?.to || "").trim();
+
+    let startDate = null;
+    let endDate = null;
+
+    if (rawFrom) {
+      const parsedFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)
+        ? new Date(`${rawFrom}T00:00:00.000+05:30`)
+        : new Date(rawFrom);
+      if (!Number.isNaN(parsedFrom.getTime())) {
+        startDate = parsedFrom;
+      }
+    }
+    if (rawTo) {
+      const parsedTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo)
+        ? new Date(`${rawTo}T23:59:59.999+05:30`)
+        : new Date(rawTo);
+      if (!Number.isNaN(parsedTo.getTime())) {
+        endDate = parsedTo;
+      }
+    }
+
+    if (!startDate && !endDate && rawDateRange && rawDateRange !== "all") {
+      const nowShifted = new Date(Date.now() + IST_OFFSET_MS);
+      const startOfTodayIst = new Date(
+        Date.UTC(
+          nowShifted.getUTCFullYear(),
+          nowShifted.getUTCMonth(),
+          nowShifted.getUTCDate(),
+          0,
+          0,
+          0,
+          0
+        ) - IST_OFFSET_MS
+      );
+      if (rawDateRange === "today") {
+        startDate = startOfTodayIst;
+      } else if (rawDateRange === "7d") {
+        startDate = new Date(startOfTodayIst.getTime() - 6 * 24 * 60 * 60 * 1000);
+      } else if (rawDateRange === "30d") {
+        startDate = new Date(startOfTodayIst.getTime() - 29 * 24 * 60 * 60 * 1000);
+      }
+    }
+
+    if (startDate || endDate) {
+      filter.createdAt = {};
+      if (startDate) filter.createdAt.$gte = startDate;
+      if (endDate) filter.createdAt.$lte = endDate;
+    }
+
+    // Optional search by caller/host name
+    const rawSearch = String(req.query?.search || "").trim().slice(0, 80);
+    if (rawSearch) {
+      const escapedSearch = rawSearch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const regex = new RegExp(escapedSearch, "i");
+      if (isHost) {
+        const matchedUsers = await User.find({
+          $or: [{ nickname: regex }, { userCode: regex }],
+        })
+          .select("_id")
+          .limit(100)
+          .lean();
+        const matchedUserIds = matchedUsers.map((u) => String(u._id));
+        filter.$or = [
+          { callerName: regex },
+          ...(matchedUserIds.length > 0 ? [{ callerId: { $in: matchedUserIds } }] : []),
+        ];
+      } else {
+        filter.hostName = regex;
+      }
+    }
+
+    // Pagination (default to page=1, limit=100 if omitted to preserve backwards compatibility)
+    const hasExplicitPagination =
+      req.query?.page !== undefined || req.query?.limit !== undefined;
+    const rawPage = Number(req.query?.page);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+    const rawLimit = Number(req.query?.limit);
+    const defaultLimit = hasExplicitPagination ? 20 : 100;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(100, Math.floor(rawLimit))
+        : defaultLimit;
+    const skip = (page - 1) * limit;
+
+    const [txs, total, summaryAgg] = await Promise.all([
+      CallTransaction.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      CallTransaction.countDocuments(filter),
+      isHost
+        ? CallTransaction.aggregate([
+            { $match: filter },
+            {
+              $group: {
+                _id: null,
+                totalEarnings: { $sum: { $ifNull: ["$hostEarningsRupees", 0] } },
+                totalDurationSeconds: { $sum: { $ifNull: ["$durationSeconds", 0] } },
+              },
+            },
+          ])
+        : Promise.resolve([]),
+    ]);
+
+    const pagination = {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      hasMore: skip + txs.length < total,
+    };
 
     const formatMmSs = (sec) => {
       const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -1192,6 +1315,7 @@ export const getCallHistory = async (req, res, next) => {
           ? new Date(tx.createdAt).toLocaleString("en-IN", {
               day: "2-digit",
               month: "short",
+              year: "numeric",
               hour: "2-digit",
               minute: "2-digit",
               timeZone: "Asia/Kolkata",
@@ -1207,9 +1331,12 @@ export const getCallHistory = async (req, res, next) => {
           name: callerDoc?.nickname || tx.callerName || "Client",
           avatar: DEFAULT_CLIENT_AVATAR,
           callType: tx.callType === "video" ? "video" : "audio",
+          type: tx.callType === "video" ? "video" : "audio",
+          status: tx.status || "completed",
           time: formattedTime,
           duration: formatMmSs(durationSec),
           durationSeconds: durationSec,
+          billedSeconds: Number(tx.billedSeconds) || durationSec,
           billedMinutes: Number(tx.billedMinutes) || 0,
           hostEarnings: Number(tx.hostEarningsRupees) || 0,
           earnings: Number(tx.hostEarningsRupees) || 0,
@@ -1218,7 +1345,16 @@ export const getCallHistory = async (req, res, next) => {
         };
       });
 
-      return res.json({ success: true, history, data: history });
+      const summary = {
+        totalCalls: total,
+        totalEarnings: Number((Number(summaryAgg?.[0]?.totalEarnings) || 0).toFixed(2)),
+        totalDurationSeconds: Math.max(
+          0,
+          Math.floor(Number(summaryAgg?.[0]?.totalDurationSeconds) || 0)
+        ),
+      };
+
+      return res.json({ success: true, history, data: history, pagination, summary });
     }
 
     const hostObjectIds = Array.from(
@@ -1242,6 +1378,16 @@ export const getCallHistory = async (req, res, next) => {
       const resolvedName = hostDoc?.name || tx.hostName || "Host";
       const resolvedAvatar = hostDoc?.avatar || hostDoc?.image || "/rosesparke.logoMain.png";
       const durationSec = Number(tx.durationSeconds) || 0;
+      const billedSec = Number(tx.billedSeconds) || durationSec;
+      const isVideoCall = tx.callType === "video";
+      const formattedDate = tx.createdAt
+        ? new Date(tx.createdAt).toLocaleDateString("en-IN", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            timeZone: "Asia/Kolkata",
+          })
+        : "";
       const formattedTime = tx.createdAt
         ? new Date(tx.createdAt).toLocaleString("en-IN", {
             day: "2-digit",
@@ -1268,11 +1414,15 @@ export const getCallHistory = async (req, res, next) => {
         isBusy: Boolean(hostDoc?.isBusy),
         servicePreference: hostDoc?.servicePreference || "Both",
         serviceType: hostDoc?.serviceType || "both",
-        callType: tx.callType === "video" ? "video" : "audio",
-        lastCallType: tx.callType === "video" ? "video" : "audio",
+        callType: isVideoCall ? "video" : "audio",
+        lastCallType: isVideoCall ? "video" : "audio",
+        ratePerMin: isVideoCall ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE,
+        coinsPerMinute: isVideoCall ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE,
+        date: formattedDate,
         time: formattedTime,
         duration: formatMmSs(durationSec),
         durationSeconds: durationSec,
+        billedSeconds: billedSec,
         billedMinutes: Number(tx.billedMinutes) || 0,
         coinsSpent: Number(tx.coinsDeducted) || 0,
         coinsDeducted: Number(tx.coinsDeducted) || 0,
@@ -1283,7 +1433,7 @@ export const getCallHistory = async (req, res, next) => {
       };
     });
 
-    return res.json({ success: true, history, data: history });
+    return res.json({ success: true, history, data: history, pagination });
   } catch (error) {
     next(error);
   }
@@ -1291,8 +1441,20 @@ export const getCallHistory = async (req, res, next) => {
 
 export const updateProfile = async (req, res, next) => {
   try {
-    const { nickname, avatar } = req.body;
+    const { nickname, avatar, phone } = req.body;
     const isHost = req.userRole === "host";
+
+    if (phone !== undefined && !isHost) {
+      const normalizedPhone = normalizeIndianMobileNumber(asScalarString(phone));
+      if (!normalizedPhone) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_PHONE",
+          message: "Please enter a valid 10-digit Indian mobile number (starting with 6–9).",
+        });
+      }
+      req.user.phone = normalizedPhone;
+    }
 
     if (nickname !== undefined) {
       if (isHost) {
@@ -1839,6 +2001,11 @@ export const submitGrievance = async (req, res, next) => {
       reason: `[${ticketNumber}] [${cleanIncidentType}] ${cleanDescription}`,
       reasonTag: cleanIncidentType,
       notes: cleanDescription,
+      ticketNumber,
+      complainantName: cleanComplainantName || null,
+      complainantEmail: cleanEmail,
+      complainantPhone: cleanPhone,
+      incidentType: cleanIncidentType,
       ipAddress: clientIp,
       status: "pending",
     });
@@ -1862,14 +2029,238 @@ export const submitGrievance = async (req, res, next) => {
       },
     }).catch((err) => console.error("[AuditLog Error]:", err.message));
 
+    // Dispatch automatic acknowledgment email immediately (Rule 3(2) 24-hour SLA) without failing registration
+    let acknowledgmentEmailSent = false;
+    try {
+      const ackRes = await sendGrievanceAckEmail({
+        to: cleanEmail,
+        ticketNumber,
+        complainantName: cleanComplainantName,
+        incidentType: cleanIncidentType,
+        reportedUserId: cleanReportedUserId,
+        submittedAt: report.createdAt || new Date(),
+      });
+      acknowledgmentEmailSent = Boolean(ackRes?.success);
+      if (acknowledgmentEmailSent) {
+        await Report.updateOne(
+          { _id: report._id },
+          { $set: { acknowledgedAt: new Date() } }
+        ).catch(() => {});
+      }
+    } catch (ackErr) {
+      console.error("[Grievance Ack Email Error]:", ackErr?.message || ackErr);
+    }
+
     return res.status(201).json({
       success: true,
       ticketNumber,
+      acknowledgmentEmailSent,
       message:
         "Your grievance has been officially registered with RoseSparke Grievance Redressal Desk. As per Rule 3(2) of Information Technology (Intermediary Guidelines) Rules, 2021, receipt is acknowledged within 24 hours, and final resolution will be completed within 15 days.",
       acknowledgmentSlaHours: 24,
       resolutionSlaDays: 15,
       grievanceOfficerEmail: "grievance@rosesparke.com",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Client-side Block Host: persists blockedHostId on User so the host is hidden from Discover.
+ */
+export const blockHost = async (req, res, next) => {
+  try {
+    const cleanHostId = asScalarString(req.body?.hostId).trim();
+    if (!cleanHostId || !mongoose.isValidObjectId(cleanHostId)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid hostId is required.",
+      });
+    }
+
+    const hostExists = await Host.exists({ _id: cleanHostId, isDeleted: { $ne: true } });
+    if (!hostExists) {
+      return res.status(404).json({
+        success: false,
+        message: "Host not found.",
+      });
+    }
+
+    const updated = await User.findByIdAndUpdate(
+      req.user._id,
+      { $addToSet: { blockedHostIds: cleanHostId } },
+      { new: true }
+    );
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "User account not found." });
+    }
+
+    await AuditLog.create({
+      userId: String(req.user._id),
+      userRole: "client",
+      action: "CLIENT_BLOCK_HOST",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers["user-agent"] || "Web Browser",
+      details: { hostId: cleanHostId },
+    }).catch((err) => console.error("[AuditLog Error] blockHost:", err.message));
+
+    return res.json({
+      success: true,
+      blockedHostIds: Array.isArray(updated.blockedHostIds) ? updated.blockedHostIds : [],
+      message: "Host blocked and hidden from Discover.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Client-side Unblock Host: removes hostId from User.blockedHostIds.
+ */
+export const unblockHost = async (req, res, next) => {
+  try {
+    const cleanHostId = asScalarString(req.params?.hostId || req.body?.hostId).trim();
+    if (!cleanHostId) {
+      return res.status(400).json({
+        success: false,
+        message: "hostId is required.",
+      });
+    }
+
+    const updated = await User.findByIdAndUpdate(
+      req.user._id,
+      { $pull: { blockedHostIds: cleanHostId } },
+      { new: true }
+    );
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "User account not found." });
+    }
+
+    return res.json({
+      success: true,
+      blockedHostIds: Array.isArray(updated.blockedHostIds) ? updated.blockedHostIds : [],
+      message: "Host unblocked.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Client Post-Call Host Rating: records 1-5 star feedback in AuditLog.
+ */
+export const rateHost = async (req, res, next) => {
+  try {
+    const cleanHostId = asScalarString(req.body?.hostId).trim();
+    const cleanCallId = asScalarString(req.body?.callId).trim().slice(0, 128) || null;
+    const rating = Math.round(Number(req.body?.rating));
+    const feedback = asScalarString(req.body?.feedback).trim().slice(0, 500);
+
+    if (!cleanHostId || !Number.isFinite(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid hostId and rating (1–5) are required.",
+      });
+    }
+
+    await AuditLog.create({
+      userId: String(req.user._id),
+      userRole: "client",
+      action: "CALL_HOST_RATED",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers["user-agent"] || "Web Browser",
+      details: {
+        hostId: cleanHostId,
+        callId: cleanCallId,
+        rating,
+        feedback: feedback || null,
+      },
+    }).catch((err) => console.error("[AuditLog Error] rateHost:", err.message));
+
+    return res.json({
+      success: true,
+      rating,
+      message: "Thank you for rating your call experience!",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Self-Service Client Account Deletion (DPDPA 2023 & App Store Compliance).
+ * Anonymizes active profile identifiers, revokes all JWT/Socket sessions, and preserves
+ * statutory 180-day audit/transaction records under IT Rules 2021 Rule 3(1)(h).
+ */
+export const deleteAccount = async (req, res, next) => {
+  try {
+    if (!req.user?._id || req.user.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only client accounts can be deleted via self-service.",
+      });
+    }
+
+    const confirmText = asScalarString(req.body?.confirmText).trim().toUpperCase();
+    const confirmed = req.body?.confirm === true || confirmText === "DELETE";
+    if (!confirmed) {
+      return res.status(400).json({
+        success: false,
+        code: "CONFIRMATION_REQUIRED",
+        message: "Please confirm account deletion by entering DELETE.",
+      });
+    }
+
+    const user = await User.findById(req.user._id).select("+tokenVersion");
+    if (!user || user.isDeleted) {
+      res.clearCookie("rosesparke_token", getCookieOptions());
+      return res.json({
+        success: true,
+        message: "Your account has already been deleted.",
+      });
+    }
+
+    const now = new Date();
+    const idSuffix = String(user._id).slice(-8);
+    const previousEmail = user.email;
+    const previousUserCode = user.userCode;
+    const remainingCoins = Number(user.coinBalance) || 0;
+
+    user.isDeleted = true;
+    user.deletedAt = now;
+    user.deletedBy = "self";
+    user.email = `deleted_${String(user._id)}@deleted.rosesparke.local`;
+    user.nickname = `Deleted_${idSuffix}`;
+    user.nicknameLower = `deleted_${idSuffix}`.toLowerCase();
+    user.phone = null;
+    user.blockedHostIds = [];
+    user.password = null;
+    user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
+    await user.save();
+
+    disconnectUserSockets(req, user._id);
+
+    await AuditLog.create({
+      userId: String(user._id),
+      userRole: "client",
+      action: "USER_SELF_DELETED_ACCOUNT",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers["user-agent"] || "Web Browser",
+      details: {
+        userCode: previousUserCode || null,
+        maskedPreviousEmail: maskEmailHint(previousEmail),
+        forfeitedCoinBalance: remainingCoins,
+        deletedAt: now.toISOString(),
+      },
+    }).catch((err) => console.error("[AuditLog Error] deleteAccount:", err.message));
+
+    res.clearCookie("rosesparke_token", getCookieOptions());
+
+    return res.json({
+      success: true,
+      message:
+        "Your RoseSparke account has been permanently deleted and your profile identifiers erased.",
     });
   } catch (error) {
     next(error);
