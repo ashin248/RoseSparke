@@ -18,6 +18,7 @@ const __dirname = path.dirname(__filename);
 
 const EMAIL_LOGO_PATH = path.resolve(__dirname, "../assets/rosesparke-email-logo.png");
 const EMAIL_LOGO_CID = "rosesparke-logo@rosesparke.com";
+const RESEND_LOGO_CID = "rosesparke-logo";
 const HTTP_TIMEOUT_MS = 15000;
 
 const maskEmailForLog = (email) => {
@@ -60,12 +61,12 @@ const isPlaceholderValue = (value) => {
 };
 
 const getBrevoApiKey = () => {
-  const key = cleanEnvValue(process.env.BREVO_API_KEY);
+  const key = cleanEnvValue(process.env.BREVO_API_KEY).replace(/^Bearer\s+/i, "").trim();
   return isPlaceholderValue(key) ? "" : key;
 };
 
 const getResendApiKey = () => {
-  const key = cleanEnvValue(process.env.RESEND_API_KEY);
+  const key = cleanEnvValue(process.env.RESEND_API_KEY).replace(/^Bearer\s+/i, "").trim();
   return isPlaceholderValue(key) ? "" : key;
 };
 
@@ -393,7 +394,7 @@ const sendViaResendApi = async ({ to, subject, textContent, buildHtml }) => {
   const logoBuffer = getEmailLogoBuffer();
   const publicLogoUrl = resolvePublicLogoUrl();
   const useInlineCid = Boolean(logoBuffer);
-  const logoSrc = useInlineCid ? `cid:${EMAIL_LOGO_CID}` : publicLogoUrl;
+  const logoSrc = useInlineCid ? `cid:${RESEND_LOGO_CID}` : publicLogoUrl;
 
   const htmlContent = buildHtml({ logoSrc });
 
@@ -409,7 +410,7 @@ const sendViaResendApi = async ({ to, subject, textContent, buildHtml }) => {
             {
               filename: "rosesparke-logo.png",
               content: logoBuffer.toString("base64"),
-              content_id: EMAIL_LOGO_CID,
+              content_id: RESEND_LOGO_CID,
             },
           ],
         }
