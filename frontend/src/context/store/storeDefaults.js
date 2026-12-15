@@ -1,7 +1,7 @@
 import { resolveAvatarSrc } from "../../utils/imageUpload";
 
 // Legacy Storage Key cleared on mount so stale client caches are never trusted as state
-export const STORAGE_KEY = "rosesparke_central_store_v1";
+const STORAGE_KEY = "rosesparke_central_store_v1";
 
 /**
  * Normalizes service preference string into standard UI display label.
@@ -63,7 +63,6 @@ const createDefaultStoreState = () => ({
   userBalance: 0,
   reportedUsers: [],
   activeCallEvent: null,
-  bannedUsers: [],
   callTransactions: [],
   clients: [],
 });

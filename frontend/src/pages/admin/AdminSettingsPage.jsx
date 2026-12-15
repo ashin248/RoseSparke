@@ -43,12 +43,12 @@ export default function AdminSettingsPage() {
   const [defaultsSnapshot, setDefaultsSnapshot] = useState(null);
   const [lastUpdatedMeta, setLastUpdatedMeta] = useState(null);
 
-  const [audioCoinsPerMinute, setAudioCoinsPerMinute] = useState(50);
-  const [videoCoinsPerMinute, setVideoCoinsPerMinute] = useState(90);
+  const [audioCoinsPerMinute, setAudioCoinsPerMinute] = useState("");
+  const [videoCoinsPerMinute, setVideoCoinsPerMinute] = useState("");
   const [mobileOnlyMode, setMobileOnlyMode] = useState(false);
   const [screenProtectionEnabled, setScreenProtectionEnabled] = useState(false);
-  const [payoutMinAmount, setPayoutMinAmount] = useState(300);
-  const [dailyAutoLimitINR, setDailyAutoLimitINR] = useState(10000);
+  const [payoutMinAmount, setPayoutMinAmount] = useState("");
+  const [dailyAutoLimitINR, setDailyAutoLimitINR] = useState("");
   const [coinPackages, setCoinPackages] = useState([]);
 
   const loadSettings = useCallback(async () => {
@@ -57,12 +57,13 @@ export default function AdminSettingsPage() {
       const res = await adminApi.getPlatformSettings();
       if (res?.success && res.settings) {
         const s = res.settings;
-        setAudioCoinsPerMinute(Number(s.audioCoinsPerMinute) || 50);
-        setVideoCoinsPerMinute(Number(s.videoCoinsPerMinute) || 90);
+        const d = res.defaults || {};
+        setAudioCoinsPerMinute(Number(s.audioCoinsPerMinute ?? d.audioCoinsPerMinute ?? 0));
+        setVideoCoinsPerMinute(Number(s.videoCoinsPerMinute ?? d.videoCoinsPerMinute ?? 0));
         setMobileOnlyMode(Boolean(s.mobileOnlyMode));
         setScreenProtectionEnabled(Boolean(s.screenProtectionEnabled));
-        setPayoutMinAmount(Number(s.payoutMinAmount) || 300);
-        setDailyAutoLimitINR(Number(s.dailyAutoLimitINR ?? 10000));
+        setPayoutMinAmount(Number(s.payoutMinAmount ?? d.payoutMinAmount ?? 0));
+        setDailyAutoLimitINR(Number(s.dailyAutoLimitINR ?? d.dailyAutoLimitINR ?? 0));
         setCoinPackages(Array.isArray(s.coinPackages) ? s.coinPackages : []);
         if (res.defaults) setDefaultsSnapshot(res.defaults);
         if (res.updatedAt || res.updatedBy) {

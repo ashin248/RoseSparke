@@ -242,7 +242,12 @@ export default function PublicLayout({ children }) {
 
           <div className="pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-gray-500">
             <p>
-              &copy; {new Date().getFullYear()} {COMPLIANCE_INFO.brandName} ({COMPLIANCE_INFO.legalEntityName}). All rights reserved.
+              &copy; {new Date().getFullYear()} {COMPLIANCE_INFO.brandName}
+              {COMPLIANCE_INFO.legalEntityName &&
+              COMPLIANCE_INFO.legalEntityName !== COMPLIANCE_INFO.brandName
+                ? ` (${COMPLIANCE_INFO.legalEntityName})`
+                : ""}
+              . All rights reserved.
             </p>
             <p>Payments secured by Cashfree • Governed by the laws of India</p>
           </div>

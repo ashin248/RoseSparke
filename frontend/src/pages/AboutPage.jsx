@@ -94,10 +94,12 @@ export default function AboutPage() {
             <p>
               Entity: <span className="text-white">{COMPLIANCE_INFO.legalEntityName}</span>
             </p>
-            <p>
-              Registered Office:{" "}
-              <span className="text-gray-200">{COMPLIANCE_INFO.grievanceOfficer.address}</span>
-            </p>
+            {COMPLIANCE_INFO.grievanceOfficer.address && (
+              <p>
+                Registered Office:{" "}
+                <span className="text-gray-200">{COMPLIANCE_INFO.grievanceOfficer.address}</span>
+              </p>
+            )}
             <p>
               Support Email:{" "}
               <a

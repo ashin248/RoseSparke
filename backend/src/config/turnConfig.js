@@ -21,11 +21,6 @@ const turnCache = new Map();
 let warnedStaticTurnInProd = false;
 let warnedMissingTurnInProd = false;
 
-export function resetTurnWarningsForTests() {
-  warnedStaticTurnInProd = false;
-  warnedMissingTurnInProd = false;
-}
-
 function redactSecretsFromMessage(err) {
   return String(err?.message || err || "Unknown error").replace(
     /(apiKey|token|secret|credential)=[^&\s]+/gi,
@@ -364,7 +359,6 @@ export function logTurnStartupStatus() {
 export default {
   DEFAULT_STUN_SERVERS,
   clearTurnCache,
-  resetTurnWarningsForTests,
   getTurnTtlSeconds,
   getIceTransportPolicy,
   detectActiveProvider,

@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import PublicLayout from "../components/common/PublicLayout";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
-import { FALLBACK_PUBLIC_COIN_PACKS } from "../config/compliance";
 
 const FEATURES = [
   {
@@ -64,16 +63,19 @@ const FEATURES = [
 ];
 
 export default function LandingPage() {
-  const { coinPackages, callPricing, authUser } = useRoseSparkeStore();
+  const {
+    coinPackages,
+    callPricing,
+    authUser,
+    isConfigLoaded,
+    configError,
+    reloadConfig,
+  } = useRoseSparkeStore();
   const isSignedIn = Boolean(authUser?.id && authUser.isBanned !== true);
 
-  const packsToDisplay =
-    Array.isArray(coinPackages) && coinPackages.length > 0
-      ? coinPackages
-      : FALLBACK_PUBLIC_COIN_PACKS;
-
-  const audioRate = Number(callPricing?.audioCoinsPerMinute) || 50;
-  const videoRate = Number(callPricing?.videoCoinsPerMinute) || 90;
+  const packsToDisplay = Array.isArray(coinPackages) ? coinPackages : [];
+  const audioRate = Number(callPricing?.audioCoinsPerMinute) || 0;
+  const videoRate = Number(callPricing?.videoCoinsPerMinute) || 0;
 
   return (
     <PublicLayout>
@@ -179,74 +181,106 @@ export default function LandingPage() {
             Simple Recharge Packs &amp; Calling Rates
           </h2>
           <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
-            Audio calls are billed at{" "}
-            <strong className="text-pink-300">{audioRate} coins / min</strong> and Video calls at{" "}
-            <strong className="text-cyan-300">{videoRate} coins / min</strong> (charged strictly per second). Coins are credited instantly as digital wallet credits upon Cashfree payment verification.
+            {audioRate > 0 && videoRate > 0 ? (
+              <>
+                Audio calls are billed at{" "}
+                <strong className="text-pink-300">{audioRate} coins / min</strong> and Video calls at{" "}
+                <strong className="text-cyan-300">{videoRate} coins / min</strong> (charged strictly per second). Coins are credited instantly as digital wallet credits upon Cashfree payment verification.
+              </>
+            ) : (
+              <>
+                Audio and Video calls are billed transparently per second using live server-configured coin rates. Coins are credited instantly as digital wallet credits upon Cashfree payment verification.
+              </>
+            )}
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {packsToDisplay.map((pack) => {
-            const price = Number(pack.price ?? pack.priceINR) || 0;
-            const coins = Number(pack.coins) || 0;
-            const isPopular = Boolean(pack.highlight || price === 99);
-            const audioShort =
-              pack.audioTimeShort || `${Math.floor(coins / audioRate)}m`;
-            const videoShort =
-              pack.videoTimeShort || `${Math.floor(coins / videoRate)}m`;
+        {packsToDisplay.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {packsToDisplay.map((pack) => {
+              const price = Number(pack.price ?? pack.priceINR) || 0;
+              const coins = Number(pack.coins) || 0;
+              const isPopular = Boolean(pack.highlight);
+              const audioShort =
+                pack.audioTimeShort || (audioRate > 0 ? `${Math.floor(coins / audioRate)}m` : "—");
+              const videoShort =
+                pack.videoTimeShort || (videoRate > 0 ? `${Math.floor(coins / videoRate)}m` : "—");
 
-            return (
-              <div
-                key={pack.id || price}
-                className={`p-5 rounded-3xl bg-[#0b0d1b] border flex flex-col justify-between space-y-4 transition-all ${
-                  isPopular
-                    ? "border-amber-500/70 ring-1 ring-amber-400/30 shadow-xl shadow-amber-950/25"
-                    : "border-white/10 hover:border-white/20"
-                }`}
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
-                      {pack.label || "Coin Pack"}
-                    </span>
-                    {isPopular && (
-                      <span className="px-2 py-0.5 rounded-full bg-amber-400 text-black text-[9px] font-black uppercase tracking-wider">
-                        ★ Popular
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-baseline justify-between">
-                    <div className="text-2xl font-black text-white">
-                      ₹{price.toLocaleString("en-IN")}
-                    </div>
-                    <div className="text-sm font-extrabold text-amber-300">
-                      {coins.toLocaleString("en-IN")} Coins
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 p-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.06] text-[11px]">
-                  <div className="flex items-center gap-1.5 text-pink-300">
-                    <Phone className="w-3.5 h-3.5 shrink-0 text-pink-400" />
-                    <span className="font-semibold truncate">{audioShort} Audio</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-cyan-300">
-                    <Video className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
-                    <span className="font-semibold truncate">{videoShort} Video</span>
-                  </div>
-                </div>
-
-                <Link
-                  to={isSignedIn ? "/" : "/auth"}
-                  className="w-full py-2.5 rounded-xl text-center text-xs font-bold text-white bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] hover:opacity-95 transition-opacity"
+              return (
+                <div
+                  key={pack.id || price}
+                  className={`p-5 rounded-3xl bg-[#0b0d1b] border flex flex-col justify-between space-y-4 transition-all ${
+                    isPopular
+                      ? "border-amber-500/70 ring-1 ring-amber-400/30 shadow-xl shadow-amber-950/25"
+                      : "border-white/10 hover:border-white/20"
+                  }`}
                 >
-                  {isSignedIn ? "Buy in Coin Store" : "Sign In to Recharge"}
-                </Link>
-              </div>
-            );
-          })}
-        </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                        {pack.label || "Coin Pack"}
+                      </span>
+                      {isPopular && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-black text-[9px] font-black uppercase tracking-wider">
+                          ★ Popular
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-baseline justify-between">
+                      <div className="text-2xl font-black text-white">
+                        ₹{price.toLocaleString("en-IN")}
+                      </div>
+                      <div className="text-sm font-extrabold text-amber-300">
+                        {coins.toLocaleString("en-IN")} Coins
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 p-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.06] text-[11px]">
+                    <div className="flex items-center gap-1.5 text-pink-300">
+                      <Phone className="w-3.5 h-3.5 shrink-0 text-pink-400" />
+                      <span className="font-semibold truncate">{audioShort} Audio</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-cyan-300">
+                      <Video className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
+                      <span className="font-semibold truncate">{videoShort} Video</span>
+                    </div>
+                  </div>
+
+                  <Link
+                    to={isSignedIn ? "/" : "/auth"}
+                    className="w-full py-2.5 rounded-xl text-center text-xs font-bold text-white bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] hover:opacity-95 transition-opacity"
+                  >
+                    {isSignedIn ? "Buy in Coin Store" : "Sign In to Recharge"}
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+        ) : configError ? (
+          <div className="p-6 rounded-3xl bg-[#0b0d1b] border border-white/10 text-center space-y-3">
+            <p className="text-xs sm:text-sm text-gray-300">
+              Unable to load live recharge packages right now.
+            </p>
+            <button
+              type="button"
+              onClick={reloadConfig}
+              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
+            >
+              Retry Loading Pricing
+            </button>
+          </div>
+        ) : !isConfigLoaded ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((slot) => (
+              <div
+                key={slot}
+                className="h-44 rounded-3xl bg-[#0b0d1b] border border-white/10 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : null}
 
         <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-gray-300">
           <div className="flex items-center gap-2.5 text-center sm:text-left">

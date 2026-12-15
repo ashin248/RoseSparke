@@ -2,7 +2,7 @@
  * RoseSparke Payout Modals Component
  *
  * Handles:
- * - Instant withdrawal requests (min ₹300, 0% fee deduction)
+ * - Instant withdrawal requests (server-configured minimum, 0% fee deduction)
  * - UPI VPA / Bank Account + IFSC configuration & unlinking
  */
 

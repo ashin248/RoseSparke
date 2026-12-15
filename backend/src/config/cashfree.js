@@ -170,15 +170,6 @@ export const createCashfreeRefund = (orderId, payload, config = getCashfreeConfi
     config,
   });
 
-/**
- * Fetches refunds for a Cashfree PG order (GET /orders/{orderId}/refunds).
- */
-export const fetchCashfreeOrderRefunds = (orderId, config = getCashfreeConfig()) =>
-  cashfreeRequest(`/orders/${encodeURIComponent(orderId)}/refunds`, {
-    method: "GET",
-    config,
-  });
-
 const parseFiniteNonNegative = (val) => {
   if (val === undefined || val === null || val === "") return null;
   const n = Number(val);
@@ -331,6 +322,5 @@ export default {
   fetchCashfreeOrderPayments,
   fetchCashfreeOrderSettlements,
   createCashfreeRefund,
-  fetchCashfreeOrderRefunds,
   extractCashfreeFeeDetails,
 };

@@ -110,7 +110,6 @@ export function RoseSparkeProvider({ children }) {
 
   const [reportedUsers, setReportedUsers] = useState(initialData.reportedUsers);
   const [activeCallEvent, setActiveCallEvent] = useState(null);
-  const [bannedUsers, setBannedUsers] = useState(initialData.bannedUsers);
   const [callTransactions, setCallTransactions] = useState(initialData.callTransactions);
   const [clients, setClients] = useState(initialData.clients);
 
@@ -155,8 +154,6 @@ export function RoseSparkeProvider({ children }) {
     hosts,
     setHosts,
     setCurrentHost,
-    bannedUsers,
-    setBannedUsers,
     reportedUsers,
     setReportedUsers,
     adminSession,
@@ -208,7 +205,6 @@ export function RoseSparkeProvider({ children }) {
       userBalance,
       reportedUsers,
       activeCallEvent,
-      bannedUsers,
       callTransactions,
       clients,
       authUser: userAuth.authUser,
@@ -281,7 +277,6 @@ export function RoseSparkeProvider({ children }) {
       userBalance,
       reportedUsers,
       activeCallEvent,
-      bannedUsers,
       callTransactions,
       clients,
       userAuth,

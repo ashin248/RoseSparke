@@ -37,7 +37,10 @@ import {
   decryptBankAccount,
   getBankAccountLast4,
 } from "../utils/cryptoHelper.js";
-import { parseStrictBoolean } from "../utils/validationHelper.js";
+import {
+  normalizeIndianMobileNumber,
+  parseStrictBoolean,
+} from "../utils/validationHelper.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const NOT_FOUND_REFUND_GRACE_MS = 5 * 60 * 1000;
@@ -88,12 +91,6 @@ const sanitizeBeneficiaryId = (raw) =>
   String(raw || "")
     .replace(/[^a-zA-Z0-9_]/g, "_")
     .slice(0, 48);
-
-const sanitizePhone10 = (rawPhone) => {
-  const digits = String(rawPhone || "").replace(/\D/g, "");
-  if (digits.length >= 10) return digits.slice(-10);
-  return "9999999999";
-};
 
 const computeDestinationHash = (dest) =>
   crypto
@@ -780,14 +777,19 @@ async function ensureCashfreeBeneficiary({
           vpa: rawDestination.upiId,
         };
 
+  const validBeneficiaryPhone = normalizeIndianMobileNumber(recipientContact.phone);
   const beneficiaryPayload = {
     beneficiary_id: versionedBeneficiaryId,
     beneficiary_name: String(rawDestination.accountName || "RoseSparke Recipient").slice(0, 100),
     beneficiary_instrument_details: instrumentDetails,
     beneficiary_contact_details: {
       beneficiary_email: recipientContact.email || "payouts@rosesparke.com",
-      beneficiary_phone: sanitizePhone10(recipientContact.phone),
-      beneficiary_country_code: "+91",
+      ...(validBeneficiaryPhone
+        ? {
+            beneficiary_phone: validBeneficiaryPhone,
+            beneficiary_country_code: "+91",
+          }
+        : {}),
     },
   };
 
@@ -1538,7 +1540,7 @@ export async function initiateAdminWithdrawal({
     rawDestination: dest.rawDestination,
     beneficiaryIdBase: "rs_admin_main",
     recipientContact: {
-      phone: sanitizePhone10(process.env.ADMIN_PAYOUT_PHONE || "9999999999"),
+      phone: normalizeIndianMobileNumber(process.env.ADMIN_PAYOUT_PHONE) || "",
       email: String(process.env.ADMIN_PAYOUT_EMAIL || "admin-payouts@rosesparke.com").trim(),
     },
     cachedBeneficiary: {

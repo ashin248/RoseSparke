@@ -259,10 +259,21 @@ export default function TermsPage() {
               </a>
               )
             </p>
-            <p>
-              Phone: <span className="text-cyan-300">{COMPLIANCE_INFO.grievanceOfficer.phone}</span>{" "}
-              • Office: <span className="text-gray-300 font-sans">{COMPLIANCE_INFO.grievanceOfficer.address}</span>
-            </p>
+            {(COMPLIANCE_INFO.grievanceOfficer.phone || COMPLIANCE_INFO.grievanceOfficer.address) && (
+              <p>
+                {COMPLIANCE_INFO.grievanceOfficer.phone && (
+                  <>
+                    Phone: <span className="text-cyan-300">{COMPLIANCE_INFO.grievanceOfficer.phone}</span>
+                  </>
+                )}
+                {COMPLIANCE_INFO.grievanceOfficer.phone && COMPLIANCE_INFO.grievanceOfficer.address ? " • " : ""}
+                {COMPLIANCE_INFO.grievanceOfficer.address && (
+                  <>
+                    Office: <span className="text-gray-300 font-sans">{COMPLIANCE_INFO.grievanceOfficer.address}</span>
+                  </>
+                )}
+              </p>
+            )}
             <p>Acknowledgment: &le; 24 Hours | Resolution: &le; 15 Days</p>
           </div>
           <div className="pt-1 flex flex-wrap items-center gap-4">
@@ -291,7 +302,12 @@ export default function TermsPage() {
             <Link to="/faq" className="hover:text-white transition-colors">FAQ</Link>
           </div>
           <p>
-            &copy; {new Date().getFullYear()} {COMPLIANCE_INFO.brandName} ({COMPLIANCE_INFO.legalEntityName}). All rights reserved. Governed by the laws of India.
+            &copy; {new Date().getFullYear()} {COMPLIANCE_INFO.brandName}
+            {COMPLIANCE_INFO.legalEntityName &&
+            COMPLIANCE_INFO.legalEntityName !== COMPLIANCE_INFO.brandName
+              ? ` (${COMPLIANCE_INFO.legalEntityName})`
+              : ""}
+            . All rights reserved. Governed by the laws of India.
           </p>
         </footer>
       </div>

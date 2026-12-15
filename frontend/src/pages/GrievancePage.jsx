@@ -170,10 +170,12 @@ export default function GrievancePage() {
                 Entity: {COMPLIANCE_INFO.legalEntityName}
               </p>
             </div>
-            <div className="pt-1.5 border-t border-white/10 flex items-start gap-2 text-[11px] text-gray-400">
-              <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-              <span>{COMPLIANCE_INFO.grievanceOfficer.address}</span>
-            </div>
+            {COMPLIANCE_INFO.grievanceOfficer.address && (
+              <div className="pt-1.5 border-t border-white/10 flex items-start gap-2 text-[11px] text-gray-400">
+                <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>{COMPLIANCE_INFO.grievanceOfficer.address}</span>
+              </div>
+            )}
           </div>
 
           <div className="p-5 rounded-2xl bg-[#0c0c20] border border-white/10 space-y-2.5">
@@ -200,10 +202,12 @@ export default function GrievancePage() {
                   {COMPLIANCE_INFO.legalEmail}
                 </a>
               </p>
-              <p className="flex items-center gap-1.5 text-xs text-gray-200 font-mono">
-                <Phone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span>{COMPLIANCE_INFO.grievanceOfficer.phone}</span>
-              </p>
+              {COMPLIANCE_INFO.grievanceOfficer.phone && (
+                <p className="flex items-center gap-1.5 text-xs text-gray-200 font-mono">
+                  <Phone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>{COMPLIANCE_INFO.grievanceOfficer.phone}</span>
+                </p>
+              )}
               <p className="text-[11px] text-gray-500">
                 Hours: {COMPLIANCE_INFO.supportHours}
               </p>

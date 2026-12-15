@@ -67,8 +67,6 @@ export default function EditNicknameModal({ onClose, onSuccess }) {
     requestIdRef.current += 1;
     const currentRequestId = requestIdRef.current;
 
-    const currentNickname = authUser?.nickname || "";
-
     if (cleanNickname.toLowerCase() === currentNickname.toLowerCase()) {
       setIsChecking(false);
       setStatus({

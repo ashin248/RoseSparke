@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import hostApi from "../../services/host/hostApi";
+import hostApi, { hostTokenStorage } from "../../services/host/hostApi";
 import adminApi, { adminTokenStorage } from "../../services/adminApi";
 import socketService from "../../services/socketService";
 import { clearIceConfigCache } from "../../services/webrtcService";
@@ -170,13 +170,7 @@ export function useHostActions({
     async function syncBackendData() {
       const pathname =
         typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
-      const hasHostToken = (() => {
-        try {
-          return Boolean(localStorage.getItem("rosesparke_host_token"));
-        } catch {
-          return false;
-        }
-      })();
+      const hasHostToken = Boolean(hostTokenStorage.get());
       const isProtectedHostRoute =
         pathname.startsWith("/host") &&
         !["/host/login", "/host/join"].includes(pathname);
@@ -277,7 +271,7 @@ export function useHostActions({
           : prev
       );
     },
-    [setHosts, setCurrentHost, isAdminAuthenticated]
+    [setHosts, setCurrentHost]
   );
 
   // 2. Add Host Directly from Admin Panel (strictly via POST /api/hosts)

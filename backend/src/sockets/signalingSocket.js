@@ -1452,9 +1452,7 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
         ? online !== undefined
           ? parseStrictBoolean(online, false)
           : parseStrictBoolean(isOnline, false)
-        : verifiedRole === "host"
-        ? false
-        : true;
+        : verifiedRole !== "host";
       let serviceFields = normalizeSocketServiceFields(servicePreference, serviceType);
       let existingHost = null;
 

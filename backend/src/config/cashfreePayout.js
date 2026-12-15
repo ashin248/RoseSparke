@@ -66,7 +66,8 @@ export function normalizeCashfreePublicKeyPem(rawInput) {
     return keyObj.export({ type: "spki", format: "pem" }).toString();
   } catch (err) {
     throw new Error(
-      `Invalid Cashfree Payouts RSA public key (CASHFREE_PAYOUT_PUBLIC_KEY): ${err?.message || "unable to parse PEM"}`
+      `Invalid Cashfree Payouts RSA public key (CASHFREE_PAYOUT_PUBLIC_KEY): ${err?.message || "unable to parse PEM"}`,
+      { cause: err }
     );
   }
 }

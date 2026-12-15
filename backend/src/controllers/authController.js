@@ -1,6 +1,5 @@
 import crypto from "crypto";
 import mongoose from "mongoose";
-import bcrypt from "bcryptjs";
 import { OAuth2Client } from "google-auth-library";
 import { User } from "../models/User.js";
 import { Host } from "../models/Host.js";
@@ -17,8 +16,8 @@ import {
   PENDING_GOOGLE_TOKEN_TTL_SECONDS,
 } from "../utils/tokenGenerator.js";
 import {
-  AUDIO_COINS_PER_MINUTE,
-  VIDEO_COINS_PER_MINUTE,
+  getAudioCoinsPerMinute,
+  getVideoCoinsPerMinute,
 } from "../config/pricing.js";
 import { sendOtpEmail, sendGrievanceAckEmail } from "../services/emailService.js";
 import { getAuthCookieOptions } from "../utils/cookieConfig.js";
@@ -34,9 +33,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_OTP_PURPOSES = new Set(["verification", "login"]);
 const VERIFY_OTP_ALLOWED_PURPOSES = new Set(["verification", "login"]);
 const MAX_OTP_FAILED_ATTEMPTS = 5;
-const MAX_PASSWORD_LENGTH = 128;
 const MAX_LOGIN_HISTORY = 20;
-const DUMMY_BCRYPT_HASH = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
 let cachedOAuthClient = null;
 let cachedOAuthClientId = "";
@@ -311,161 +308,6 @@ export const getAuthStatus = (req, res) => {
       : null,
     timestamp: new Date().toISOString(),
   });
-};
-
-/**
- * Auth Controller with 18+ Age & Legal Terms Compliance Logging
- */
-export const register = async (req, res, next) => {
-  try {
-    const { email, password, nickname, otp, is18PlusVerified, termsAccepted } = req.body;
-    const cleanEmail = asScalarString(email).toLowerCase().trim();
-    const cleanPassword = asScalarString(password);
-    const cleanNickname = asScalarString(nickname).trim();
-    const cleanOtp = asScalarString(otp).trim();
-    if (!cleanEmail || !cleanPassword) {
-      return res.status(400).json({ success: false, message: "Email and password are required." });
-    }
-    if (!EMAIL_REGEX.test(cleanEmail)) {
-      return res.status(400).json({ success: false, message: "Please provide a valid email address." });
-    }
-    if (cleanPassword.length < 6 || cleanPassword.length > MAX_PASSWORD_LENGTH) {
-      return res.status(400).json({
-        success: false,
-        message: `Password must be between 6 and ${MAX_PASSWORD_LENGTH} characters.`,
-      });
-    }
-    if (!cleanOtp) {
-      return res.status(400).json({
-        success: false,
-        code: "OTP_REQUIRED",
-        message: "Email verification OTP is required to register with a password.",
-      });
-    }
-
-    if (!hasExplicitLegalConsent(is18PlusVerified, termsAccepted)) {
-      return res.status(400).json({
-        success: false,
-        code: "TERMS_REQUIRED",
-        message: "You must confirm you are 18+ and accept the Terms & Conditions to proceed.",
-      });
-    }
-
-    const nickCheck = validateNickname(cleanNickname);
-    if (!nickCheck.valid) {
-      return res.status(400).json({
-        success: false,
-        code: nickCheck.code,
-        message: nickCheck.message,
-      });
-    }
-
-    const existing = await User.findOne({ email: cleanEmail });
-    if (existing) {
-      return res.status(409).json({
-        success: false,
-        code: "ACCOUNT_ALREADY_EXISTS",
-        message: "Email already registered.",
-      });
-    }
-
-    if (await isNicknameTaken(nickCheck.nicknameLower)) {
-      return res.status(409).json({
-        success: false,
-        code: "NICKNAME_TAKEN",
-        message: "This nickname is already taken. Please choose another.",
-      });
-    }
-
-    const otpCheck = await verifyOtpAttempt({
-      email: cleanEmail,
-      otp: cleanOtp,
-      purposeFilter: { purpose: "verification" },
-    });
-    if (!otpCheck.ok) {
-      return res.status(otpCheck.status).json(otpCheck.body);
-    }
-
-    const claimedOtp = await claimOtpRecordAtomically(otpCheck.record._id);
-    if (!claimedOtp) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid or already used OTP.",
-      });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(cleanPassword, salt);
-    const clientIp = getClientIp(req);
-
-    let user;
-    try {
-      user = await createUserWithUniqueCode({
-        email: cleanEmail,
-        password: hashedPassword,
-        nickname: nickCheck.nickname,
-        avatar: DEFAULT_CLIENT_AVATAR,
-        role: "client",
-        coinBalance: 0,
-        authProvider: "email",
-        emailVerified: true,
-        is18PlusVerified: true,
-        termsAccepted: true,
-        termsAcceptedAt: new Date(),
-        signupIpAddress: clientIp,
-        ipAddress: clientIp,
-        loginHistory: [
-          {
-            ip: clientIp,
-            timestamp: new Date(),
-            userAgent: req.headers["user-agent"] || "Unknown Device",
-          },
-        ],
-      });
-    } catch (createErr) {
-      if (isDuplicateNicknameError(createErr)) {
-        return res.status(409).json({
-          success: false,
-          code: "NICKNAME_TAKEN",
-          message: "This nickname is already taken. Please choose another.",
-        });
-      }
-      throw createErr;
-    }
-
-    // Record compliance audit log for registration (retained until account cancellation + 185 days)
-    await AuditLog.create({
-      userId: user._id.toString(),
-      userRole: user.role,
-      action: "USER_REGISTER",
-      ipAddress: clientIp,
-      userAgent: req.headers["user-agent"] || "Unknown Device",
-      details: {
-        userCode: user.userCode,
-        email: user.email,
-        authProvider: user.authProvider,
-        is18PlusVerified: user.is18PlusVerified,
-        termsAccepted: user.termsAccepted,
-        termsAcceptedAt: user.termsAcceptedAt,
-      },
-    }).catch((err) => console.error("[AuditLog Error] register:", err.message));
-
-    const token = generateToken({
-      id: user._id,
-      email: user.email,
-      role: user.role,
-      tokenVersion: user.tokenVersion || 0,
-    });
-    setAuthCookie(res, token);
-
-    return res.status(201).json({
-      success: true,
-      token,
-      user: serializeAuthUser(user),
-    });
-  } catch (error) {
-    next(error);
-  }
 };
 
 export const validateEmail = async (req, res, next) => {
@@ -1025,73 +867,6 @@ export const googleAuth = async (req, res, next) => {
   }
 };
 
-export const login = async (req, res, next) => {
-  try {
-    const { email, password } = req.body;
-    const cleanEmail = asScalarString(email).toLowerCase().trim();
-    const cleanPassword = asScalarString(password);
-    if (!cleanEmail || !cleanPassword) {
-      return res.status(400).json({ success: false, message: "Email and password are required." });
-    }
-    if (cleanPassword.length > MAX_PASSWORD_LENGTH) {
-      return res.status(400).json({ success: false, message: "Invalid email or password." });
-    }
-
-    const user = await User.findOne({ email: cleanEmail }).select("+password +tokenVersion +loginHistory");
-
-    if (!user || !user.password) {
-      // Constant-time dummy comparison prevents email existence timing oracle
-      await bcrypt.compare(cleanPassword, DUMMY_BCRYPT_HASH);
-      return res.status(400).json({ success: false, message: "Invalid email or password." });
-    }
-
-    const isMatch = await bcrypt.compare(cleanPassword, user.password);
-    if (!isMatch) {
-      return res.status(400).json({ success: false, message: "Invalid email or password." });
-    }
-
-    if (user.isBanned || user.isDeleted) {
-      return res.status(403).json({
-        success: false,
-        message: `Account is suspended: ${user.banReason || "Violation"}`,
-      });
-    }
-
-    if (user.role !== "admin") {
-      user.avatar = DEFAULT_CLIENT_AVATAR;
-    }
-    user.lastActive = new Date();
-    const clientIp = getClientIp(req);
-    user.ipAddress = clientIp;
-    appendLoginHistory(user, {
-      ip: clientIp,
-      timestamp: new Date(),
-      userAgent: req.headers["user-agent"] || "Unknown Device",
-    });
-    await user.save();
-
-    await AuditLog.create({
-      userId: user._id.toString(),
-      userRole: user.role,
-      action: "USER_LOGIN",
-      ipAddress: clientIp,
-      userAgent: req.headers["user-agent"] || "Unknown Device",
-      details: { email: user.email },
-    }).catch((err) => console.error("[AuditLog Error]:", err.message));
-
-    const token = generateToken({
-      id: user._id,
-      email: user.email,
-      role: user.role,
-      tokenVersion: Number(user.tokenVersion) || 0,
-    });
-    setAuthCookie(res, token);
-    return res.json({ success: true, token, user: serializeAuthUser(user) });
-  } catch (error) {
-    next(error);
-  }
-};
-
 export const logout = async (req, res, next) => {
   try {
     // Revoke JWT server-side (increment tokenVersion) and disconnect active sockets if a valid token was presented
@@ -1416,8 +1191,12 @@ export const getCallHistory = async (req, res, next) => {
         serviceType: hostDoc?.serviceType || "both",
         callType: isVideoCall ? "video" : "audio",
         lastCallType: isVideoCall ? "video" : "audio",
-        ratePerMin: isVideoCall ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE,
-        coinsPerMinute: isVideoCall ? VIDEO_COINS_PER_MINUTE : AUDIO_COINS_PER_MINUTE,
+        ratePerMin:
+          Number(tx.ratePerMin) ||
+          (isVideoCall ? getVideoCoinsPerMinute() : getAudioCoinsPerMinute()),
+        coinsPerMinute:
+          Number(tx.ratePerMin) ||
+          (isVideoCall ? getVideoCoinsPerMinute() : getAudioCoinsPerMinute()),
         date: formattedDate,
         time: formattedTime,
         duration: formatMmSs(durationSec),
@@ -1552,104 +1331,6 @@ export const checkNickname = async (req, res, next) => {
         ? { code: "NICKNAME_TAKEN", message: "This nickname is already taken." }
         : { message: "Nickname is available." }),
     });
-  } catch (error) {
-    next(error);
-  }
-};
-
-export const forgotPassword = async (req, res, next) => {
-  try {
-    const cleanEmail = asScalarString(req.body?.email).toLowerCase().trim();
-    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
-      return res.status(400).json({
-        success: false,
-        message: "Please provide a valid email address.",
-      });
-    }
-
-    // Prevent emailing arbitrary non-existent/banned inboxes while avoiding email enumeration
-    const existingUser = await User.findOne({ email: cleanEmail })
-      .select("_id isBanned isDeleted")
-      .lean();
-    if (!existingUser || existingUser.isBanned || existingUser.isDeleted) {
-      return res.json({
-        success: true,
-        message: "If an active account exists for this email, a password reset code has been sent.",
-        remainingSeconds: 60,
-      });
-    }
-
-    req.body.purpose = "forgot-password";
-    return sendOtp(req, res, next);
-  } catch (error) {
-    next(error);
-  }
-};
-
-export const resetPassword = async (req, res, next) => {
-  try {
-    const { email, otp, newPassword } = req.body;
-    const cleanEmail = asScalarString(email).toLowerCase().trim();
-    const cleanOtp = asScalarString(otp).trim();
-    const cleanPassword = asScalarString(newPassword);
-
-    if (!cleanEmail || !cleanOtp || !cleanPassword) {
-      return res.status(400).json({
-        success: false,
-        message: "Email, OTP, and new password are required.",
-      });
-    }
-    if (cleanPassword.length < 6 || cleanPassword.length > MAX_PASSWORD_LENGTH) {
-      return res.status(400).json({
-        success: false,
-        message: `New password must be between 6 and ${MAX_PASSWORD_LENGTH} characters.`,
-      });
-    }
-
-    const otpCheck = await verifyOtpAttempt({
-      email: cleanEmail,
-      otp: cleanOtp,
-      purposeFilter: { purpose: "forgot-password" },
-    });
-    if (!otpCheck.ok) {
-      return res.status(otpCheck.status).json(otpCheck.body);
-    }
-
-    const user = await User.findOne({ email: cleanEmail }).select("+tokenVersion");
-    if (!user) return res.status(404).json({ success: false, message: "User not found." });
-    if (user.isBanned || user.isDeleted) {
-      return res.status(403).json({
-        success: false,
-        message: `Account is suspended: ${user.banReason || "Violation"}`,
-      });
-    }
-
-    const claimedOtp = await claimOtpRecordAtomically(otpCheck.record._id);
-    if (!claimedOtp) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid or already used OTP.",
-      });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(cleanPassword, salt);
-    user.emailVerified = true;
-    user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
-    await user.save();
-
-    disconnectUserSockets(req, user._id);
-
-    await AuditLog.create({
-      userId: user._id.toString(),
-      userRole: user.role,
-      action: "PASSWORD_RESET",
-      ipAddress: getClientIp(req),
-      userAgent: req.headers["user-agent"] || "Unknown Device",
-      details: { userCode: user.userCode, email: user.email },
-    }).catch((err) => console.error("[AuditLog Error] resetPassword:", err.message));
-
-    return res.json({ success: true, message: "Password reset successful." });
   } catch (error) {
     next(error);
   }

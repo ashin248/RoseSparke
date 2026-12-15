@@ -247,7 +247,8 @@ async function runSuite() {
 
   const mongoUri = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/rosesparke_db";
   await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
-  console.log("Connected to MongoDB:", mongoUri);
+  const safeMongoLog = mongoUri.replace(/(mongodb(?:\+srv)?:\/\/[^:]+:)[^@]+(@)/i, "$1***$2");
+  console.log("Connected to MongoDB:", safeMongoLog);
 
   try {
     // ----------------------------------------------------
@@ -2158,14 +2159,22 @@ async function runSuite() {
         });
         assert(unauthReport.status === 401, "POST /api/auth/report rejects unauthenticated with 401");
 
-        // Login strips password hash from JSON response
-        const loginRes = await requestHttp("/api/auth/login", {
+        // Legacy password login is disabled (404) and /api/auth/me never leaks password hash
+        const legacyLoginRes = await requestHttp("/api/auth/login", {
           method: "POST",
           body: { email: testUserEmail, password: testUserPass },
         });
         assert(
-          loginRes.status === 200 && loginRes.json?.user && loginRes.json.user.password === undefined,
-          "POST /api/auth/login strips password hash from JSON response"
+          legacyLoginRes.status === 404 && authController.login === undefined,
+          "Legacy POST /api/auth/login is disabled (HTTP 404)"
+        );
+        const meRes = await requestHttp("/api/auth/me", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${userToken}` },
+        });
+        assert(
+          meRes.status === 200 && meRes.json?.user && meRes.json.user.password === undefined,
+          "GET /api/auth/me strips password hash from JSON response"
         );
 
         // Logout endpoints exist and clear cookies
@@ -2935,23 +2944,10 @@ async function runSuite() {
             "Socket start-session deducted 2 coins for Second 1 of video (per-second billing)"
           );
 
-          const restEndReq = createMockReqRes({
-            params: { hostId: String(raceHost._id) },
-            body: {
-              callId: raceCallId,
-              callerId: String(eliteUser._id),
-              callType: "video",
-              durationSeconds: 30,
-            },
-            user: { _id: eliteUser._id, id: String(eliteUser._id), role: "client" },
-          });
-          restEndReq.req.userRole = "client";
-          restEndReq.req.app = { get: () => raceIo };
-
-          // Fire socket call:end and REST recordCallEnd concurrently
+          // Fire concurrent caller + host socket call:end events to verify idempotent settlement
           await Promise.all([
             raceHandlers["call:end"]({ to: String(raceHost._id), callId: raceCallId }),
-            hostController.recordCallEnd(restEndReq.req, restEndReq.res, restEndReq.next),
+            raceHostHandlers["call:end"]({ to: String(eliteUser._id), callId: raceCallId }),
           ]);
 
           const raceTx = await CallTransaction.findOne({ callId: raceCallId });
@@ -2969,7 +2965,7 @@ async function runSuite() {
           );
           assert(
             eliteBalAfterRace === eliteBalAfterStart,
-            "Concurrent REST recordCallEnd did not double-deduct user coins"
+            "Concurrent call:end events did not double-deduct user coins"
           );
           assert(
             raceRewards.length === 0,
@@ -4382,18 +4378,14 @@ async function runSuite() {
           "Verification succeeds after requesting a fresh OTP"
         );
 
-        // resetPassword also enforces 5-attempt OTP lockout (and forgot-password OTP cannot be used on verifyOtp)
-        const forgotOtpReq = createMockReqRes({
-          body: { email: otpEmail },
-        });
-        await authController.forgotPassword(forgotOtpReq.req, forgotOtpReq.res, forgotOtpReq.next);
-        const resetOtpDoc = await OtpVerification.findOne({
+        // Legacy password reset endpoints are removed and verifyOtp rejects non-login/verification OTP purposes
+        await OtpVerification.create({
           email: otpEmail,
+          otp: "445566",
           purpose: "forgot-password",
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
           isVerified: false,
-        }).sort({ createdAt: -1 });
-        resetOtpDoc.otp = "445566";
-        await resetOtpDoc.save();
+        });
 
         const crossPurposeVerifyReq = createMockReqRes({
           body: { email: otpEmail, otp: "445566" },
@@ -4409,22 +4401,20 @@ async function runSuite() {
           "verifyOtp rejects forgot-password OTP (prevents cross-purpose login bypass)"
         );
 
-        const badResetOtp = "222222";
-        for (let attempt = 1; attempt <= 4; attempt++) {
-          const rReq = createMockReqRes({
-            body: { email: otpEmail, otp: badResetOtp, newPassword: "StrongNewPassword1" },
-          });
-          await authController.resetPassword(rReq.req, rReq.res, rReq.next);
-          assert(rReq.res.getStatusCode() === 400, `resetPassword wrong attempt ${attempt}/5 returns 400`);
-        }
-        const fifthResetReq = createMockReqRes({
-          body: { email: otpEmail, otp: badResetOtp, newPassword: "StrongNewPassword1" },
+        const removedForgotRes = await requestHttpT14("/api/auth/forgot-password", {
+          method: "POST",
+          body: { email: otpEmail },
         });
-        await authController.resetPassword(fifthResetReq.req, fifthResetReq.res, fifthResetReq.next);
+        const removedResetRes = await requestHttpT14("/api/auth/reset-password", {
+          method: "POST",
+          body: { email: otpEmail, otp: "445566", newPassword: "StrongNewPassword1" },
+        });
         assert(
-          fifthResetReq.res.getStatusCode() === 429 &&
-            fifthResetReq.res.getResponse()?.code === "OTP_MAX_ATTEMPTS",
-          "resetPassword locks OTP after 5 wrong attempts with HTTP 429 OTP_MAX_ATTEMPTS"
+          removedForgotRes.status === 404 &&
+            removedResetRes.status === 404 &&
+            authController.forgotPassword === undefined &&
+            authController.resetPassword === undefined,
+          "Legacy forgotPassword/resetPassword controllers and routes are permanently removed (HTTP 404)"
         );
 
         // 14c. browserQuickConnect completely removed in all environments (returns HTTP 404)
@@ -5245,449 +5235,52 @@ async function runSuite() {
     }
 
     // ----------------------------------------------------
-    // TEST 16: REST recordCallEnd Ownership, Anti-Forgery & Anti-Duration-Tampering
+    // TEST 16: Disabled Legacy Host REST Endpoints Regression
     // ----------------------------------------------------
-    console.log("\n[TEST 16] REST recordCallEnd Ownership, Anti-Forgery & Anti-Duration-Tampering");
+    console.log("\n[TEST 16] Disabled Legacy Host REST Endpoints Regression");
     {
-      const savedLedger16 = await PlatformLedger.findOne({ key: "main" }).lean();
-      const ts16 = Date.now();
-      const createdCallIds16 = [];
-      const createdUserIds16 = [];
-      const createdHostIds16 = [];
-
       const httpServerT16 = http.createServer(app);
       await new Promise((resolve) => httpServerT16.listen(0, "127.0.0.1", resolve));
       const portT16 = httpServerT16.address().port;
-
       const requestHttpT16 = (reqPath, { method = "POST", headers = {}, body = null } = {}) =>
         new Promise((resolve, reject) => {
-          const payload =
-            body !== null ? (typeof body === "string" ? body : JSON.stringify(body)) : null;
+          const payload = body !== null ? JSON.stringify(body) : null;
           const reqHeaders = { ...headers };
           if (payload) {
-            reqHeaders["Content-Type"] = reqHeaders["Content-Type"] || "application/json";
+            reqHeaders["Content-Type"] = "application/json";
             reqHeaders["Content-Length"] = Buffer.byteLength(payload);
           }
           const req = http.request(
             { hostname: "127.0.0.1", port: portT16, path: reqPath, method, headers: reqHeaders },
             (res) => {
               let data = "";
-              res.on("data", (chunk) => {
-                data += chunk;
-              });
-              res.on("end", () => {
-                let parsed = null;
-                try {
-                  parsed = JSON.parse(data);
-                } catch {
-                  parsed = data;
-                }
-                resolve({ status: res.statusCode, headers: res.headers, raw: data, json: parsed });
-              });
+              res.on("data", (chunk) => { data += chunk; });
+              res.on("end", () => resolve({ status: res.statusCode, raw: data }));
             }
           );
           req.on("error", reject);
           if (payload) req.write(payload);
           req.end();
         });
-
       try {
-        await resetAllRateLimiters();
-
-        const clientA16 = await User.create({
-          name: "REST AntiCheat Client A",
-          nickname: `RestClientA_${ts16}`,
-          email: `rest_ac_a_${ts16}@example.com`,
-          role: "client",
-          coinBalance: 500,
-          walletNetValueINR: 80,
+        const sampleHostId = new mongoose.Types.ObjectId().toString();
+        const callEndRes = await requestHttpT16(`/api/hosts/${sampleHostId}/call-end`, {
+          method: "POST",
+          body: { callId: "legacy_probe", durationSeconds: 60 },
         });
-        const victimB16 = await User.create({
-          name: "REST AntiCheat Victim B",
-          nickname: `RestVictimB_${ts16}`,
-          email: `rest_ac_b_${ts16}@example.com`,
-          role: "client",
-          coinBalance: 500,
-          walletNetValueINR: 80,
-        });
-        createdUserIds16.push(clientA16._id, victimB16._id);
-
-        const hostA16 = await Host.create({
-          name: "REST AntiCheat Host A",
-          phone: `+9181${String(ts16).slice(-8)}`,
-          pin: "1234",
-          status: "active",
-          isOnline: true,
-          online: true,
-          isBusy: false,
-          earningsTotal: 0,
-          earningsPending: 0,
-        });
-        const hostB16 = await Host.create({
-          name: "REST AntiCheat Host B",
-          phone: `+9182${String(ts16).slice(-8)}`,
-          pin: "5678",
-          status: "active",
-          isOnline: true,
-          online: true,
-          isBusy: false,
-          earningsTotal: 0,
-          earningsPending: 0,
-        });
-        createdHostIds16.push(hostA16._id, hostB16._id);
-
-        const clientAToken16 = generateToken({
-          id: clientA16._id,
-          email: clientA16.email,
-          role: "client",
-        });
-        const hostAToken16 = generateToken({
-          id: hostA16._id,
-          role: "host",
-          phone: hostA16.phone,
-        });
-        const hostBToken16 = generateToken({
-          id: hostB16._id,
-          role: "host",
-          phone: hostB16.phone,
-        });
-
-        // 16.1 Unauthenticated POST /api/hosts/:hostId/call-end returns HTTP 401 (auth runs before limiter)
-        const unauthRes16 = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          body: { callId: `call_unauth_${ts16}`, durationSeconds: 60 },
+        const getHostRes = await requestHttpT16(`/api/hosts/${sampleHostId}`, {
+          method: "GET",
         });
         assert(
-          unauthRes16.status === 401,
-          "Unauthenticated POST /api/hosts/:hostId/call-end returns HTTP 401"
+          callEndRes.status === 404 && hostController.recordCallEnd === undefined,
+          "Legacy POST /api/hosts/:hostId/call-end and recordCallEnd are permanently removed (HTTP 404)"
         );
-
-        // 16.2 Authenticated Client A passing Victim Client B's callerId returns HTTP 403 FORBIDDEN_CALLER_MISMATCH
-        const forgedCallerCallId = `call_forged_caller_${ts16}`;
-        createdCallIds16.push(forgedCallerCallId);
-        const spoofCallerRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: {
-            callId: forgedCallerCallId,
-            callerId: String(victimB16._id),
-            callType: "video",
-            durationSeconds: 300,
-          },
-        });
-        const victimBAfterSpoof16 = await User.findById(victimB16._id);
-        const hostAAfterSpoof16 = await Host.findById(hostA16._id);
         assert(
-          spoofCallerRes.status === 403 &&
-            spoofCallerRes.json?.code === "FORBIDDEN_CALLER_MISMATCH" &&
-            victimBAfterSpoof16.coinBalance === 500 &&
-            hostAAfterSpoof16.earningsPending === 0,
-          "Client A passing Victim B's callerId returns 403 FORBIDDEN_CALLER_MISMATCH with Victim B & Host untouched"
-        );
-
-        // 16.3 Authenticated Client A passing a forged/non-existent callId returns HTTP 404 CALL_SESSION_NOT_FOUND
-        const forgedCallId = `call_nonexistent_${ts16}`;
-        createdCallIds16.push(forgedCallId);
-        const missingCallRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: {
-            callId: forgedCallId,
-            callType: "video",
-            durationSeconds: 600,
-          },
-        });
-        const clientAAfterForged = await User.findById(clientA16._id);
-        const hostAAfterForged = await Host.findById(hostA16._id);
-        const forgedTxInDb = await CallTransaction.findOne({ callId: forgedCallId });
-        const forgedRewardsInDb = await Reward.find({ callId: forgedCallId });
-        assert(
-          missingCallRes.status === 404 &&
-            missingCallRes.json?.code === "CALL_SESSION_NOT_FOUND" &&
-            clientAAfterForged.coinBalance === 500 &&
-            hostAAfterForged.earningsPending === 0 &&
-            !forgedTxInDb &&
-            forgedRewardsInDb.length === 0,
-          "Forged/non-existent callId returns 404 CALL_SESSION_NOT_FOUND with 0 coins, 0 earnings, 0 CallTransaction/Reward created"
-        );
-
-        // Missing callId returns HTTP 400
-        const blankCallIdRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: { callType: "video", durationSeconds: 60 },
-        });
-        assert(
-          blankCallIdRes.status === 400 && blankCallIdRes.json?.code === "MISSING_CALL_ID",
-          "Missing callId from non-admin returns HTTP 400 MISSING_CALL_ID"
-        );
-
-        // 16.4 Authenticated Client A passing an existing callId owned by Victim Client B returns HTTP 403
-        const victimSessionCallId = `call_victim_owned_${ts16}`;
-        createdCallIds16.push(victimSessionCallId);
-        await CallTransaction.create({
-          callId: victimSessionCallId,
-          callerId: String(victimB16._id),
-          callerName: victimB16.nickname,
-          hostId: String(hostA16._id),
-          hostName: hostA16.name,
-          callType: "video",
-          durationSeconds: 20,
-          billedMinutes: 1,
-          coinsDeducted: 90,
-          netBilledRupees: 14.4,
-          totalBilledRupees: 14.4,
-          isSettled: false,
-          status: "in-progress",
-          startTime: new Date(Date.now() - 20 * 1000),
-        });
-
-        const crossUserCallEndRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: {
-            callId: victimSessionCallId,
-            callType: "video",
-            durationSeconds: 20,
-          },
-        });
-        const victimTxAfterCross = await CallTransaction.findOne({ callId: victimSessionCallId });
-        assert(
-          crossUserCallEndRes.status === 403 &&
-            crossUserCallEndRes.json?.code === "FORBIDDEN_CALLER_MISMATCH" &&
-            victimTxAfterCross.isSettled === false,
-          "Client A passing Victim B's active callId returns 403 FORBIDDEN_CALLER_MISMATCH without settling"
-        );
-
-        // Also block snooping on Victim B's already-settled call
-        const victimSettledCallId = `call_victim_settled_${ts16}`;
-        createdCallIds16.push(victimSettledCallId);
-        await CallTransaction.create({
-          callId: victimSettledCallId,
-          callerId: String(victimB16._id),
-          callerName: victimB16.nickname,
-          hostId: String(hostA16._id),
-          hostName: hostA16.name,
-          callType: "audio",
-          durationSeconds: 45,
-          billedMinutes: 1,
-          coinsDeducted: 50,
-          netBilledRupees: 8,
-          totalBilledRupees: 8,
-          hostEarningsRupees: 5.6,
-          isSettled: true,
-          status: "completed",
-        });
-        const snoopSettledRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: { callId: victimSettledCallId, durationSeconds: 45 },
-        });
-        assert(
-          snoopSettledRes.status === 403 &&
-            snoopSettledRes.json?.code === "FORBIDDEN_CALLER_MISMATCH" &&
-            !snoopSettledRes.json?.transaction,
-          "Client A cannot read Victim B's already-settled CallTransaction (returns 403)"
-        );
-
-        // 16.5 Authenticated Client A passing their own real callId with WRONG :hostId returns HTTP 403 FORBIDDEN_HOST_MISMATCH
-        const realClientACallId = `call_real_1min_${ts16}`;
-        createdCallIds16.push(realClientACallId);
-        const min1Ded = await deductUserCoinsAndNetValue(clientA16._id, 90, {
-          allowPartial: false,
-        });
-        assert(
-          min1Ded.ok && min1Ded.coinsDeducted === 90 && min1Ded.currentBalance === 410,
-          "Pre-started server 1-minute video call deducted 90 coins from Client A (500 -> 410)"
-        );
-        const min1Split = calculateNetAmountSplit(min1Ded.netSpentINR);
-        await CallTransaction.create({
-          callId: realClientACallId,
-          callerId: String(clientA16._id),
-          callerName: clientA16.nickname,
-          hostId: String(hostA16._id),
-          hostName: hostA16.name,
-          callType: "video",
-          durationSeconds: 1,
-          billedMinutes: 1,
-          coinsDeducted: min1Ded.coinsDeducted,
-          netBilledRupees: min1Split.netSpentINR,
-          totalBilledRupees: min1Split.netSpentINR,
-          hostEarningsRupees: min1Split.hostEarningsRupees,
-          adminCommissionRupees: min1Split.adminCommissionRupees,
-          rewardsRupees: min1Split.rewardsRupees,
-          isSettled: false,
-          status: "in-progress",
-          startTime: new Date(Date.now() - 10 * 1000),
-        });
-        await Host.findByIdAndUpdate(hostA16._id, {
-          $set: { isBusy: true, currentCallWith: String(clientA16._id) },
-        });
-
-        const wrongHostClientRes = await requestHttpT16(`/api/hosts/${hostB16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: {
-            callId: realClientACallId,
-            callerId: String(clientA16._id),
-            callType: "video",
-            durationSeconds: 10,
-          },
-        });
-        assert(
-          wrongHostClientRes.status === 403 &&
-            wrongHostClientRes.json?.code === "FORBIDDEN_HOST_MISMATCH",
-          "Client A passing real callId with WRONG :hostId returns 403 FORBIDDEN_HOST_MISMATCH"
-        );
-
-        // Host B also cannot settle Host A's call
-        const wrongHostAuthRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${hostBToken16}` },
-          body: {
-            callId: realClientACallId,
-            callType: "video",
-            durationSeconds: 10,
-          },
-        });
-        assert(
-          wrongHostAuthRes.status === 403 &&
-            wrongHostAuthRes.json?.code === "FORBIDDEN_HOST_MISMATCH",
-          "Host B trying to settle Host A's call returns 403 FORBIDDEN_HOST_MISMATCH"
-        );
-
-        // 16.6 Tampered durationSeconds: 36000 on real 1-minute server-started CallTransaction settles strictly for 1 minute (90 coins)
-        const tamperedDurationRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: {
-            callId: realClientACallId,
-            callerId: String(clientA16._id),
-            callType: "video",
-            durationSeconds: 36000,
-          },
-        });
-        const clientAAfterTamper = await User.findById(clientA16._id);
-        const hostAAfterTamper = await Host.findById(hostA16._id);
-        const settledTx16 = await CallTransaction.findOne({ callId: realClientACallId });
-
-        assert(
-          tamperedDurationRes.status === 200 &&
-            tamperedDurationRes.json?.success === true &&
-            settledTx16?.isSettled === true &&
-            settledTx16?.billedSeconds <= 20 &&
-            settledTx16?.coinsDeducted === 90 &&
-            settledTx16?.durationSeconds <= 20 &&
-            clientAAfterTamper.coinBalance === 410 &&
-            hostAAfterTamper.earningsPending === min1Split.hostEarningsRupees &&
-            hostAAfterTamper.isBusy === false,
-          `Tampered durationSeconds=36000 clamped to server wall time (<=20s, coins=90, duration=${settledTx16?.durationSeconds}s, hostEarnings=${hostAAfterTamper.earningsPending})`
-        );
-
-        // Legitimate owner replaying settled callId gets idempotent alreadySettled: true
-        const idempotentReplayRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: {
-            callId: realClientACallId,
-            callType: "video",
-            durationSeconds: 36000,
-          },
-        });
-        const hostAAfterReplay16 = await Host.findById(hostA16._id);
-        assert(
-          idempotentReplayRes.status === 200 &&
-            idempotentReplayRes.json?.alreadySettled === true &&
-            hostAAfterReplay16.earningsPending === min1Split.hostEarningsRupees,
-          "Owner replaying settled callId receives alreadySettled: true without double-crediting Host"
-        );
-
-        // 16.7 Host A settling their own real call cannot spoof callerId to Victim B or inflate durationSeconds
-        const hostOwnCallId = `call_host_own_${ts16}`;
-        createdCallIds16.push(hostOwnCallId);
-        const hostOwnMin1 = await deductUserCoinsAndNetValue(clientA16._id, 50, {
-          allowPartial: false,
-        });
-        const hostOwnSplit = calculateNetAmountSplit(hostOwnMin1.netSpentINR);
-        await CallTransaction.create({
-          callId: hostOwnCallId,
-          callerId: String(clientA16._id),
-          callerName: clientA16.nickname,
-          hostId: String(hostA16._id),
-          hostName: hostA16.name,
-          callType: "audio",
-          durationSeconds: 1,
-          billedMinutes: 1,
-          coinsDeducted: hostOwnMin1.coinsDeducted,
-          netBilledRupees: hostOwnSplit.netSpentINR,
-          totalBilledRupees: hostOwnSplit.netSpentINR,
-          hostEarningsRupees: hostOwnSplit.hostEarningsRupees,
-          adminCommissionRupees: hostOwnSplit.adminCommissionRupees,
-          rewardsRupees: hostOwnSplit.rewardsRupees,
-          isSettled: false,
-          status: "in-progress",
-          startTime: new Date(Date.now() - 12 * 1000),
-        });
-        const hostOwnSettleRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${hostAToken16}` },
-          body: {
-            callId: hostOwnCallId,
-            callerId: String(victimB16._id),
-            callType: "video",
-            durationSeconds: 36000,
-          },
-        });
-        const hostOwnTx = await CallTransaction.findOne({ callId: hostOwnCallId });
-        const victimBAfterHostOwn = await User.findById(victimB16._id);
-        const clientAAfterHostOwn = await User.findById(clientA16._id);
-        assert(
-          hostOwnSettleRes.status === 200 &&
-            hostOwnTx?.isSettled === true &&
-            hostOwnTx?.callerId === String(clientA16._id) &&
-            hostOwnTx?.callType === "audio" &&
-            hostOwnTx?.billedSeconds <= 20 &&
-            hostOwnTx?.coinsDeducted === 50 &&
-            hostOwnTx?.durationSeconds <= 20 &&
-            victimBAfterHostOwn.coinBalance === 500 &&
-            clientAAfterHostOwn.coinBalance === 360,
-          "Host A settling own call binds callerId/callType/duration to server CallTransaction without charging Victim B or inflating seconds"
-        );
-
-        // 16.8 financialActionLimiter enforces 429 on authenticated spam while unauthenticated still returns 401
-        await resetAllRateLimiters();
-        for (let i = 0; i < 25; i++) {
-          const rSpam = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-            headers: { Authorization: `Bearer ${clientAToken16}` },
-            body: { callId: realClientACallId, durationSeconds: 10 },
-          });
-          assert(rSpam.status === 200, `Authenticated call-end ${i + 1}/25 allowed by financialActionLimiter`);
-        }
-        const rateLimitedCallEndRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          headers: { Authorization: `Bearer ${clientAToken16}` },
-          body: { callId: realClientACallId, durationSeconds: 10 },
-        });
-        const unauthAfterRateLimitRes = await requestHttpT16(`/api/hosts/${hostA16._id}/call-end`, {
-          body: { callId: realClientACallId, durationSeconds: 10 },
-        });
-        assert(
-          rateLimitedCallEndRes.status === 429 &&
-            rateLimitedCallEndRes.json?.code === "RATE_LIMITED" &&
-            unauthAfterRateLimitRes.status === 401,
-          "POST /api/hosts/:hostId/call-end rate-limits authenticated spam with 429 while unauthenticated stays 401"
+          getHostRes.status === 404 && hostController.getHost === undefined,
+          "Legacy GET /api/hosts/:hostId and getHost are permanently removed (HTTP 404)"
         );
       } finally {
-        await resetAllRateLimiters();
         await new Promise((resolve) => httpServerT16.close(resolve));
-        if (createdCallIds16.length > 0) {
-          await Reward.deleteMany({ callId: { $in: createdCallIds16 } });
-          await CallTransaction.deleteMany({ callId: { $in: createdCallIds16 } });
-        }
-        if (createdHostIds16.length > 0) {
-          await Host.deleteMany({ _id: { $in: createdHostIds16 } });
-        }
-        if (createdUserIds16.length > 0) {
-          await User.deleteMany({ _id: { $in: createdUserIds16 } });
-        }
-        if (savedLedger16) {
-          const { _id, __v, createdAt, updatedAt, ...ledgerFields16 } = savedLedger16;
-          await PlatformLedger.findOneAndUpdate(
-            { key: "main" },
-            { $set: ledgerFields16 },
-            { upsert: true }
-          );
-        } else {
-          await PlatformLedger.deleteOne({ key: "main" });
-        }
       }
     }
 
@@ -5806,16 +5399,15 @@ async function runSuite() {
         });
         createdHostIds17.push(secHostA._id, secHostB._id, secHostC._id);
 
-        // 17.1 Public /api/hosts & /api/hosts/:id PII stripping vs authenticated dashboard masking
+        // 17.1 Public /api/hosts PII stripping & disabled GET /api/hosts/:id vs authenticated dashboard masking
         const pubHostsRes = await requestHttpT17("/api/hosts");
         const pubEntry = pubHostsRes.json?.hosts?.find(
           (h) => String(h.id || h._id) === String(secHostA._id)
         );
         const pubSingleRes = await requestHttpT17(`/api/hosts/${secHostA._id}`);
-        const pubSingle = pubSingleRes.json?.host;
         assert(
           pubHostsRes.status === 200 &&
-            pubSingleRes.status === 200 &&
+            pubSingleRes.status === 404 &&
             pubEntry?.phone === undefined &&
             pubEntry?.upiId === undefined &&
             pubEntry?.bankDetails === undefined &&
@@ -5823,12 +5415,8 @@ async function runSuite() {
             pubEntry?.earningsPending === undefined &&
             pubEntry?.walletBalance === undefined &&
             pubEntry?.blockedUserIds === undefined &&
-            pubEntry?.tokenVersion === undefined &&
-            pubSingle?.phone === undefined &&
-            pubSingle?.upiId === undefined &&
-            pubSingle?.bankDetails === undefined &&
-            pubSingle?.earningsTotal === undefined,
-          "Public GET /api/hosts and GET /api/hosts/:hostId strip phone, UPI, bankDetails, and earnings"
+            pubEntry?.tokenVersion === undefined,
+          "Public GET /api/hosts strips phone, UPI, bankDetails, and earnings while legacy GET /api/hosts/:hostId returns 404"
         );
 
         const cspHeader17 = String(pubHostsRes.headers?.["content-security-policy"] || "");
@@ -5974,44 +5562,18 @@ async function runSuite() {
           "Admin invite revoke/delete APIs invalidate tokens permanently and hide deleted rows"
         );
 
-        // 17.3 Account Pre-Hijacking Prevention (/register requires OTP + verifyOtp clears unverified password)
+        // 17.3 Legacy Password Routes Disabled & verifyOtp Clears Any Pre-Set Password
         const preHijackEmail = `sec_reg_${ts17}@example.com`;
         createdEmails17.push(preHijackEmail);
 
-        const noOtpRegRes = await requestHttpT17("/api/auth/register", {
+        const removedRegRes = await requestHttpT17("/api/auth/register", {
           method: "POST",
           headers: { "X-Forwarded-For": "203.0.113.99" },
           body: { email: preHijackEmail, password: "Password123!", nickname: "RegUser" },
         });
         assert(
-          noOtpRegRes.status === 400 && noOtpRegRes.json?.code === "OTP_REQUIRED",
-          "POST /api/auth/register rejects unverified signup without OTP (HTTP 400 OTP_REQUIRED)"
-        );
-
-        await OtpVerification.create({
-          email: preHijackEmail,
-          otp: "654321",
-          purpose: "verification",
-          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
-          isVerified: false,
-        });
-        const validRegRes = await requestHttpT17("/api/auth/register", {
-          method: "POST",
-          headers: { "X-Forwarded-For": "203.0.113.99" },
-          body: {
-            email: preHijackEmail,
-            password: "Password123!",
-            otp: "654321",
-            nickname: "VerifiedRegUser",
-            is18PlusVerified: true,
-            termsAccepted: true,
-          },
-        });
-        if (validRegRes.json?.user?.id) createdUserIds17.push(validRegRes.json.user.id);
-        assert(
-          validRegRes.status === 201 &&
-            validRegRes.json?.user?.signupIpAddress !== "203.0.113.99",
-          "POST /api/auth/register succeeds with verification OTP and ignores spoofed X-Forwarded-For IP"
+          removedRegRes.status === 404 && authController.register === undefined,
+          "Legacy POST /api/auth/register is permanently removed (HTTP 404)"
         );
 
         const legacyUnverifiedEmail = `sec_legacy_${ts17}@example.com`;
@@ -6036,13 +5598,16 @@ async function runSuite() {
           method: "POST",
           body: { email: legacyUnverifiedEmail, otp: "112233", purpose: "login" },
         });
-        const attackerPostClaimLogin = await requestHttpT17("/api/auth/login", {
+        const refreshedLegacyUser = await User.findById(legacyUser._id).select("+password").lean();
+        const removedLoginRes17 = await requestHttpT17("/api/auth/login", {
           method: "POST",
           body: { email: legacyUnverifiedEmail, password: "AttackerPass99" },
         });
         assert(
-          otpClaimRes.status === 200 && attackerPostClaimLogin.status === 400,
-          "Claiming an unverified account via verify-otp clears any pre-set password"
+          otpClaimRes.status === 200 &&
+            !refreshedLegacyUser?.password &&
+            removedLoginRes17.status === 404,
+          "Claiming an unverified account via verify-otp clears any pre-set password and legacy /login returns 404"
         );
 
         // 17.4 Host Moderation Block Verification & 3-Strike Auto-Ban + Avatar XSS Guard
@@ -6301,24 +5866,17 @@ async function runSuite() {
         );
 
         // 17.6 tokenVersion session revocation across User, Host & Admin + prod error masking + grievance limiter
-        await OtpVerification.create({
-          email: preHijackEmail,
-          otp: "998877",
-          purpose: "forgot-password",
-          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
-          isVerified: false,
-        });
-        const preResetToken = validRegRes.json?.token;
-        await requestHttpT17("/api/auth/reset-password", {
+        const preLogoutUserToken = otpClaimRes.json?.token;
+        await requestHttpT17("/api/auth/logout", {
           method: "POST",
-          body: { email: preHijackEmail, otp: "998877", newPassword: "NewStrongPassword!1" },
+          headers: { Authorization: `Bearer ${preLogoutUserToken}` },
         });
-        const postResetMeRes = await requestHttpT17("/api/auth/me", {
-          headers: { Authorization: `Bearer ${preResetToken}` },
+        const postLogoutMeRes = await requestHttpT17("/api/auth/me", {
+          headers: { Authorization: `Bearer ${preLogoutUserToken}` },
         });
         assert(
-          postResetMeRes.status === 401,
-          "Password reset increments User tokenVersion and revokes existing JWT tokens"
+          postLogoutMeRes.status === 401,
+          "User logout increments User tokenVersion and revokes existing JWT tokens"
         );
 
         await requestHttpT17(`/api/hosts/${secHostA._id}`, {
@@ -9334,7 +8892,7 @@ async function runSuite() {
           `Audio 5-coin call stays active through 5s (${stillActiveAt5s}) and completes exact 6th second (billedSeconds=${sixSecTx?.billedSeconds}, coins=${sixSecTx?.coinsDeducted})`
         );
 
-        // 22.9d REST recordCallEnd fixes billedSeconds truncation & immediately stops active socket timer
+        // 22.9d Legacy REST /call-end stays disabled (404) and Socket.IO call:end settles & stops active socket timer
         const restEndUser22 = await User.create({
           email: `restend_u_${ts22}@example.com`,
           nickname: `RestE${String(ts22).slice(-4)}`,
@@ -9365,12 +8923,7 @@ async function runSuite() {
           callId: restCallId,
           callType: "video",
         });
-        // Backdate CallTransaction.startTime by 12s while preLockDoc.billedSeconds is still 1
-        await CallTransaction.updateOne(
-          { callId: restCallId },
-          { $set: { startTime: new Date(Date.now() - 12000), billedSeconds: 1 } }
-        );
-        const restEndRes = await requestHttpT22(`/api/hosts/${callHost22._id}/call-end`, {
+        const disabledRestEndRes = await requestHttpT22(`/api/hosts/${callHost22._id}/call-end`, {
           method: "POST",
           headers: { Authorization: `Bearer ${restEndTok22}` },
           body: {
@@ -9381,12 +8934,16 @@ async function runSuite() {
             durationSeconds: 12,
           },
         });
-        const restTx = await CallTransaction.findOne({ callId: restCallId });
+        await restEndSock22.handlers["call:end"]({
+          to: String(callHost22._id),
+          callId: restCallId,
+        });
+        const settledEndTx = await CallTransaction.findOne({ callId: restCallId });
         assert(
-          restEndRes.status === 200 &&
-            restTx?.billedSeconds >= 12 &&
+          disabledRestEndRes.status === 404 &&
+            settledEndTx?.isSettled === true &&
             signaling22.activeCallSessions.has(restCallId) === false,
-          `REST recordCallEnd sets full billedSeconds (${restTx?.billedSeconds} >= 12) and immediately stops active socket timer`
+          "Disabled REST /call-end returns 404 while Socket.IO call:end settles and stops active socket timer"
         );
       } finally {
         global.fetch = originalFetch22;

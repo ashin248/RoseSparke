@@ -156,17 +156,19 @@ export default function ContactPage() {
                 </div>
               </div>
 
-              <div className="flex items-start gap-2.5">
-                <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-gray-400 block text-[11px]">
-                    Registered Indian Physical Address
-                  </span>
-                  <span className="text-gray-200 leading-relaxed">
-                    {COMPLIANCE_INFO.grievanceOfficer.address}
-                  </span>
+              {COMPLIANCE_INFO.grievanceOfficer.address && (
+                <div className="flex items-start gap-2.5">
+                  <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-gray-400 block text-[11px]">
+                      Registered Indian Physical Address
+                    </span>
+                    <span className="text-gray-200 leading-relaxed">
+                      {COMPLIANCE_INFO.grievanceOfficer.address}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
 
@@ -188,15 +190,17 @@ export default function ContactPage() {
                 </div>
               </div>
 
-              <div className="flex items-start gap-2.5">
-                <Phone className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-gray-400 block text-[11px]">Contact Phone</span>
-                  <span className="font-mono font-semibold text-white">
-                    {COMPLIANCE_INFO.grievanceOfficer.phone}
-                  </span>
+              {COMPLIANCE_INFO.grievanceOfficer.phone && (
+                <div className="flex items-start gap-2.5">
+                  <Phone className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-gray-400 block text-[11px]">Contact Phone</span>
+                    <span className="font-mono font-semibold text-white">
+                      {COMPLIANCE_INFO.grievanceOfficer.phone}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="flex items-start gap-2.5">
                 <Mail className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />

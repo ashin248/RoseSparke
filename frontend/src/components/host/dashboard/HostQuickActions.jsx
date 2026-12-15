@@ -3,7 +3,7 @@
  *
  * Features:
  * - Available wallet balance
- * - Instant withdrawal / transfer action (min ₹300, 0% fee)
+ * - Instant withdrawal / transfer action (server-configured minimum, 0% fee)
  * - Linked payout method
  * - Security PIN management
  * - Active payout request & recent transfer history

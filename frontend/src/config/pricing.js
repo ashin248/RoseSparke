@@ -43,8 +43,8 @@ export const callPricing = {
   providerPercentage: 0,
   platformPercentage: 0,
   rewardsPercentage: 0,
-  rewardHostPercentage: 60,
-  rewardAdminPercentage: 40,
+  rewardHostPercentage: 0,
+  rewardAdminPercentage: 0,
   cashfreePercentage: 0,
   cashfreeFeePercentage: 0,
 };
@@ -94,30 +94,19 @@ export function convertCoinsToINR(coins, customPricing = callPricing) {
   return round2(c * ratio);
 }
 
-export function convertINRToCoins(inr, customPricing = callPricing) {
-  const r = Number(inr) || 0;
-  const ratio = Number(customPricing?.rupeeToCoinRatio ?? callPricing.rupeeToCoinRatio) || 0;
-  return Math.round(r * ratio);
-}
-
 function isVideoCallType(callType) {
   const normalized = String(callType || "").trim().toLowerCase();
   return normalized === "video" || normalized === "videocall";
 }
 
-export function getCallCoinsForMinute(callType = "voice", _minuteIndex = 1, customPricing = callPricing) {
+function getCallCoinsForMinute(callType = "voice", _minuteIndex = 1, customPricing = callPricing) {
   const pricing = customPricing || callPricing;
   return isVideoCallType(callType)
     ? Number(pricing.videoCoinsPerMinute) || 0
     : Number(pricing.audioCoinsPerMinute) || 0;
 }
 
-export function getCallCoinsPerSecond(callType = "voice", customRate = null, customPricing = callPricing) {
-  const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1, customPricing);
-  return ratePerMin > 0 ? ratePerMin / 60 : 0;
-}
-
-export function getCallCoinsForSeconds(
+function getCallCoinsForSeconds(
   callType = "voice",
   durationSeconds = 0,
   customRate = null,
@@ -130,7 +119,7 @@ export function getCallCoinsForSeconds(
   return Math.max(1, Math.ceil((secs * ratePerMin) / 60));
 }
 
-export function getMinCoinsToStartCall(callType = "voice", customRate = null, customPricing = callPricing) {
+function getMinCoinsToStartCall(callType = "voice", customRate = null, customPricing = callPricing) {
   const pricing = customPricing || callPricing;
   const isVideo = isVideoCallType(callType);
   if (customRate == null) {
@@ -146,7 +135,7 @@ export function getMinCoinsToStartCall(callType = "voice", customRate = null, cu
   return Math.max(1, Math.ceil(ratePerMin / 60));
 }
 
-export function getMaxSecondsForCoins(
+function getMaxSecondsForCoins(
   coinBalance = 0,
   callType = "voice",
   customRate = null,
@@ -156,45 +145,6 @@ export function getMaxSecondsForCoins(
   const ratePerMin = customRate ?? getCallCoinsForMinute(callType, 1, customPricing);
   if (coins <= 0 || ratePerMin <= 0) return 0;
   return Math.floor((coins * 60) / ratePerMin);
-}
-
-export function getMinuteBilling(callType = "voice", _minuteIndex = 1, customPricing = callPricing) {
-  const pricing = customPricing || callPricing;
-  const isVideo = isVideoCallType(callType);
-  const coins = isVideo
-    ? Number(pricing.videoCoinsPerMinute) || 0
-    : Number(pricing.audioCoinsPerMinute) || 0;
-  const inrValue = round2(
-    isVideo ? Number(pricing.videoCustomerPerMinute) || 0 : Number(pricing.audioCustomerPerMinute) || 0
-  );
-  const cashfreeFee = round2(
-    isVideo ? Number(pricing.videoCashfreePerMinute) || 0 : Number(pricing.audioCashfreePerMinute) || 0
-  );
-  const netValue = round2(Math.max(0, inrValue - cashfreeFee));
-  const hostEarnings = round2(
-    isVideo ? Number(pricing.videoHostPerMinute) || 0 : Number(pricing.audioHostPerMinute) || 0
-  );
-  const rewardFund = round2(
-    isVideo ? Number(pricing.videoRewardFundPerMinute) || 0 : Number(pricing.audioRewardFundPerMinute) || 0
-  );
-  const platformEarnings = round2(Math.max(0, netValue - hostEarnings - rewardFund));
-
-  return {
-    coins,
-    inrValue,
-    netValue,
-    hostEarnings,
-    providerAmount: hostEarnings,
-    platformEarnings,
-    adminCommission: platformEarnings,
-    rewardFund,
-    rewardsEarnings: rewardFund,
-    rewardsAmount: rewardFund,
-    rewardFundAmount: rewardFund,
-    cashfreeFee,
-    cashfreeFeeAmount: cashfreeFee,
-    cashfreeEarnings: cashfreeFee,
-  };
 }
 
 export function calculateCallBilling({
@@ -308,13 +258,6 @@ export default {
   callPricing,
   applyServerPricingConfig,
   convertCoinsToINR,
-  convertINRToCoins,
-  getCallCoinsForMinute,
-  getCallCoinsPerSecond,
-  getCallCoinsForSeconds,
-  getMinCoinsToStartCall,
-  getMaxSecondsForCoins,
-  getMinuteBilling,
   calculateCallBilling,
   canStartCall,
 };

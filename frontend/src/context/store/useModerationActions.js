@@ -27,8 +27,6 @@ export function useModerationActions({
   hosts,
   setHosts,
   setCurrentHost,
-  bannedUsers,
-  setBannedUsers,
   reportedUsers,
   setReportedUsers,
   adminSession,
@@ -39,6 +37,7 @@ export function useModerationActions({
   activeCallEvent,
   releaseCallLock,
 }) {
+  const [bannedUsers, setBannedUsers] = useState([]);
   const [isAdminAuthLoading, setIsAdminAuthLoading] = useState(true);
   const adminAuthSeqRef = useRef(0);
 

@@ -11,17 +11,6 @@ const TOKEN_KEY = "rosesparke_auth_token";
 
 // Local storage helper for caller token
 export const tokenStorage = {
-  isAvailable: () => {
-    try {
-      if (typeof localStorage === "undefined") return false;
-      const probeKey = "__rosesparke_storage_probe__";
-      localStorage.setItem(probeKey, "1");
-      localStorage.removeItem(probeKey);
-      return true;
-    } catch {
-      return false;
-    }
-  },
   get: () => {
     try {
       return localStorage.getItem(TOKEN_KEY);

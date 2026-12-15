@@ -1085,7 +1085,11 @@ export const registerLady = async (req, res, next) => {
 
     const baseUrl =
       (process.env.CLIENT_URL || "").trim().replace(/\/+$/, "") ||
-      (req.get?.("host") ? `${req.protocol || "https"}://${req.get("host")}` : "http://localhost:8956");
+      (req.get?.("host")
+        ? `${req.protocol || "https"}://${req.get("host")}`
+        : process.env.NODE_ENV !== "production"
+        ? "http://localhost:8956"
+        : "");
 
     return res.status(201).json({
       success: true,

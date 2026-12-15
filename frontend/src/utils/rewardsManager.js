@@ -43,20 +43,3 @@ export function normalizeReward(reward) {
     createdDisplayTime,
   };
 }
-
-export function getUnscratchedRewards(rewards = []) {
-  if (!Array.isArray(rewards)) return [];
-  return rewards.filter((r) => r && !r.isScratched);
-}
-
-export function getScratchedRewards(rewards = []) {
-  if (!Array.isArray(rewards)) return [];
-  return rewards.filter((r) => r && r.isScratched);
-}
-
-export function getTotalWonCoins(rewards = []) {
-  if (!Array.isArray(rewards)) return 0;
-  return rewards
-    .filter((r) => r && r.isScratched && !r.isBetterLuck)
-    .reduce((sum, r) => sum + (Number(r.coinsWon) || 0), 0);
-}
