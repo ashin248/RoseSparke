@@ -50,7 +50,6 @@ export function useHostActions({
       "/host/login",
       "/host/join",
       "/admin/login",
-      "/welcome",
       "/about",
       "/contact",
       "/refund-policy",

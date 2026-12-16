@@ -22,7 +22,9 @@ export default function GrievancePage() {
     ? "/admin/dashboard"
     : currentHost?.id
     ? "/host/dashboard"
-    : "/";
+    : authUser?.id
+    ? "/"
+    : "/auth";
   const [formData, setFormData] = useState({
     complainantName: "",
     complainantEmail: "",
@@ -430,7 +432,9 @@ export default function GrievancePage() {
       {/* Footer */}
       <footer className="border-t border-white/10 py-6 px-4 text-center text-xs text-gray-500 bg-[#070712] space-y-2.5">
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-gray-400">
-          <Link to="/" className="hover:text-white transition-colors">Home</Link>
+          <Link to={authUser?.id ? "/" : "/auth"} className="hover:text-white transition-colors">
+            {authUser?.id ? "App" : "Sign In"}
+          </Link>
           <Link to="/about" className="hover:text-white transition-colors">About</Link>
           <Link to="/terms" className="hover:text-white transition-colors">Terms</Link>
           <Link to="/privacy" className="hover:text-white transition-colors">Privacy</Link>

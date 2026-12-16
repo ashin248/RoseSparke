@@ -40,7 +40,7 @@ function formatBilledDuration(seconds) {
   return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
 }
 
-export default function WalletHistorySection({ showToast = null, refreshTrigger = 0 }) {
+export default function WalletHistorySection({ showToast = null }) {
   const { setUserBalance, userBalance } = useRoseSparkeStore();
   const [subTab, setSubTab] = useState("recharges");
   const [orders, setOrders] = useState([]);
@@ -70,7 +70,7 @@ export default function WalletHistorySection({ showToast = null, refreshTrigger 
 
   useEffect(() => {
     loadHistory();
-  }, [loadHistory, refreshTrigger]);
+  }, [loadHistory]);
 
   const handleCopyOrderId = async (orderId) => {
     if (!orderId) return;

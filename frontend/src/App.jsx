@@ -1,7 +1,7 @@
 import React, { Suspense, lazy } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 
-import { RoseSparkeProvider, useRoseSparkeStore } from "./context/RoseSparkeStore";
+import { RoseSparkeProvider } from "./context/RoseSparkeStore";
 
 import ProtectedRoute, {
   AdminRoute,
@@ -45,7 +45,6 @@ const AdminAuditLogsPage = lazy(() => import("./pages/admin/AdminAuditLogsPage")
 const AdminLiveCallsPage = lazy(() => import("./pages/admin/AdminLiveCallsPage"));
 
 const AuthPage = lazy(() => import("./components/auth/AuthPage"));
-const LandingPage = lazy(() => import("./pages/LandingPage"));
 const AboutPage = lazy(() => import("./pages/AboutPage"));
 const ContactPage = lazy(() => import("./pages/ContactPage"));
 const RefundPolicyPage = lazy(() => import("./pages/RefundPolicyPage"));
@@ -68,28 +67,6 @@ const AppLayout = ({ children }) => (
   </div>
 );
 
-const RootEntry = () => {
-  const { authUser, isAuthLoading } = useRoseSparkeStore();
-
-  if (isAuthLoading) {
-    return <PageLoader />;
-  }
-
-  if (authUser?.isBanned === true) {
-    return <Navigate to="/auth" replace />;
-  }
-
-  if (authUser) {
-    return (
-      <AppLayout>
-        <RoseSparkeFrontend />
-      </AppLayout>
-    );
-  }
-
-  return <LandingPage />;
-};
-
 export default function App() {
   return (
     <ErrorBoundary>
@@ -104,7 +81,6 @@ export default function App() {
                   <Route path="/register" element={<AuthPage />} />
 
                   {/* Public Informational, Support & Statutory Legal Pages */}
-                  <Route path="/welcome" element={<LandingPage />} />
                   <Route path="/about" element={<AboutPage />} />
                   <Route path="/contact" element={<ContactPage />} />
                   <Route path="/refund-policy" element={<RefundPolicyPage />} />
@@ -115,8 +91,17 @@ export default function App() {
                   <Route path="/terms" element={<TermsPage />} />
                   <Route path="/privacy" element={<TermsPage />} />
 
-                  {/* Root Entry: Public Landing Page for guests; Client App for signed-in users */}
-                  <Route path="/" element={<RootEntry />} />
+                  {/* Root Entry: Client App for signed-in users; redirects guests to Sign In */}
+                  <Route
+                    path="/"
+                    element={
+                      <ProtectedRoute>
+                        <AppLayout>
+                          <RoseSparkeFrontend />
+                        </AppLayout>
+                      </ProtectedRoute>
+                    }
+                  />
                   <Route
                     path="/app"
                     element={

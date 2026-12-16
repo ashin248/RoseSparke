@@ -66,13 +66,8 @@ export default function MobileOnlyGuard({ children }) {
     String(location.pathname || "/")
       .toLowerCase()
       .replace(/\/+$/, "") || "/";
-  const isAuthenticatedClient = Boolean(
-    store?.authUser?.id && store.authUser.isBanned !== true
-  );
   const isExemptRoute =
     normalizedPath.startsWith("/admin") ||
-    (normalizedPath === "/" && !isAuthenticatedClient) ||
-    normalizedPath === "/welcome" ||
     normalizedPath === "/about" ||
     normalizedPath === "/contact" ||
     normalizedPath === "/refund-policy" ||
@@ -249,13 +244,6 @@ export default function MobileOnlyGuard({ children }) {
       {/* Public & Legal Footer Links (Accessible on Desktop) */}
       <footer className="w-full px-6 py-4 shrink-0 z-20 border-t border-white/5 bg-[#05020c]/70 backdrop-blur-md">
         <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[11px] sm:text-xs text-slate-400">
-          <Link
-            to={isAuthenticatedClient ? "/welcome" : "/"}
-            className="hover:text-white transition-colors"
-          >
-            Home
-          </Link>
-          <span className="text-white/20">•</span>
           <Link to="/about" className="hover:text-white transition-colors">
             About Us
           </Link>

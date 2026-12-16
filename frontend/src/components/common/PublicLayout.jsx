@@ -38,7 +38,7 @@ export default function PublicLayout({ children }) {
       {/* Top Public Navigation Header */}
       <header className="sticky top-0 z-40 w-full bg-[#070714]/90 backdrop-blur-xl border-b border-white/10">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
-          <Link to={isSignedIn ? "/welcome" : "/"} className="flex items-center gap-2.5 shrink-0">
+          <Link to={primaryAction.to} className="flex items-center gap-2.5 shrink-0">
             <img
               src="/rosesparke.logoMain.png"
               alt="RoseSparke"
@@ -143,11 +143,6 @@ export default function PublicLayout({ children }) {
                 Platform
               </h3>
               <ul className="space-y-2 text-gray-400">
-                <li>
-                  <Link to={isSignedIn ? "/welcome" : "/"} className="hover:text-white transition-colors">
-                    Home &amp; Pricing
-                  </Link>
-                </li>
                 <li>
                   <Link to="/about" className="hover:text-white transition-colors">
                     About Us

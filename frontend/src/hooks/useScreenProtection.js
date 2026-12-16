@@ -24,7 +24,6 @@ function isScreenShieldExemptRoute(isAuthenticatedClient = false) {
     path.startsWith("/register") ||
     path.startsWith("/host/login") ||
     path.startsWith("/host/join") ||
-    path === "/welcome" ||
     path === "/about" ||
     path === "/contact" ||
     path === "/refund-policy" ||

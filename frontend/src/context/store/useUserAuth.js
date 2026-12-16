@@ -37,7 +37,6 @@ export function useUserAuth({ setUserBalance }) {
           "/auth",
           "/login",
           "/register",
-          "/welcome",
           "/about",
           "/contact",
           "/refund-policy",

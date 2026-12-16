@@ -1158,13 +1158,11 @@ export default function AuthPage() {
       <div className="w-full max-w-[420px] rounded-3xl bg-[#090914] border border-white/10 shadow-[0_10px_40px_rgba(0,0,0,0.8)] backdrop-blur-2xl p-6 sm:p-7 relative z-10 flex flex-col transition-all">
         {/* Brand */}
         <div className="flex items-center justify-center mb-5">
-          <Link to="/" title="Back to RoseSparke Home">
-            <img
-              src="/rosesparke.logoText.png"
-              alt="RoseSparke"
-              className="h-10 sm:h-11 w-auto object-contain drop-shadow-[0_0_20px_rgba(244,63,94,0.35)]"
-            />
-          </Link>
+          <img
+            src="/rosesparke.logoText.png"
+            alt="RoseSparke"
+            className="h-10 sm:h-11 w-auto object-contain drop-shadow-[0_0_20px_rgba(244,63,94,0.35)]"
+          />
         </div>
 
         {/* Suspended User Notice */}

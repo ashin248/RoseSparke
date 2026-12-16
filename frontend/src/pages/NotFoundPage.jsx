@@ -1,6 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { Compass, Home, HelpCircle, LogIn } from "lucide-react";
+import { Compass, Home, HelpCircle } from "lucide-react";
 import PublicLayout from "../components/common/PublicLayout";
 import { useRoseSparkeStore } from "../context/RoseSparkeStore";
 
@@ -11,14 +11,16 @@ export default function NotFoundPage() {
     ? "/admin/dashboard"
     : currentHost?.id
     ? "/host/dashboard"
-    : "/";
+    : authUser?.id
+    ? "/"
+    : "/auth";
   const homeLabel = adminSession?.isAuthenticated
     ? "Back to Admin Panel"
     : currentHost?.id
     ? "Back to Host Workstation"
     : authUser?.id
     ? "Return to RoseSparke App"
-    : "Go to Home Page";
+    : "Sign In";
 
   return (
     <PublicLayout>
@@ -47,16 +49,6 @@ export default function NotFoundPage() {
             <Home className="w-4 h-4" />
             <span>{homeLabel}</span>
           </Link>
-
-          {!authUser?.id && !currentHost?.id && !adminSession?.isAuthenticated && (
-            <Link
-              to="/auth"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-white/8 hover:bg-white/12 border border-white/15 text-xs sm:text-sm font-bold text-white"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Sign In</span>
-            </Link>
-          )}
         </div>
 
         <div className="pt-2">

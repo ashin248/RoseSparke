@@ -51,11 +51,7 @@ export default function Header({
   const userCode = currentUser?.userCode || "";
   const userEmail = currentUser?.email || "";
   const languageLabel =
-    currentLanguage?.label || currentLanguage?.name || "All Languages";
-  const languageCode =
-    !currentLanguage || currentLanguage.code === "ALL"
-      ? "ALL"
-      : (currentLanguage.code || "EN").slice(0, 2).toUpperCase();
+    currentLanguage?.label || currentLanguage?.name || "Language";
   const isVerifiedAccount = Boolean(
     currentUser?.isVerified || currentUser?.emailVerified
   );
@@ -306,11 +302,7 @@ export default function Header({
                 >
                   <Globe className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
 
-                  <span className="text-[10px] font-bold uppercase text-gray-200 sm:hidden">
-                    {languageCode}
-                  </span>
-
-                  <span className="hidden max-w-[92px] truncate text-xs text-gray-200 sm:inline">
+                  <span className="max-w-[76px] truncate text-[11px] text-gray-200 sm:max-w-[92px] sm:text-xs">
                     {languageLabel}
                   </span>
 

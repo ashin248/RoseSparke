@@ -13,14 +13,16 @@ export default function TermsPage() {
     ? "/admin/dashboard"
     : currentHost?.id
     ? "/host/dashboard"
-    : "/";
+    : authUser?.id
+    ? "/"
+    : "/auth";
   const backLabel = adminSession?.isAuthenticated
     ? "Back to Admin"
     : currentHost?.id
     ? "Back to Workstation"
     : authUser?.id
     ? "Back to App"
-    : "Back to Home";
+    : "Back to Sign In";
 
   return (
     <div className="min-h-screen bg-[#070712] text-white flex flex-col items-center justify-start py-8 px-4 sm:px-6">
@@ -295,7 +297,9 @@ export default function TermsPage() {
         {/* Footer */}
         <footer className="text-center text-xs text-gray-500 pt-4 space-y-2">
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-gray-400">
-            <Link to="/" className="hover:text-white transition-colors">Home</Link>
+            <Link to={authUser?.id ? "/" : "/auth"} className="hover:text-white transition-colors">
+              {authUser?.id ? "App" : "Sign In"}
+            </Link>
             <Link to="/about" className="hover:text-white transition-colors">About Us</Link>
             <Link to="/refund-policy" className="hover:text-white transition-colors">Refund Policy</Link>
             <Link to="/contact" className="hover:text-white transition-colors">Contact Us</Link>

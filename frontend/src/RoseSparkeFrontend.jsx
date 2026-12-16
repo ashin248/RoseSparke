@@ -4,10 +4,6 @@ import {
   ShieldAlert,
   Search,
   X,
-  Phone,
-  Video,
-  Coins,
-  Receipt,
 } from "lucide-react";
 
 import {
@@ -38,7 +34,6 @@ import PurchaseModal from "./components/PurchaseModal";
 import AppDownloadModal from "./components/AppDownloadModal";
 import RewardsBox from "./components/rewards/RewardsBox";
 import RewardsModal from "./components/rewards/RewardsModal";
-import WalletHistorySection from "./components/WalletHistorySection";
 import ReportHostModal from "./components/ReportHostModal";
 import Toast from "./components/Toast";
 
@@ -90,12 +85,8 @@ export default function RoseSparkeFrontend() {
       ? location.state.openTab
       : "discover"
   );
-  const [storeSubTab, setStoreSubTab] = useState("packs");
-  const [walletRefreshSeq, setWalletRefreshSeq] = useState(0);
   const [currentLanguage, setCurrentLanguage] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [serviceFilter, setServiceFilter] = useState("all");
-  const [availableOnly, setAvailableOnly] = useState(false);
   const [usersList, setUsersList] = useState(() => (Array.isArray(hosts) ? hosts : []));
   const [historyData, setHistoryData] = useState([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
@@ -548,25 +539,7 @@ export default function RoseSparkeFrontend() {
       );
     }
 
-    // 2. Audio / Video filter
-    if (serviceFilter === "audio") {
-      filtered = filtered.filter((host) => {
-        const pref = getHostServicePreference(host);
-        return pref.includes("both") || pref.includes("audio") || pref.includes("voice");
-      });
-    } else if (serviceFilter === "video") {
-      filtered = filtered.filter((host) => {
-        const pref = getHostServicePreference(host);
-        return pref.includes("both") || pref.includes("video");
-      });
-    }
-
-    // 3. Available Now toggle (excludes busy hosts)
-    if (availableOnly) {
-      filtered = filtered.filter((host) => !host.isBusy);
-    }
-
-    // 4. Search query filter (matches host name, languages, or bio)
+    // 2. Search query filter (matches host name, languages, or bio)
     const cleanQuery = searchQuery.trim().toLowerCase();
     if (cleanQuery) {
       filtered = filtered.filter((host) => {
@@ -580,20 +553,16 @@ export default function RoseSparkeFrontend() {
     }
 
     return sortUsersByLanguage(filtered, currentLanguage);
-  }, [onlineDiscoverHosts, currentLanguage, serviceFilter, availableOnly, searchQuery]);
+  }, [onlineDiscoverHosts, currentLanguage, searchQuery]);
 
   const hasActiveDiscoverFilters = Boolean(
     searchQuery.trim() ||
-      serviceFilter !== "all" ||
-      availableOnly ||
       (currentLanguage && currentLanguage.code !== "ALL")
   );
 
   const resetDiscoverFilters = () => {
     triggerHaptic(10);
     setSearchQuery("");
-    setServiceFilter("all");
-    setAvailableOnly(false);
     setCurrentLanguage(null);
   };
 
@@ -972,7 +941,6 @@ export default function RoseSparkeFrontend() {
     }
 
     showPaymentCreditedToast(creditedCoins);
-    setWalletRefreshSeq((seq) => seq + 1);
     setSelectedPack(null);
   };
 
@@ -996,77 +964,27 @@ export default function RoseSparkeFrontend() {
       <main className="min-h-0 w-full flex-1 overflow-y-auto overscroll-y-contain px-3.5 pb-3 pt-1.5 scroll-smooth">
         {activeTab === "discover" && (
           <div className="space-y-3">
-            {/* Search Bar & Quick Filters */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#0d0e1c] px-3 py-2 focus-within:border-cyan-500/50">
-                <Search className="h-4 w-4 shrink-0 text-gray-400" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search hosts or language..."
-                  aria-label="Search hosts"
-                  className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-gray-500 focus:outline-none"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    aria-label="Clear search"
-                    className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-white/10 text-gray-300 hover:bg-white/20 hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px] font-semibold">
-                {[
-                  { id: "all", label: "All", icon: null },
-                  { id: "audio", label: "Audio", icon: Phone },
-                  { id: "video", label: "Video", icon: Video },
-                ].map(({ id, label, icon: Icon }) => {
-                  const active = serviceFilter === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic(10);
-                        setServiceFilter(id);
-                      }}
-                      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 transition-all ${
-                        active
-                          ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
-                          : "border-white/10 bg-white/5 text-gray-400 hover:text-white"
-                      }`}
-                    >
-                      {Icon && <Icon className="h-3 w-3" />}
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-
+            {/* Search Bar */}
+            <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#0d0e1c] px-3 py-2 focus-within:border-cyan-500/50">
+              <Search className="h-4 w-4 shrink-0 text-gray-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search hosts or language..."
+                aria-label="Search hosts"
+                className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder-gray-500 focus:outline-none"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => {
-                    triggerHaptic(10);
-                    setAvailableOnly((prev) => !prev);
-                  }}
-                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 transition-all ${
-                    availableOnly
-                      ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
-                      : "border-white/10 bg-white/5 text-gray-400 hover:text-white"
-                  }`}
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                  className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-white/10 text-gray-300 hover:bg-white/20 hover:text-white"
                 >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      availableOnly ? "bg-emerald-400 animate-pulse" : "bg-gray-500"
-                    }`}
-                  />
-                  <span>Available Now</span>
+                  <X className="h-3 w-3" />
                 </button>
-              </div>
+              )}
             </div>
 
             {sortedHosts.length > 0 ? (
@@ -1102,9 +1020,6 @@ export default function RoseSparkeFrontend() {
                   <span className="h-3 w-3 animate-ping rounded-full bg-emerald-400" />
                 </div>
                 <p className="text-sm font-semibold text-gray-200">No Hosts Online</p>
-                <p className="text-xs text-gray-500">
-                  Hosts will appear here when they are online and available to receive calls.
-                </p>
               </div>
             )}
           </div>
@@ -1130,85 +1045,41 @@ export default function RoseSparkeFrontend() {
 
         {activeTab === "store" && (
           <div className="space-y-4">
-            {/* Coin Store Sub-Tabs: Buy Coins vs Wallet & Transaction History */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-[#0c0d1c] p-1 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10);
-                  setStoreSubTab("packs");
-                }}
-                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 transition-all ${
-                  storeSubTab === "packs"
-                    ? "bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] text-white shadow-md"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                <Coins className="h-3.5 w-3.5" />
-                <span>Buy Coins</span>
-              </button>
+            <RewardsBox
+              unscratchedCount={unscratchedRewardsCount}
+              onClick={() => {
+                triggerHaptic(10);
+                setShowRewardsModal(true);
+              }}
+            />
 
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10);
-                  setStoreSubTab("history");
-                }}
-                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2 transition-all ${
-                  storeSubTab === "history"
-                    ? "bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow-md"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                <Receipt className="h-3.5 w-3.5" />
-                <span>Wallet History</span>
-              </button>
-            </div>
-
-            {storeSubTab === "packs" ? (
-              <>
-                <RewardsBox
-                  unscratchedCount={unscratchedRewardsCount}
-                  onClick={() => {
-                    triggerHaptic(10);
-                    setShowRewardsModal(true);
-                  }}
-                />
-
-                {!isConfigLoaded ? (
-                  <div className="py-12 text-center space-y-3 rounded-2xl border border-white/5 bg-[#0b0c13] px-4">
-                    <p className="text-xs text-gray-400">
-                      {configError
-                        ? "Unable to load coin packages right now."
-                        : "Loading coin packages..."}
-                    </p>
-                    {configError && (
-                      <button
-                        type="button"
-                        onClick={() => reloadConfig?.()}
-                        className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    {(Array.isArray(coinPackages) ? coinPackages : []).map((pack) => (
-                      <CoinPackCard
-                        key={pack.id}
-                        pack={pack}
-                        onBuy={handleCoinPackSelection}
-                      />
-                    ))}
-                  </div>
+            {!isConfigLoaded ? (
+              <div className="py-12 text-center space-y-3 rounded-2xl border border-white/5 bg-[#0b0c13] px-4">
+                <p className="text-xs text-gray-400">
+                  {configError
+                    ? "Unable to load coin packages right now."
+                    : "Loading coin packages..."}
+                </p>
+                {configError && (
+                  <button
+                    type="button"
+                    onClick={() => reloadConfig?.()}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Retry
+                  </button>
                 )}
-              </>
+              </div>
             ) : (
-              <WalletHistorySection
-                showToast={showToast}
-                refreshTrigger={walletRefreshSeq}
-              />
+              <div className="grid grid-cols-2 gap-3">
+                {(Array.isArray(coinPackages) ? coinPackages : []).map((pack) => (
+                  <CoinPackCard
+                    key={pack.id}
+                    pack={pack}
+                    onBuy={handleCoinPackSelection}
+                  />
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -1267,7 +1138,6 @@ export default function RoseSparkeFrontend() {
           onTopUpCoins={() => {
             setCallEndSummary(null);
             setActiveTab("store");
-            setStoreSubTab("packs");
           }}
           onCallAgain={(host, callType) => {
             setCallEndSummary(null);

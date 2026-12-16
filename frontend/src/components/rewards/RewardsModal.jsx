@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { ArrowLeft, Check, Sparkles, Info, RefreshCw } from "lucide-react";
+import { ArrowLeft, Check, Sparkles, RefreshCw } from "lucide-react";
 import ScratchCardModal from "./ScratchCardModal";
 import { triggerHaptic } from "../../utils/haptics";
 import { PurpleGiftBox3D, GoldCoinsPile3D, BetterLuckIcon, FingerTapIcon } from "./RewardGraphics";
@@ -130,26 +130,11 @@ export default function RewardsModal({
             </div>
           </div>
 
-          {/* Reward Rules & Expiry Info Card */}
-          <div className="px-3.5 sm:px-4">
-            <div className="rounded-2xl border border-purple-400/20 bg-purple-950/35 px-3.5 py-2.5 text-[11px] text-purple-100/90 space-y-1">
-              <div className="flex items-center gap-1.5 font-bold text-amber-300">
-                <Info className="w-3.5 h-3.5 shrink-0" />
-                <span>Reward Rules &amp; Validity</span>
-              </div>
-              <ul className="space-y-0.5 text-[10px] text-purple-200/80 list-disc pl-4 leading-relaxed">
-                <li>Scratch cards are awarded after qualifying completed calls (max 1 card per call).</li>
-                <li>Unscratched cards never expire while your account stays active.</li>
-                <li>Won coins are credited instantly for in-app calling (non-transferable, no cash value).</li>
-              </ul>
-            </div>
-          </div>
-
           {/* ==================================================== */}
           {/* 2. TOP SECTION: READY-TO-SCRATCH CARDS ("Scratch Me") */}
           {/* ==================================================== */}
-          <div className="px-3.5 sm:px-4">
-            {unscratchedList.length > 0 ? (
+          {unscratchedList.length > 0 && (
+            <div className="px-3.5 sm:px-4">
               <div className="grid grid-cols-3 gap-2.5">
                 {unscratchedList.map((card) => (
                   <div
@@ -188,13 +173,8 @@ export default function RewardsModal({
                   </div>
                 ))}
               </div>
-            ) : (
-              <div className="py-6 px-4 rounded-2xl bg-white/[0.03] border border-white/5 text-center space-y-1.5">
-                <p className="text-xs font-bold text-gray-300">No Scratch Cards Available</p>
-                <p className="text-[11px] text-gray-400">Complete a call to earn real-time scratch card rewards!</p>
-              </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* ==================================================== */}
           {/* 3. BOTTOM SECTION: "Your Rewards" (Full History)    */}
