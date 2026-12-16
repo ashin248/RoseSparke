@@ -28,7 +28,6 @@ export default function GrievancePage() {
   const [formData, setFormData] = useState({
     complainantName: "",
     complainantEmail: "",
-    phone: "",
     incidentType: "Harassment / Abuse",
     reportedUserId: "",
     description: "",
@@ -259,7 +258,6 @@ export default function GrievancePage() {
                   setFormData({
                     complainantName: authUser?.nickname || authUser?.name || "",
                     complainantEmail: authUser?.email || "",
-                    phone: "",
                     incidentType: "Harassment / Abuse",
                     reportedUserId: "",
                     description: "",
@@ -299,7 +297,7 @@ export default function GrievancePage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label htmlFor="grievance-name" className="text-xs font-medium text-gray-300">
                   Your Full Name (Optional)
@@ -328,20 +326,6 @@ export default function GrievancePage() {
                   className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-violet-500"
                 />
               </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="grievance-phone" className="text-xs font-medium text-gray-300">
-                  Contact Phone (Optional)
-                </label>
-                <input
-                  id="grievance-phone"
-                  type="tel"
-                  value={formData.phone}
-                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  placeholder="+91 98XXXXXXXX"
-                  className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-violet-500"
-                />
-              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -365,7 +349,7 @@ export default function GrievancePage() {
 
               <div className="space-y-1.5">
                 <label htmlFor="grievance-reported-id" className="text-xs font-medium text-gray-300">
-                  Reported User ID / Nickname / Phone (if known)
+                  Reported User ID / Nickname (if known)
                 </label>
                 <input
                   id="grievance-reported-id"

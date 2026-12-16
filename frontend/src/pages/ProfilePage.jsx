@@ -8,7 +8,6 @@ import {
   Check,
   Mail,
   Calendar,
-  Smartphone,
   Volume2,
   Vibrate,
   Wallet,
@@ -278,18 +277,6 @@ export default function ProfilePage() {
               <span className="truncate font-medium text-gray-200">{userEmail || "—"}</span>
             </div>
 
-            {authUser?.phone && (
-              <div className="flex items-center justify-between gap-2 border-t border-white/5 pt-2">
-                <span className="flex items-center gap-1.5 text-gray-400">
-                  <Smartphone className="h-3.5 w-3.5 text-cyan-400" />
-                  Billing Mobile
-                </span>
-                <span className="font-mono text-gray-200">
-                  +91 ••••••{String(authUser.phone).slice(-4)}
-                </span>
-              </div>
-            )}
-
             <div className="flex items-center justify-between gap-2 border-t border-white/5 pt-2">
               <span className="flex items-center gap-1.5 text-gray-400">
                 <Calendar className="h-3.5 w-3.5 text-rose-400" />
@@ -493,7 +480,7 @@ export default function ProfilePage() {
 
             <div className="space-y-1.5 rounded-2xl border border-white/10 bg-black/40 p-3 text-[11px] text-gray-300 leading-relaxed">
               <p>
-                • Your profile, nickname, email, mobile number, and blocked list will be permanently erased under India&apos;s DPDPA 2023.
+                • Your profile, nickname, email, and blocked list will be permanently erased under India&apos;s DPDPA 2023.
               </p>
               {coinBalance > 0 && (
                 <p className="font-semibold text-amber-300">

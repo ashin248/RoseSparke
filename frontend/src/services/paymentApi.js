@@ -40,17 +40,13 @@ async function apiFetch(endpoint, options = {}) {
   return res;
 }
 
-export async function createPaymentOrder({ packId, customerPhone } = {}) {
-  const payload = {
-    packId,
-    ...(customerPhone ? { customerPhone } : {}),
-  };
+export async function createPaymentOrder({ packId } = {}) {
   const response = await apiFetch("/create-order", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ packId }),
   });
 
   const data = await parseJsonSafe(response);

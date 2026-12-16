@@ -460,30 +460,21 @@ async function runSuite() {
           delete process.env.CASHFREE_CLIENT_ID;
           delete process.env.CASHFREE_CLIENT_SECRET;
 
-          // Missing phone must be rejected with 400 PHONE_REQUIRED (never send dummy "9999999999")
-          const missingPhoneReq = createMockReqRes({
-            body: { packId: "4", amount: 199, coins: 1250 },
-            user: { id: String(testPayer._id), _id: testPayer._id },
-          });
-          await paymentController.createPaymentOrder(missingPhoneReq.req, missingPhoneReq.res);
-          const missingPhoneResp = missingPhoneReq.res.getResponse();
-          assert(
-            missingPhoneReq.res.getStatusCode() === 400 && missingPhoneResp?.code === "PHONE_REQUIRED",
-            "createPaymentOrder rejects missing phone with HTTP 400 PHONE_REQUIRED (no dummy 9999999999)"
-          );
-
+          // Direct checkout without any user phone must succeed using server-side fallback customer_phone
           const createReq = createMockReqRes({
-            body: { packId: "4", amount: 199, coins: 1250, customerPhone: "9876543210" },
+            body: { packId: "4", amount: 199, coins: 1250 },
             user: { id: String(testPayer._id), _id: testPayer._id },
           });
           await paymentController.createPaymentOrder(createReq.req, createReq.res);
           createResp = createReq.res.getResponse();
           if (createResp?.orderId) createdOrderIds.push(createResp.orderId);
 
-          assert(createReq.res.getStatusCode() === 200, "createPaymentOrder returned HTTP 200");
+          assert(createReq.res.getStatusCode() === 200, "createPaymentOrder returned HTTP 200 without user phone");
           assert(createResp.success === true, "Order created with success: true");
           assert(Boolean(createResp.orderId), "Order response contains orderId");
           assert(Boolean(createResp.paymentSessionId), "Order response contains paymentSessionId");
+          const payerAfterOrder = await User.findById(testPayer._id).select("phone").lean();
+          assert(!payerAfterOrder?.phone, "createPaymentOrder does not write fallback phone onto user profile");
           assert(
             createResp.environment === "sandbox" || createResp.environment === "production",
             "Order response specifies Cashfree environment"

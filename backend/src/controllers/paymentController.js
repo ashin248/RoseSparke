@@ -31,6 +31,14 @@ import { normalizeIndianMobileNumber } from "../utils/validationHelper.js";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_CAS_RETRIES = 6;
+const DEFAULT_CASHFREE_FALLBACK_PHONE = "9000000001";
+
+const resolveCashfreeCustomerPhone = (userDoc, req) =>
+  normalizeIndianMobileNumber(userDoc?.phone) ||
+  normalizeIndianMobileNumber(req.user?.phone) ||
+  normalizeIndianMobileNumber(process.env.CASHFREE_FALLBACK_CUSTOMER_PHONE) ||
+  normalizeIndianMobileNumber(process.env.ADMIN_PAYOUT_PHONE) ||
+  DEFAULT_CASHFREE_FALLBACK_PHONE;
 
 const isProductionEnv = () => {
   const cfEnv = String(process.env.CASHFREE_ENV || "").trim().toLowerCase();
@@ -102,7 +110,7 @@ const sanitizeCustomerId = (val) => {
   return cleaned || `user_${Date.now()}`;
 };
 
-const resolveCustomerDetails = (userDoc, resolvedUserId, req, validatedPhone) => {
+const resolveCustomerDetails = (userDoc, resolvedUserId, req, customerPhone) => {
   const customerId = sanitizeCustomerId(userDoc?._id || resolvedUserId);
 
   const rawName =
@@ -122,7 +130,7 @@ const resolveCustomerDetails = (userDoc, resolvedUserId, req, validatedPhone) =>
     customer_id: customerId,
     customer_name: customerName,
     customer_email: customerEmail,
-    customer_phone: validatedPhone,
+    customer_phone: customerPhone,
   };
 };
 
@@ -968,44 +976,7 @@ export const createPaymentOrder = async (req, res, next) => {
       });
     }
     const storedUserId = String(userDoc._id);
-
-    // Resolve and enforce a real 10-digit Indian mobile number for Cashfree PG (never send dummy "9999999999")
-    const rawBodyPhone =
-      req.body.customerPhone !== undefined
-        ? req.body.customerPhone
-        : req.body.phone;
-    let validatedCustomerPhone = null;
-
-    if (rawBodyPhone !== undefined && rawBodyPhone !== null && String(rawBodyPhone).trim() !== "") {
-      validatedCustomerPhone = normalizeIndianMobileNumber(rawBodyPhone);
-      if (!validatedCustomerPhone) {
-        return res.status(400).json({
-          success: false,
-          code: "INVALID_PHONE",
-          message: "Please enter a valid 10-digit Indian mobile number (starting with 6–9).",
-        });
-      }
-      if (userDoc.phone !== validatedCustomerPhone) {
-        await User.updateOne(
-          { _id: userDoc._id },
-          { $set: { phone: validatedCustomerPhone } }
-        ).catch(() => {});
-        userDoc.phone = validatedCustomerPhone;
-      }
-    } else {
-      validatedCustomerPhone =
-        normalizeIndianMobileNumber(userDoc.phone) ||
-        normalizeIndianMobileNumber(req.user?.phone);
-    }
-
-    if (!validatedCustomerPhone) {
-      return res.status(400).json({
-        success: false,
-        code: "PHONE_REQUIRED",
-        message:
-          "Please provide a valid 10-digit Indian mobile number before proceeding to Cashfree checkout.",
-      });
-    }
+    const customerPhone = resolveCashfreeCustomerPhone(userDoc, req);
 
     let cfConfig;
     try {
@@ -1032,7 +1003,7 @@ export const createPaymentOrder = async (req, res, next) => {
         userDoc,
         storedUserId,
         req,
-        validatedCustomerPhone
+        customerPhone
       ),
       ...(Object.keys(orderMeta).length > 0 ? { order_meta: orderMeta } : {}),
       order_note: `RoseSparke Coin Pack ${canonicalPackId} (${parsedCoins} coins)`.slice(0, 200),

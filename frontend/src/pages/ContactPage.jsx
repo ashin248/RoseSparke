@@ -31,7 +31,6 @@ export default function ContactPage() {
   const [formData, setFormData] = useState({
     name: "",
     email: "",
-    phone: "",
     topic: CONTACT_TOPICS[0],
     message: "",
   });
@@ -71,7 +70,6 @@ export default function ContactPage() {
         body: JSON.stringify({
           complainantName: formData.name.trim(),
           complainantEmail: cleanEmail,
-          phone: formData.phone.trim(),
           incidentType: `Contact: ${formData.topic}`,
           reportedUserId: "support-inquiry",
           description: formData.message.trim(),
@@ -276,7 +274,7 @@ export default function ContactPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label htmlFor="contact-name" className="text-xs font-medium text-gray-300">
                   Full Name
@@ -302,20 +300,6 @@ export default function ContactPage() {
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   placeholder="you@example.com"
-                  className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-cyan-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="contact-phone" className="text-xs font-medium text-gray-300">
-                  Phone Number (Optional)
-                </label>
-                <input
-                  id="contact-phone"
-                  type="tel"
-                  value={formData.phone}
-                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  placeholder="+91 98XXXXXXXX"
                   className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-white/10 text-white text-xs focus:outline-none focus:border-cyan-500"
                 />
               </div>

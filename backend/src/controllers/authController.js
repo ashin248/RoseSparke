@@ -25,7 +25,6 @@ import {
   DEFAULT_CLIENT_AVATAR,
   escapeRegex,
   isSafeImageUrl,
-  normalizeIndianMobileNumber,
   validateNickname,
 } from "../utils/validationHelper.js";
 
@@ -1220,20 +1219,8 @@ export const getCallHistory = async (req, res, next) => {
 
 export const updateProfile = async (req, res, next) => {
   try {
-    const { nickname, avatar, phone } = req.body;
+    const { nickname, avatar } = req.body;
     const isHost = req.userRole === "host";
-
-    if (phone !== undefined && !isHost) {
-      const normalizedPhone = normalizeIndianMobileNumber(asScalarString(phone));
-      if (!normalizedPhone) {
-        return res.status(400).json({
-          success: false,
-          code: "INVALID_PHONE",
-          message: "Please enter a valid 10-digit Indian mobile number (starting with 6–9).",
-        });
-      }
-      req.user.phone = normalizedPhone;
-    }
 
     if (nickname !== undefined) {
       if (isHost) {

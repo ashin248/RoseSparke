@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import {
   X,
   CheckCircle,
@@ -11,13 +10,11 @@ import {
   RefreshCw,
   Phone,
   Video,
-  Smartphone,
   Copy,
   Check,
   RotateCcw,
 } from "lucide-react";
 
-import { useRoseSparkeStore } from "../context/RoseSparkeStore";
 import { GoldCoin } from "./CoinIcon";
 import { playCoinPurchaseSound } from "../utils/soundEffects";
 import { triggerHaptic } from "../utils/haptics";
@@ -29,39 +26,17 @@ import {
   loadCashfreeCheckoutScript,
 } from "../services/paymentApi";
 
-const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
-const REPEATED_TEN_DIGITS_REGEX = /^(\d)\1{9}$/;
-
-function normalizeValidIndianMobile(raw) {
-  let digits = String(raw || "").replace(/\D/g, "");
-  if (digits.length === 12 && digits.startsWith("91")) {
-    digits = digits.slice(2);
-  } else if (digits.length === 11 && digits.startsWith("0")) {
-    digits = digits.slice(1);
-  }
-  if (!INDIAN_MOBILE_REGEX.test(digits) || REPEATED_TEN_DIGITS_REGEX.test(digits)) {
-    return "";
-  }
-  return digits;
-}
-
 export default function PurchaseModal({
   pack,
   currentBalance = 0,
   onClose,
   onConfirmPurchase,
 }) {
-  const { authUser, updateUserProfile } = useRoseSparkeStore();
-  const savedValidPhone = normalizeValidIndianMobile(authUser?.phone);
-
   const [processingStage, setProcessingStage] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);
   const [verifiedBalance, setVerifiedBalance] = useState(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [showStatusCheck, setShowStatusCheck] = useState(false);
-
-  const [phoneInput, setPhoneInput] = useState(() => savedValidPhone);
-  const [isEditingPhone, setIsEditingPhone] = useState(() => !savedValidPhone);
 
   const [serverOrder, setServerOrder] = useState(null);
   const [isPollingStatus, setIsPollingStatus] = useState(false);
@@ -70,16 +45,6 @@ export default function PurchaseModal({
   const successRef = useRef(false);
   const successTimeoutRef = useRef(null);
   const activeOrderRef = useRef(null);
-  const phoneInputRef = useRef(null);
-
-  useEffect(() => {
-    if (savedValidPhone) {
-      setPhoneInput((prev) => prev || savedValidPhone);
-      setIsEditingPhone(false);
-    } else {
-      setIsEditingPhone(true);
-    }
-  }, [savedValidPhone]);
 
   const isProcessing = Boolean(processingStage);
 
@@ -150,23 +115,9 @@ export default function PurchaseModal({
     }, 1500);
   };
 
-  // Genuine Cashfree Checkout v3 payment flow (captures one-time real Indian mobile number, then creates order)
+  // Direct Cashfree Checkout v3 payment flow
   const handleLaunchPaymentGateway = async () => {
     if (isProcessing || !isValidPack || successRef.current) {
-      return;
-    }
-
-    const effectivePhone = isEditingPhone
-      ? normalizeValidIndianMobile(phoneInput)
-      : savedValidPhone || normalizeValidIndianMobile(phoneInput);
-
-    if (!effectivePhone) {
-      setIsEditingPhone(true);
-      setErrorMessage(
-        "Please enter a valid 10-digit Indian mobile number (starting with 6–9) for Cashfree checkout."
-      );
-      triggerHaptic(20);
-      phoneInputRef.current?.focus();
       return;
     }
 
@@ -176,23 +127,8 @@ export default function PurchaseModal({
 
     let activeOrder = activeOrderRef.current || serverOrder;
     try {
-      // Save real phone to profile once (or when updated) so future checkouts never prompt again
-      if (effectivePhone !== savedValidPhone && typeof updateUserProfile === "function") {
-        const profileRes = await updateUserProfile({ phone: effectivePhone });
-        if (!profileRes?.success) {
-          throw new Error(
-            profileRes?.message ||
-              "Unable to save your mobile number. Please check the number and try again."
-          );
-        }
-        setIsEditingPhone(false);
-      }
-
       if (!activeOrder?.orderId) {
-        activeOrder = await createPaymentOrder({
-          packId,
-          customerPhone: effectivePhone,
-        });
+        activeOrder = await createPaymentOrder({ packId });
 
         if (!activeOrder?.orderId) {
           throw new Error("Unable to create a valid payment order.");
@@ -266,10 +202,6 @@ export default function PurchaseModal({
         );
       }
     } catch (error) {
-      if (error?.code === "PHONE_REQUIRED" || error?.code === "INVALID_PHONE") {
-        setIsEditingPhone(true);
-        setTimeout(() => phoneInputRef.current?.focus(), 80);
-      }
       setShowStatusCheck(Boolean(activeOrder?.orderId || activeOrderRef.current?.orderId));
       setErrorMessage(
         error?.message || "Payment session error. Please try again."
@@ -362,18 +294,7 @@ export default function PurchaseModal({
         className="relative w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-[#0F0F22] border-t sm:border border-white/10 shadow-2xl p-5 text-white max-h-[92vh] overflow-y-auto"
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-white/10">
-          <div className="flex items-center gap-2">
-            <div className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-bold text-xs flex items-center gap-1 shadow-sm">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Cashfree</span>
-            </div>
-
-            <span className="text-xs text-gray-400 font-medium">
-              Cashfree Secure Checkout
-            </span>
-          </div>
-
+        <div className="flex items-center justify-end pb-3 border-b border-white/10">
           <button
             type="button"
             onClick={() => {
@@ -550,120 +471,8 @@ export default function PurchaseModal({
               </div>
             )}
 
-            {/* Cashfree Checkout v3 Single Payment Flow */}
+            {/* Direct Cashfree Checkout v3 Payment Flow */}
             <div className="space-y-3.5">
-              {/* One-Time Valid 10-Digit Indian Mobile Number Capture for Cashfree PG */}
-              {isEditingPhone || !savedValidPhone ? (
-                <div className="p-3 rounded-2xl bg-white/[0.04] border border-cyan-500/25 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="checkout-mobile-number"
-                      className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5"
-                    >
-                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {savedValidPhone
-                          ? "Update Billing Mobile Number"
-                          : "Mobile Number for Payment Receipt (One-Time)"}
-                      </span>
-                    </label>
-                    {savedValidPhone && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhoneInput(savedValidPhone);
-                          setIsEditingPhone(false);
-                          setErrorMessage("");
-                        }}
-                        className="text-[10px] font-semibold text-gray-400 hover:text-white cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 rounded-xl bg-black/50 border border-white/15 focus-within:border-cyan-400/70 px-3 py-2.5 transition-colors">
-                    <span className="text-xs font-mono font-bold text-gray-400 select-none">
-                      +91
-                    </span>
-                    <div className="h-4 w-[1px] bg-white/15" />
-                    <input
-                      ref={phoneInputRef}
-                      id="checkout-mobile-number"
-                      type="tel"
-                      inputMode="numeric"
-                      autoComplete="tel-national"
-                      maxLength={10}
-                      value={phoneInput}
-                      disabled={isProcessing}
-                      onChange={(e) => {
-                        const cleaned = e.target.value.replace(/\D/g, "").slice(0, 10);
-                        setPhoneInput(cleaned);
-                        if (errorMessage) setErrorMessage("");
-                      }}
-                      placeholder="10-digit Indian mobile number"
-                      className="bg-transparent flex-1 text-sm font-mono font-semibold text-white placeholder-gray-500 focus:outline-none select-text"
-                    />
-                    {normalizeValidIndianMobile(phoneInput) && (
-                      <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                    )}
-                  </div>
-
-                  <p className="text-[10px] text-gray-400 leading-relaxed">
-                    Saved once to your profile for Cashfree UPI/bank checkout &amp; SMS receipts. Never shared with hosts.
-                  </p>
-                </div>
-              ) : (
-                <div className="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1.5 text-gray-300">
-                    <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>
-                      Billing Mobile:{" "}
-                      <strong className="font-mono text-white">
-                        +91 ••••••{savedValidPhone.slice(-4)}
-                      </strong>
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isProcessing}
-                    onClick={() => {
-                      setPhoneInput(savedValidPhone);
-                      setIsEditingPhone(true);
-                      activeOrderRef.current = null;
-                      setServerOrder(null);
-                      setTimeout(() => phoneInputRef.current?.focus(), 60);
-                    }}
-                    className="text-[10px] font-semibold text-cyan-300 hover:text-cyan-200 underline cursor-pointer disabled:opacity-50"
-                  >
-                    Change
-                  </button>
-                </div>
-              )}
-
-              <div className="p-3 rounded-2xl bg-white/5 border border-white/5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-gray-400">
-                    Supported Methods:
-                  </span>
-
-                  <span className="text-[11px] font-medium text-cyan-300">
-                    UPI • UPI QR • GPay • Cards • NetBanking
-                  </span>
-                </div>
-
-                <p className="text-[11px] text-gray-400 leading-relaxed">
-                  Powered by Cashfree Payment Gateway. Coins are credited only after verified server confirmation.{" "}
-                  <Link
-                    to="/refund-policy"
-                    onClick={() => onClose?.()}
-                    className="text-rose-400 hover:text-rose-300 font-semibold underline"
-                  >
-                    Refund Policy
-                  </Link>
-                </p>
-              </div>
-
               <button
                 type="button"
                 onClick={handleLaunchPaymentGateway}

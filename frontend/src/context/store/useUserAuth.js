@@ -182,12 +182,11 @@ export function useUserAuth({ setUserBalance }) {
     }
   }, [setUserBalance]);
 
-  const updateUserProfile = useCallback(async ({ nickname, avatar, phone }) => {
+  const updateUserProfile = useCallback(async ({ nickname, avatar }) => {
     try {
       const payload = {};
       if (nickname !== undefined) payload.nickname = nickname;
       if (avatar !== undefined) payload.avatar = resolveAvatarSrc(avatar);
-      if (phone !== undefined) payload.phone = phone;
       const res = await authApi.updateProfile(payload);
       if (res.success && res.user) {
         setAuthUser((prev) => (prev ? { ...prev, ...res.user } : res.user));

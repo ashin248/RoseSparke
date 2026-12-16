@@ -157,13 +157,12 @@ export const authApi = {
   },
 
   /**
-   * Update User Profile (Nickname, Avatar, or Billing Mobile Number)
+   * Update User Profile (Nickname or Avatar)
    */
-  async updateProfile({ nickname, avatar, phone }) {
+  async updateProfile({ nickname, avatar }) {
     const payload = {};
     if (nickname !== undefined) payload.nickname = nickname;
     if (avatar !== undefined) payload.avatar = avatar;
-    if (phone !== undefined) payload.phone = phone;
     return request("/profile", {
       method: "PUT",
       body: JSON.stringify(payload),
