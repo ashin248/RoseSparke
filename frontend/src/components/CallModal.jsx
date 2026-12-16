@@ -62,7 +62,6 @@ export default function CallModal({
 
   const [isCameraOff, setIsCameraOff] = useState(false); // camera on/off toggle
 
-  const [isExhausted, setIsExhausted] = useState(false);
   const [liveCoins, setLiveCoins] = useState(() =>
     Number.isFinite(Number(customerBalance)) ? Number(customerBalance) : null
   );
@@ -121,10 +120,6 @@ export default function CallModal({
   const callStateRef = useRef(callState);
 
   // Real-time call deduction tracking refs
-
-  const billedMinutesRef = useRef(0);
-
-  const billedSecondsRef = useRef(0);
 
   const serverStartTimeRef = useRef(null);
 
@@ -327,7 +322,7 @@ export default function CallModal({
       const abortBeforeConnect = (msg) => {
         if (endedRef.current) return;
         notifyRef.current?.(msg, "error");
-        terminateCallRef.current?.(false);
+        terminateCallRef.current?.();
       };
 
       if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
@@ -626,7 +621,7 @@ export default function CallModal({
       onFatalDisconnect: (reason) => {
         if (endedRef.current) return;
         notifyRef.current?.(reason || "Network connection lost.", "warning");
-        terminateCallRef.current?.(false);
+        terminateCallRef.current?.();
       },
     });
     webrtcManagerRef.current = webrtc;
@@ -676,7 +671,7 @@ export default function CallModal({
         reasonText.toLowerCase().includes("busy") ||
         reasonText.toLowerCase().includes("another call");
       notifyRef.current?.(reasonText || "Host is busy or declined the call.", "warning");
-      terminateCallRef.current?.(false, { wasHostBusy: hostWasBusy });
+      terminateCallRef.current?.({ wasHostBusy: hostWasBusy });
     };
     const handleIceCandidate = (data) => {
       if (!matchesCurrentCallId(data)) return;
@@ -699,7 +694,7 @@ export default function CallModal({
     const handleCallEnded = (data) => {
       if (!matchesCurrentCallId(data)) return;
       notifyRef.current?.("Host ended the call.", "info");
-      terminateCallRef.current?.(false);
+      terminateCallRef.current?.();
     };
     const handleCallUnavailable = (data) => {
       if (!matchesCurrentCallId(data)) return;
@@ -709,7 +704,7 @@ export default function CallModal({
         String(msg).toLowerCase().includes("busy") ||
         String(msg).toLowerCase().includes("another call");
       notifyRef.current?.(msg, "warning");
-      terminateCallRef.current?.(false, { wasHostBusy: hostWasBusy });
+      terminateCallRef.current?.({ wasHostBusy: hostWasBusy });
     };
     const handleForceDisconnect = (data) => {
       if (!matchesCurrentCallId(data)) return;
@@ -722,10 +717,7 @@ export default function CallModal({
             : "Call ended by server."),
         isBalanceExhausted ? "warning" : "error"
       );
-      if (isBalanceExhausted) {
-        setIsExhausted(true);
-      }
-      terminateCallRef.current?.(isBalanceExhausted);
+      terminateCallRef.current?.();
     };
     const handleBalanceUpdated = (data) => {
       if (!matchesCurrentCallId(data)) return;
@@ -756,12 +748,8 @@ export default function CallModal({
       if (typeof data?.rewardsRupees === "number" && Number.isFinite(data.rewardsRupees)) {
         totalRewardsINRRef.current = Number(data.rewardsRupees.toFixed(2));
       }
-      if (typeof data?.billedSeconds === "number" && data.billedSeconds > 0) {
-        billedSecondsRef.current = Math.max(billedSecondsRef.current, Math.floor(data.billedSeconds));
-        billedMinutesRef.current = Number((billedSecondsRef.current / 60).toFixed(2));
-      } else if (typeof data?.minuteIndex === "number" && data.minuteIndex > 0) {
+      if (typeof data?.minuteIndex === "number" && data.minuteIndex > 0) {
         lastSyncedMinuteRef.current = Math.max(lastSyncedMinuteRef.current, data.minuteIndex);
-        billedMinutesRef.current = Math.max(billedMinutesRef.current, data.minuteIndex);
       }
       if (typeof data?.serverStartTime === "number" && Number.isFinite(data.serverStartTime)) {
         serverStartTimeRef.current = data.serverStartTime;
@@ -797,12 +785,6 @@ export default function CallModal({
       }
       serverBalanceSyncedRef.current = true;
       settledSummaryRef.current = data;
-      if (typeof data?.billedSeconds === "number") {
-        billedSecondsRef.current = data.billedSeconds;
-      }
-      if (typeof data?.billedMinutes === "number") {
-        billedMinutesRef.current = data.billedMinutes;
-      }
       if (typeof data?.coinsDeducted === "number") {
         totalCoinsDeductedRef.current = data.coinsDeducted;
       }
@@ -1133,7 +1115,7 @@ export default function CallModal({
     ) {
       triggerHaptic([30, 80, 40]);
       notifyRef.current?.("Host is busy or declined the call.", "warning");
-      terminateCallRef.current?.(false);
+      terminateCallRef.current?.();
     }
   }, [activeCallEventId, activeCallStatus, callState]);
 
@@ -1220,7 +1202,7 @@ export default function CallModal({
         "Call setup information is incomplete. The call cannot continue.",
         "error"
       );
-      terminateCallRef.current?.(false);
+      terminateCallRef.current?.();
       return;
     }
     if (!hasStartedServerSessionRef.current && !awaitingMediaRef.current) {
@@ -1241,7 +1223,7 @@ export default function CallModal({
 
   useEffect(() => {
     let interval;
-    if (callState === "connected" && !isExhausted) {
+    if (callState === "connected") {
       const localStartMs = Date.now();
       interval = setInterval(() => {
         const baseStart = serverStartTimeRef.current || localStartMs;
@@ -1250,7 +1232,7 @@ export default function CallModal({
       }, 1000);
     }
     return () => clearInterval(interval);
-  }, [callState, isExhausted]);
+  }, [callState]);
 
   const formatTime = (seconds) => {
     const mins = Math.floor(seconds / 60);
@@ -1260,10 +1242,10 @@ export default function CallModal({
 
   const isConnected = callState === "connected";
 
-  // Function to terminate call and finalize server-synced coins & earnings summary
+  // Function to terminate call and report final server-synced call details
 
   const terminateCall = useCallback(
-    (exhausted = false, { wasHostBusy = false } = {}) => {
+    ({ wasHostBusy = false } = {}) => {
       if (endedRef.current) return;
       endedRef.current = true;
       playCallEndSound();
@@ -1279,14 +1261,6 @@ export default function CallModal({
       const isServerSynced = Boolean(settled || serverBalanceSyncedRef.current);
       const finalDurationSeconds =
         typeof settled?.durationSeconds === "number" ? settled.durationSeconds : duration;
-      const billedSeconds =
-        settled?.billedSeconds ??
-        (billedSecondsRef.current > 0 ? billedSecondsRef.current : finalDurationSeconds);
-      const billedMinutes =
-        settled?.billedMinutes ??
-        (billedMinutesRef.current > 0
-          ? billedMinutesRef.current
-          : Number((billedSeconds / 60).toFixed(2)));
       const coinsDeducted =
         settled?.coinsDeducted ?? (isServerSynced ? totalCoinsDeductedRef.current : 0);
       const customerAmount =
@@ -1311,8 +1285,6 @@ export default function CallModal({
         callType: callData?.type,
         duration: formatTime(finalDurationSeconds),
         durationSeconds: finalDurationSeconds,
-        billedSeconds,
-        billedMinutes,
         coinsDeducted,
         customerAmount,
         providerAmount,
@@ -1330,10 +1302,8 @@ export default function CallModal({
           typeof settled?.callerRemainingBalance === "number"
             ? settled.callerRemainingBalance
             : fallbackRemaining,
-        isExhausted: exhausted || isExhausted,
         wasHostBusy,
         isConnected,
-        alreadyDeducted: isServerSynced,
         serverSynced: isServerSynced,
       };
       if (onCallEnded) {
@@ -1347,7 +1317,6 @@ export default function CallModal({
       isConnected,
       duration,
       customerBalance,
-      isExhausted,
       onCallEnded,
       onClose,
       cleanUpMediaStreams,
@@ -1360,7 +1329,7 @@ export default function CallModal({
   }, [terminateCall]);
 
   const handleEndCall = () => {
-    terminateCall(false);
+    terminateCall();
   };
 
   // Safety / Report handler
@@ -1408,7 +1377,7 @@ export default function CallModal({
     setIsSubmittingReport(false);
     setReportNotes("");
     setShowSafetyModal(false);
-    terminateCall(false);
+    terminateCall();
   };
 
   const hostDisplayName = callData?.user?.name || "Host";

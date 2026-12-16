@@ -28,7 +28,6 @@ import HistoryDetailModal from "./components/HistoryDetailModal";
 import CoinPackCard from "./components/CoinPackCard";
 import BottomNavigation from "./components/BottomNavigation";
 import CallModal from "./components/CallModal";
-import CallEndSummaryModal from "./components/CallEndSummaryModal";
 import InsufficientBalanceModal from "./components/InsufficientBalanceModal";
 import PurchaseModal from "./components/PurchaseModal";
 import AppDownloadModal from "./components/AppDownloadModal";
@@ -95,7 +94,6 @@ export default function RoseSparkeFrontend() {
   const [selectedProfileUser, setSelectedProfileUser] = useState(null);
   const [selectedHistoryItem, setSelectedHistoryItem] = useState(null);
   const [reportTargetHost, setReportTargetHost] = useState(null);
-  const [callEndSummary, setCallEndSummary] = useState(null);
   const [selectedPack, setSelectedPack] = useState(null);
   const [insufficientBalanceInfo, setInsufficientBalanceInfo] = useState(null);
   const [showDownloadModal, setShowDownloadModal] = useState(false);
@@ -353,41 +351,6 @@ export default function RoseSparkeFrontend() {
       ) {
         setUserBalance?.(data.callerRemainingBalance);
       }
-      setCallEndSummary((prev) => {
-        if (!prev) return prev;
-        if (data?.callId && prev.callId && String(data.callId) !== String(prev.callId)) {
-          return prev;
-        }
-        const settledSec =
-          typeof data?.durationSeconds === "number" && Number.isFinite(data.durationSeconds)
-            ? Math.max(0, Math.floor(data.durationSeconds))
-            : prev.durationSeconds;
-        const mins = Math.floor((settledSec || 0) / 60);
-        const secs = (settledSec || 0) % 60;
-        const formattedDuration = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-        return {
-          ...prev,
-          duration: formattedDuration,
-          durationSeconds: settledSec,
-          billedSeconds:
-            typeof data?.billedSeconds === "number" ? data.billedSeconds : prev.billedSeconds,
-          billedMinutes:
-            typeof data?.billedMinutes === "number" ? data.billedMinutes : prev.billedMinutes,
-          coinsDeducted:
-            typeof data?.coinsDeducted === "number" ? data.coinsDeducted : prev.coinsDeducted,
-          customerAmount:
-            typeof data?.netBilledRupees === "number" ? data.netBilledRupees : prev.customerAmount,
-          totalBilledRupees:
-            typeof data?.netBilledRupees === "number"
-              ? data.netBilledRupees
-              : prev.totalBilledRupees,
-          remainingBalance:
-            typeof data?.callerRemainingBalance === "number"
-              ? data.callerRemainingBalance
-              : prev.remainingBalance,
-          serverSynced: true,
-        };
-      });
       if (data?.rewardCreated) {
         refreshRewards();
       }
@@ -487,6 +450,9 @@ export default function RoseSparkeFrontend() {
       showToast("The call has ended because the host went offline.", "info");
       releaseHostCall(activeCall.user.id);
       setActiveCall(null);
+      setSelectedProfileUser(null);
+      setSelectedHistoryItem(null);
+      setActiveTab("discover");
       refreshCallHistory();
     }
   }, [activeCall, activeCallEvent, hostList, showToast, releaseHostCall, refreshCallHistory]);
@@ -766,12 +732,18 @@ export default function RoseSparkeFrontend() {
     const host = summary?.user;
     if (!host?.id) {
       setActiveCall(null);
+      setSelectedProfileUser(null);
+      setSelectedHistoryItem(null);
+      setActiveTab("discover");
       return;
     }
 
     const preserveBusy = Boolean(summary?.wasHostBusy);
     releaseHostCall(host.id, { clearBusy: !preserveBusy });
     setActiveCall(null);
+    setSelectedProfileUser(null);
+    setSelectedHistoryItem(null);
+    setActiveTab("discover");
 
     const isConnected = Boolean(summary.isConnected);
     const customerAmount = Number(summary.totalBilledRupees ?? summary.customerAmount ?? 0);
@@ -831,7 +803,6 @@ export default function RoseSparkeFrontend() {
           "success"
         );
       }
-      setCallEndSummary(summary);
       refreshRewards();
     } else if (summary.duration && summary.duration !== "00:00") {
       showToast(`Call ended with ${host.name || "host"} (${summary.duration})`, "info");
@@ -853,6 +824,9 @@ export default function RoseSparkeFrontend() {
       }
       return null;
     });
+    setSelectedProfileUser(null);
+    setSelectedHistoryItem(null);
+    setActiveTab("discover");
   }, [releaseHostCall]);
 
   const handleRewardClaimed = async (rewardId) => {
@@ -1128,26 +1102,6 @@ export default function RoseSparkeFrontend() {
           }}
           onBlockHost={handleBlockHost}
           onReportHost={(host) => setReportTargetHost(host)}
-        />
-      )}
-
-      {callEndSummary && (
-        <CallEndSummaryModal
-          summaryData={callEndSummary}
-          onClose={() => setCallEndSummary(null)}
-          onTopUpCoins={() => {
-            setCallEndSummary(null);
-            setActiveTab("store");
-          }}
-          onCallAgain={(host, callType) => {
-            setCallEndSummary(null);
-            return callType === "video" ? handleVideoCall(host) : handleVoiceCall(host);
-          }}
-          onReportHost={(host, callId) => {
-            setCallEndSummary(null);
-            setReportTargetHost({ ...host, callId });
-          }}
-          showToast={showToast}
         />
       )}
 
