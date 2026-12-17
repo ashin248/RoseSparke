@@ -666,22 +666,47 @@ export function createCashfreeReversePennyDrop(
 
 /**
  * Fetches Reverse Penny Drop status and verified bank/UPI details from Cashfree Verification Suite.
+ * Uses Cashfree's official GET /verification/remitter/status endpoint (ref_id / verification_id)
+ * with graceful fallback to GET /verification/reverse-penny-drop for API version compatibility.
  */
-export function getCashfreeReversePennyDropStatus(
+export async function getCashfreeReversePennyDropStatus(
   { refId = "", verificationId = "" } = {},
   config = getCashfreeVerificationConfig()
 ) {
-  const params = new URLSearchParams();
-  if (refId && String(refId).trim()) {
-    params.set("ref_id", String(refId).trim());
-  } else if (verificationId && String(verificationId).trim()) {
-    params.set("verification_id", String(verificationId).trim());
+  const cleanRef = String(refId || "").trim();
+  const cleanVerif = String(verificationId || "").trim();
+
+  const attempts = [];
+  if (cleanRef) {
+    attempts.push(`/remitter/status?ref_id=${encodeURIComponent(cleanRef)}`);
   }
-  const qs = params.toString();
-  return cashfreeVerificationRequest(`/reverse-penny-drop${qs ? `?${qs}` : ""}`, {
-    method: "GET",
-    config,
-  });
+  if (cleanVerif) {
+    attempts.push(`/remitter/status?verification_id=${encodeURIComponent(cleanVerif)}`);
+  }
+  if (cleanVerif) {
+    attempts.push(`/reverse-penny-drop?verification_id=${encodeURIComponent(cleanVerif)}`);
+  }
+  if (cleanRef) {
+    attempts.push(`/reverse-penny-drop?ref_id=${encodeURIComponent(cleanRef)}`);
+  }
+
+  let lastErr = null;
+  for (const endpoint of attempts) {
+    try {
+      return await cashfreeVerificationRequest(endpoint, {
+        method: "GET",
+        config,
+      });
+    } catch (err) {
+      lastErr = err;
+      const status = Number(err?.status) || 0;
+      if (![400, 404, 405, 422].includes(status)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr || new Error("Unable to fetch Reverse Penny Drop status from Cashfree.");
 }
 
 /**

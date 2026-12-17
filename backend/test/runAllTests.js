@@ -9387,7 +9387,11 @@ async function runSuite() {
                 }),
             };
           }
-          if (String(url).includes("/verification/reverse-penny-drop") && (!opts.method || opts.method === "GET")) {
+          if (
+            (String(url).includes("/verification/remitter/status") ||
+              String(url).includes("/verification/reverse-penny-drop")) &&
+            (!opts.method || opts.method === "GET")
+          ) {
             return {
               ok: true,
               status: 200,

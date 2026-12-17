@@ -1934,10 +1934,15 @@ export async function checkHostBankLinkStatus({ host, refId, io = null, req = nu
       cfVerifConfig
     );
   } catch (pollErr) {
+    console.warn(
+      `[Cashfree Reverse Penny Drop Status Error] refId=${session.refId} status=${pollErr?.status || "unknown"} code=${pollErr?.code || "none"} message=${pollErr?.message || "unknown"}`
+    );
     return {
       statusCode: 502,
       body: {
         success: false,
+        gatewayStatusCode: pollErr?.status || null,
+        gatewayErrorCode: pollErr?.code || null,
         message: pollErr?.message || "Unable to fetch verification status from Cashfree.",
       },
     };

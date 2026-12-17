@@ -79,6 +79,7 @@ export function useHostPayouts({
   const isCheckingStatusRef = useRef(false);
   const pollTimerRef = useRef(null);
   const pollStartedAtRef = useRef(0);
+  const pollErrorCountRef = useRef(0);
   const activeRefIdRef = useRef("");
   const activePayoutIdRef = useRef("");
 
@@ -311,8 +312,19 @@ export function useHostPayouts({
       try {
         const res = await hostApi.getBankLinkStatus(targetRef, options);
         if (!res?.success) {
+          pollErrorCountRef.current += 1;
+          if (pollErrorCountRef.current >= 3) {
+            stopPolling();
+            setLinkError(
+              res?.message ||
+                "Unable to check verification status right now. Tap 'Check Status' to retry."
+            );
+          }
           return res;
         }
+
+        pollErrorCountRef.current = 0;
+        setLinkError("");
 
         const st = String(res.status || "").toLowerCase();
         if (st === "verified" && res.payoutAccount) {
@@ -414,6 +426,7 @@ export function useHostPayouts({
 
       activeRefIdRef.current = res.refId;
       pollStartedAtRef.current = Date.now();
+      pollErrorCountRef.current = 0;
       setLinkIntent(intentPayload);
       setLinkStatus("awaiting_upi");
 
