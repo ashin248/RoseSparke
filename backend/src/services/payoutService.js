@@ -2084,12 +2084,18 @@ export async function processCashfreeVerificationWebhook({
   );
 
   // Cashfree Dashboard "Test & Add URL" sends a non-mutating connectivity probe
-  // (e.g., empty body, {}, { type: "WEBHOOK", data: { test_object: ... } }, or TEST event)
-  // often without live HMAC signature headers. Acknowledge safely with zero DB mutations,
-  // while strictly requiring valid HMAC-SHA256 + fresh timestamp for every real event.
+  // (e.g., unsigned LOW_BALANCE_ALERT, empty body, {}, { type: "WEBHOOK", data: { test_object: ... } },
+  // or TEST event) without live HMAC signature headers. Acknowledge safely with zero DB mutations,
+  // alerts, or emails, while strictly requiring valid HMAC-SHA256 + fresh timestamp for every real event.
+  const isUnsignedLowBalanceProbe =
+    !timestamp &&
+    !signature &&
+    (eventType === "LOW_BALANCE_ALERT" || eventType.includes("LOW_BALANCE"));
   const isDashboardTestProbe =
     !hasActionableFields &&
-    (!rawBody ||
+    !eventType.startsWith("RPD_") &&
+    (isUnsignedLowBalanceProbe ||
+      !rawBody ||
       rawBody.trim() === "{}" ||
       eventType === "WEBHOOK" ||
       eventType.includes("TEST") ||
@@ -2098,6 +2104,12 @@ export async function processCashfreeVerificationWebhook({
       Object.keys(data || {}).length === 0);
 
   if (isDashboardTestProbe) {
+    const topKeys = body && typeof body === "object" ? Object.keys(body).slice(0, 20) : [];
+    const dataKeys =
+      body?.data && typeof body.data === "object" ? Object.keys(body.data).slice(0, 20) : [];
+    console.info(
+      `[Cashfree Verification Webhook] Acknowledged non-mutating test probe (event=${eventType || "none"}, keys=[${topKeys.join(",")}], dataKeys=[${dataKeys.join(",")}])`
+    );
     return {
       statusCode: 200,
       body: {
@@ -3096,20 +3108,31 @@ export async function processCashfreePayoutWebhook({
   const probeCfTransferId = transferData.cf_transfer_id
     ? String(transferData.cf_transfer_id)
     : null;
+  const isUnsignedPayoutLowBalanceProbe =
+    !timestamp &&
+    !signature &&
+    (eventType === "LOW_BALANCE_ALERT" || eventType.includes("LOW_BALANCE"));
   const isPayoutTestProbe =
     !probeTransferId &&
     !probeCfTransferId &&
-    !eventType.includes("LOW_BALANCE") &&
     !eventType.startsWith("TRANSFER_") &&
-    (!rawBody ||
-      rawBody.trim() === "{}" ||
-      eventType === "WEBHOOK" ||
-      eventType.includes("TEST") ||
-      body?.test === true ||
-      Boolean(body?.data?.test_object) ||
-      Object.keys(transferData || {}).length === 0);
+    (isUnsignedPayoutLowBalanceProbe ||
+      (!eventType.includes("LOW_BALANCE") &&
+        (!rawBody ||
+          rawBody.trim() === "{}" ||
+          eventType === "WEBHOOK" ||
+          eventType.includes("TEST") ||
+          body?.test === true ||
+          Boolean(body?.data?.test_object) ||
+          Object.keys(transferData || {}).length === 0)));
 
   if (isPayoutTestProbe) {
+    const topKeys = body && typeof body === "object" ? Object.keys(body).slice(0, 20) : [];
+    const dataKeys =
+      body?.data && typeof body.data === "object" ? Object.keys(body.data).slice(0, 20) : [];
+    console.info(
+      `[Cashfree Payout Webhook] Acknowledged non-mutating test probe (event=${eventType || "none"}, keys=[${topKeys.join(",")}], dataKeys=[${dataKeys.join(",")}])`
+    );
     return {
       statusCode: 200,
       body: {

@@ -9442,14 +9442,33 @@ async function runSuite() {
           "GET /link-status/:refId saves verified Name, UPI ID, IFSC & AES-encrypted Bank Account and exposes strictly XXXXXX4821"
         );
 
-        // 24.4a Cashfree Dashboard "Test & Add URL" unsigned probe succeeds with 200 OK without touching DB
+        // 24.4a Cashfree Dashboard "Test & Add URL" unsigned probes (test_object & LOW_BALANCE_ALERT)
+        // succeed with 200 OK without writing to DB or modifying host state
+        const auditCountBeforeProbe24 = await AuditLog.countDocuments({});
         const probeWhRes = await reqHttp24("/api/host/payout/link-webhook", {
           method: "POST",
           body: { type: "WEBHOOK", data: { test_object: { test_key: "test_value" } } },
         });
+        const lowBalProbeRes = await reqHttp24("/api/host/payout/link-webhook", {
+          method: "POST",
+          body: { event: "LOW_BALANCE_ALERT", alertTime: "2026-12-17 19:29:00", currentBalance: "100" },
+        });
+        const unsignedRpdRes = await reqHttp24("/api/host/payout/link-webhook", {
+          method: "POST",
+          body: {
+            event_type: "RPD_BANK_ACCOUNT_VERIFICATION_SUCCESS",
+            data: { ref_id: "forged_unsigned_ref", status: "SUCCESS", vpa: "hacker@upi" },
+          },
+        });
+        const auditCountAfterProbe24 = await AuditLog.countDocuments({});
         assert(
-          probeWhRes.status === 200 && probeWhRes.json?.test === true,
-          "POST /api/host/payout/link-webhook acknowledges Cashfree Dashboard 'Test & Add URL' probe with HTTP 200"
+          probeWhRes.status === 200 &&
+            probeWhRes.json?.test === true &&
+            lowBalProbeRes.status === 200 &&
+            lowBalProbeRes.json?.test === true &&
+            unsignedRpdRes.status === 401 &&
+            auditCountAfterProbe24 === auditCountBeforeProbe24,
+          "POST /api/host/payout/link-webhook acknowledges unsigned LOW_BALANCE_ALERT & WEBHOOK test probes with 200 (zero DB writes) while rejecting unsigned RPD_BANK_ACCOUNT_VERIFICATION_SUCCESS with 401"
         );
 
         // 24.4 Signed Cashfree Verification Webhook (Rejects invalid signature; processes valid webhook idempotently)
