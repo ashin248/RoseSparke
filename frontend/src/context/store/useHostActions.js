@@ -467,10 +467,14 @@ export function useHostActions({
                 ...(Array.isArray(res.host.languages) ? { languages: res.host.languages } : {}),
                 ...(res.host.bankAccount !== undefined ? { bankAccount: res.host.bankAccount } : {}),
                 ...(res.host.bankAccountLast4 !== undefined ? { bankAccountLast4: res.host.bankAccountLast4 } : {}),
+                ...(res.host.maskedBankAccount !== undefined ? { maskedBankAccount: res.host.maskedBankAccount } : {}),
                 ...(res.host.bankAccountName !== undefined ? { bankAccountName: res.host.bankAccountName } : {}),
+                ...(res.host.accountHolderName !== undefined ? { accountHolderName: res.host.accountHolderName } : {}),
                 ...(res.host.ifsc !== undefined ? { ifsc: res.host.ifsc } : {}),
                 ...(res.host.upiId !== undefined ? { upiId: res.host.upiId } : {}),
                 ...(res.host.gpayNumber !== undefined ? { gpayNumber: res.host.gpayNumber } : {}),
+                ...(res.host.payoutVerified !== undefined ? { payoutVerified: res.host.payoutVerified } : {}),
+                ...(res.host.payoutVerifiedAt !== undefined ? { payoutVerifiedAt: res.host.payoutVerifiedAt } : {}),
                 ...(res.host.preferredPayoutMethod !== undefined
                   ? { preferredPayoutMethod: res.host.preferredPayoutMethod }
                   : {}),

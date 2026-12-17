@@ -120,6 +120,16 @@ export const hostSocket = {
     socketService.on("payout:updated", callback);
     return () => socketService.off("payout:updated", callback);
   },
+
+  subscribeBankLinked(callback) {
+    socketService.on("payout:bank-linked", callback);
+    return () => socketService.off("payout:bank-linked", callback);
+  },
+
+  subscribeBankLinkFailed(callback) {
+    socketService.on("payout:bank-link-failed", callback);
+    return () => socketService.off("payout:bank-link-failed", callback);
+  },
 };
 
 export default hostSocket;

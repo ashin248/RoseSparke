@@ -1,19 +1,15 @@
 /**
  * RoseSparke Host Quick Actions Component
- *
- * Features:
- * - Available wallet balance
- * - Instant withdrawal / transfer action (server-configured minimum, 0% fee)
- * - Linked payout method
- * - Security PIN management
- * - Active payout request & recent transfer history
+ * Zero-typing mobile payout summary card:
+ * - Live available wallet balance + 1-click Instant Withdraw trigger
+ * - Verified payout destination summary (Name, UPI ID, masked XXXXXX4821)
+ * - Security PIN management & latest transfer status
  */
 
 import React from "react";
-import { Building2, KeyRound, Lock, Check, X, Clock } from "lucide-react";
+import { ShieldCheck, KeyRound, Lock, Check, X, Clock, Zap } from "lucide-react";
 
 import { triggerHaptic } from "../../../utils/haptics";
-import { UPI_VPA_REGEX } from "../../../utils/payoutValidation";
 
 export function renderPayoutStatusBadge(status, refundedAt = null) {
   const payoutStatus = String(status ?? "").toLowerCase();
@@ -39,7 +35,7 @@ export function renderPayoutStatusBadge(status, refundedAt = null) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-extrabold">
           <Check className="w-3 h-3 text-emerald-400" />
-          <span>Transferred</span>
+          <span>Credited</span>
         </span>
       );
 
@@ -74,12 +70,12 @@ export function HostQuickActions({
   activePayoutRequest,
   payoutHistory = [],
   payoutMinAmount = 300,
-  onOpenWithdrawModal,
-  onOpenEditPayoutModal,
+  onOpenWalletSheet,
   onOpenChangePinModal,
 }) {
   const balanceValue = Number(activeHost?.walletBalance ?? 0);
   const balance = Number.isFinite(balanceValue) ? Math.max(0, balanceValue) : 0;
+  const withdrawableWhole = Math.floor(balance);
   const minWithdraw =
     Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
       ? Math.floor(Number(payoutMinAmount))
@@ -91,21 +87,21 @@ export function HostQuickActions({
   });
 
   const hasPin = activeHost?.hasPin !== false;
-
-  const bankAccount = String(activeHost?.bankAccount ?? "").trim();
-  const bankLast4 = String(activeHost?.bankAccountLast4 || bankAccount.slice(-4)).slice(-4);
-  const ifsc = String(activeHost?.ifsc ?? "").trim();
-  const upiVpa = String(
-    activeHost?.upiId ||
-      (UPI_VPA_REGEX.test(String(activeHost?.gpayNumber || "").trim())
-        ? activeHost.gpayNumber
-        : "")
+  const upiId = String(activeHost?.upiId || "").trim();
+  const bankLast4 = String(
+    activeHost?.bankAccountLast4 ||
+      String(activeHost?.bankAccount || "").replace(/\D/g, "").slice(-4)
+  )
+    .replace(/\D/g, "")
+    .slice(-4);
+  const maskedAccount =
+    activeHost?.maskedBankAccount || (bankLast4 ? `XXXXXX${bankLast4}` : "");
+  const holderName = String(
+    activeHost?.accountHolderName || activeHost?.bankAccountName || ""
   ).trim();
+  const isLinked = Boolean(upiId || maskedAccount);
 
-  const preferUpi = activeHost?.preferredPayoutMethod === "upi" && Boolean(upiVpa);
-  const showBankAsDefault = !preferUpi && bankAccount.length > 0;
   const payoutAmountValue = Number(activePayoutRequest?.amount);
-
   const formattedPayoutAmount = Number.isFinite(payoutAmountValue)
     ? payoutAmountValue.toLocaleString("en-IN", {
         minimumFractionDigits: 2,
@@ -119,26 +115,11 @@ export function HostQuickActions({
         .slice(0, 4)
     : [];
 
-  const handleWithdraw = () => {
-    triggerHaptic(15);
-    onOpenWithdrawModal?.();
-  };
-
-  const handleEditPayout = () => {
-    triggerHaptic(10);
-    onOpenEditPayoutModal?.();
-  };
-
-  const handleChangePin = () => {
-    triggerHaptic(10);
-    onOpenChangePinModal?.();
-  };
-
   return (
     <div className="space-y-3">
       {/* 1. Available Balance Card */}
       <div className="p-4 rounded-2xl bg-gradient-to-r from-[#290c58] via-[#350d68] to-[#450d5e] border border-purple-500/50 shadow-xl space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div>
             <span className="text-purple-200/90 font-bold text-sm block">
               Available Balance
@@ -149,57 +130,67 @@ export function HostQuickActions({
             </div>
 
             <span className="text-xs text-purple-300 font-medium">
-              Min ₹{minWithdraw} • Zero Fee Payout
+              Min ₹{minWithdraw} • Instant UPI Payout
             </span>
           </div>
 
           <button
             type="button"
-            onClick={handleWithdraw}
-            className="py-2 px-5 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-extrabold text-xs shadow-lg shadow-orange-950/50 transition-all cursor-pointer active:scale-95"
+            onClick={() => {
+              triggerHaptic(15);
+              onOpenWalletSheet?.();
+            }}
+            className="py-2.5 px-4 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-extrabold text-xs shadow-lg shadow-orange-950/50 transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 shrink-0"
           >
-            Transfer
+            <Zap className="w-3.5 h-3.5 fill-white text-white" />
+            <span>
+              {isLinked
+                ? `Withdraw ₹${withdrawableWhole.toLocaleString("en-IN")}`
+                : "Link Bank"}
+            </span>
           </button>
         </div>
       </div>
 
-      {/* 2. Configured Payout Details Card */}
+      {/* 2. Verified Bank / UPI Summary Card (Zero-Typing) */}
       <div className="p-3.5 rounded-2xl bg-[#090b1c] border border-white/10 flex items-center justify-between gap-3 shadow-md">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-2xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
-            <Building2 className="w-5 h-5" />
+          <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+            <ShieldCheck className="w-5 h-5" />
           </div>
 
           <div className="min-w-0">
             <span className="text-xs text-gray-400 font-medium block">
-              {showBankAsDefault
-                ? "Bank Account Transfer"
-                : upiVpa
-                  ? "Google Pay / UPI"
-                  : "Payout Method"}
+              {isLinked ? "Verified Payout Account" : "Instant Bank Verification"}
             </span>
 
-            <div className="text-sm font-black text-white truncate">
-              {showBankAsDefault ? (
-                <span>
-                  ••••{bankLast4}
-                  {ifsc && (
-                    <span className="text-xs text-purple-300 font-mono"> ({ifsc})</span>
-                  )}
-                </span>
-              ) : (
-                upiVpa || "Not Linked"
-              )}
-            </div>
+            {isLinked ? (
+              <div className="space-y-0.5">
+                {holderName && (
+                  <div className="text-xs font-bold text-white truncate">{holderName}</div>
+                )}
+                <div className="text-xs font-mono text-cyan-300 truncate">
+                  {upiId || maskedAccount}
+                  {upiId && maskedAccount ? ` • ${maskedAccount}` : ""}
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs font-bold text-emerald-300">
+                Link via GPay / PhonePe (₹1 auto-refunded)
+              </div>
+            )}
           </div>
         </div>
 
         <button
           type="button"
-          onClick={handleEditPayout}
-          className="px-3 py-1 rounded-full bg-purple-950/80 border border-purple-500/40 text-purple-300 text-xs font-bold hover:bg-purple-900/80 transition-colors cursor-pointer shrink-0"
+          onClick={() => {
+            triggerHaptic(10);
+            onOpenWalletSheet?.({ changeAccount: isLinked });
+          }}
+          className="px-3 py-1.5 rounded-full bg-purple-950/80 border border-purple-500/40 text-purple-300 text-xs font-bold hover:bg-purple-900/80 transition-colors cursor-pointer shrink-0"
         >
-          Change
+          {isLinked ? "Change" : "Link"}
         </button>
       </div>
 
@@ -229,7 +220,10 @@ export function HostQuickActions({
 
         <button
           type="button"
-          onClick={handleChangePin}
+          onClick={() => {
+            triggerHaptic(10);
+            onOpenChangePinModal?.();
+          }}
           className="px-3 py-1 rounded-full bg-cyan-950/80 border border-cyan-500/50 text-cyan-300 text-xs font-bold flex items-center gap-1.5 shadow-sm hover:bg-cyan-900/80 transition-colors cursor-pointer shrink-0"
         >
           <Lock className="w-3 h-3 text-cyan-400" />
@@ -253,7 +247,7 @@ export function HostQuickActions({
 
           <div className="text-[10px] text-gray-400 flex items-center justify-between gap-2">
             <span className="truncate">
-              {activePayoutRequest.method || "Payout method"}
+              {activePayoutRequest.method || "UPI"}
               {activePayoutRequest.utr ? ` • UTR: ${activePayoutRequest.utr}` : ""}
             </span>
 

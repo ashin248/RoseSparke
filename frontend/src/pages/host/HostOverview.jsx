@@ -20,8 +20,7 @@ export function HostOverview({
   activePayoutRequest,
   payoutHistory = [],
   payoutMinAmount = 300,
-  onOpenWithdrawModal,
-  onOpenEditPayoutModal,
+  onOpenWalletSheet,
   onOpenChangePinModal,
   callLedger = [],
   ledgerFilter = "all",
@@ -64,8 +63,7 @@ export function HostOverview({
         activePayoutRequest={activePayoutRequest}
         payoutHistory={payoutHistory}
         payoutMinAmount={payoutMinAmount}
-        onOpenWithdrawModal={onOpenWithdrawModal}
-        onOpenEditPayoutModal={onOpenEditPayoutModal}
+        onOpenWalletSheet={onOpenWalletSheet}
         onOpenChangePinModal={onOpenChangePinModal}
       />
 

@@ -1,12 +1,9 @@
 import { useCallback } from "react";
-import hostApi from "../../services/host/hostApi";
 
 /**
- * Custom hook for Server-Synchronized Wallet Balances, Withdrawals, and Call Transaction UI records.
+ * Custom hook for Server-Synchronized Wallet Balances and Call Transaction UI records.
  */
 export function useBillingActions({
-  hostsRef,
-  currentHostRef,
   setHosts,
   setCurrentHost,
   userBalanceRef,
@@ -14,7 +11,6 @@ export function useBillingActions({
   setClients,
   setCallTransactions,
   authUser,
-  payoutMinAmount = 0,
 }) {
   // 1. Authoritative Host balance sync (from backend API or Socket.IO payout:updated)
   const syncHostBalance = useCallback(
@@ -38,95 +34,7 @@ export function useBillingActions({
     [setHosts, setCurrentHost]
   );
 
-  // 2. Host Cashout / Instant Withdraw (100% Backend-Authoritative Cashfree Payouts V2)
-  const hostWithdraw = useCallback(
-    async (hostId, amount, paymentMethod = "UPI") => {
-      const numericAmount = Number(amount);
-      const minAmt = Number(payoutMinAmount) || 0;
-      if (
-        !Number.isFinite(numericAmount) ||
-        !Number.isInteger(numericAmount) ||
-        numericAmount <= 0 ||
-        (minAmt > 0 && numericAmount < minAmt)
-      ) {
-        return {
-          success: false,
-          message:
-            minAmt > 0
-              ? `Minimum withdrawal amount is ₹${minAmt} (whole rupees only).`
-              : "Please enter a valid positive whole-rupee withdrawal amount.",
-        };
-      }
-
-      if (!hostId) {
-        return { success: false, message: "Please log in with a valid Host account." };
-      }
-
-      const activeHostRecord =
-        currentHostRef?.current && String(currentHostRef.current.id) === String(hostId)
-          ? currentHostRef.current
-          : hostsRef.current.find((h) => String(h.id) === String(hostId));
-      const hasKnownBalance =
-        activeHostRecord &&
-        (activeHostRecord.walletBalance !== undefined ||
-          activeHostRecord.earningsPending !== undefined);
-      const currentBalance = hasKnownBalance
-        ? Number(activeHostRecord.walletBalance ?? activeHostRecord.earningsPending) || 0
-        : null;
-      if (currentBalance !== null && currentBalance < numericAmount) {
-        return {
-          success: false,
-          message: `Insufficient host balance. Current: ₹${currentBalance.toFixed(2)}`,
-        };
-      }
-
-      let backendRes;
-      try {
-        backendRes = await hostApi.requestWithdrawal(hostId, {
-          amount: numericAmount,
-          paymentMethod,
-        });
-      } catch (err) {
-        return {
-          success: false,
-          status: err?.status,
-          code: err?.code,
-          retryAfterSeconds: err?.retryAfterSeconds,
-          message: err?.message || "Failed to submit withdrawal request to server.",
-        };
-      }
-
-      if (typeof backendRes?.remainingBalance === "number") {
-        syncHostBalance(hostId, backendRes.remainingBalance);
-      }
-
-      if (!backendRes || !backendRes.success) {
-        return {
-          success: false,
-          status: backendRes?.status,
-          code: backendRes?.code,
-          retryAfterSeconds: backendRes?.retryAfterSeconds,
-          refunded: Boolean(backendRes?.refunded),
-          payout: backendRes?.payout || null,
-          remainingBalance: backendRes?.remainingBalance,
-          message: backendRes?.message || "Withdrawal request failed on server.",
-        };
-      }
-
-      const serverPayout = backendRes.payout;
-
-      return {
-        success: true,
-        message: backendRes.message || `₹${numericAmount} payout processed.`,
-        payout: serverPayout,
-        remainingBalance: backendRes.remainingBalance,
-        requiresAdminReview: Boolean(backendRes.requiresAdminReview),
-      };
-    },
-    [hostsRef, currentHostRef, syncHostBalance, payoutMinAmount]
-  );
-
-  // 3. Authoritative balance sync (from backend API or Socket.IO event)
+  // 2. Authoritative balance sync (from backend API or Socket.IO event)
   const syncUserBalance = useCallback(
     (newBalance) => {
       const parsed = Number(newBalance);
@@ -184,7 +92,6 @@ export function useBillingActions({
 
   return {
     syncHostBalance,
-    hostWithdraw,
     setUserBalance: syncUserBalance,
     recordCallTransaction,
   };

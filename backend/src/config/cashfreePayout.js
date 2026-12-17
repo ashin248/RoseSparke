@@ -20,6 +20,17 @@ let warnedMissingPayoutPublicKeyInProd = false;
 
 export { maskBankAccount };
 
+/**
+ * Formats a bank account number (or last-4 digits) as an X-masked string exposing
+ * strictly the last 4 digits (e.g. "XXXXXX4821"). Never reveals full digits.
+ */
+export function formatMaskedBankAccountX(rawAccountOrLast4) {
+  const digits = String(rawAccountOrLast4 || "").replace(/\D/g, "");
+  if (!digits) return "";
+  const last4 = digits.slice(-4);
+  return `XXXXXX${last4}`;
+}
+
 const isPlaceholderValue = (value) =>
   !value || /^your_cashfree_/i.test(String(value).trim());
 
@@ -366,9 +377,7 @@ export function logCashfreePayoutStartupStatus() {
     const cfg = getCashfreePayoutConfig();
     if (!cfg.isConfigured) {
       console.log(`💸 Cashfree Payouts: Dev Sandbox mode (${cfg.environment})`);
-      return;
-    }
-    if (cfg.hasPublicKey) {
+    } else if (cfg.hasPublicKey) {
       console.log(
         `💸 Cashfree Payouts V2: Ready (${cfg.environment}) — RSA x-cf-signature active (${cfg.publicKeySource})`
       );
@@ -379,6 +388,19 @@ export function logCashfreePayoutStartupStatus() {
     }
   } catch (err) {
     console.warn(`⚠️ [Cashfree Payouts Warning] ${err?.message || err}`);
+  }
+
+  try {
+    const vCfg = getCashfreeVerificationConfig();
+    if (!vCfg.isConfigured) {
+      console.log(`🔐 Cashfree Verification (Reverse Penny Drop): Dev Sandbox mode (${vCfg.environment})`);
+    } else {
+      console.log(
+        `🔐 Cashfree Verification (Reverse Penny Drop): Ready (${vCfg.environment})${vCfg.hasPublicKey ? ` — RSA x-cf-signature active (${vCfg.publicKeySource})` : ""}`
+      );
+    }
+  } catch (err) {
+    console.warn(`⚠️ [Cashfree Verification Warning] ${err?.message || err}`);
   }
 }
 
@@ -456,6 +478,267 @@ export function getCashfreeTransferStatus(transferId, config = getCashfreePayout
 }
 
 /**
+ * Resolves optional RSA Public Key for Cashfree Verification Suite (Secure ID)
+ * to support x-cf-signature 2FA on dynamic-IP cloud hosts (e.g., Render).
+ */
+export function resolveCashfreeVerificationPublicKey() {
+  const rawInline = String(process.env.CASHFREE_VERIFICATION_PUBLIC_KEY || "").trim();
+  if (rawInline && !isPlaceholderValue(rawInline)) {
+    const publicKeyPem = normalizeCashfreePublicKeyPem(rawInline);
+    if (publicKeyPem) {
+      return { configured: true, publicKeyPem, source: "env" };
+    }
+  }
+
+  const rawBase64 = String(process.env.CASHFREE_VERIFICATION_PUBLIC_KEY_BASE64 || "").trim();
+  if (rawBase64 && !isPlaceholderValue(rawBase64)) {
+    const publicKeyPem = normalizeCashfreePublicKeyPem(rawBase64);
+    if (publicKeyPem) {
+      return { configured: true, publicKeyPem, source: "env_base64" };
+    }
+  }
+
+  const keyPath = String(process.env.CASHFREE_VERIFICATION_PUBLIC_KEY_PATH || "").trim();
+  if (keyPath && !isPlaceholderValue(keyPath)) {
+    if (!fs.existsSync(keyPath)) {
+      throw new Error(
+        `Cashfree Verification public key file not found at CASHFREE_VERIFICATION_PUBLIC_KEY_PATH (${keyPath}).`
+      );
+    }
+    const fileContents = fs.readFileSync(keyPath, "utf8");
+    const publicKeyPem = normalizeCashfreePublicKeyPem(fileContents);
+    if (publicKeyPem) {
+      return { configured: true, publicKeyPem, source: "file" };
+    }
+  }
+
+  return { configured: false, publicKeyPem: "", source: "none" };
+}
+
+/**
+ * Resolves Cashfree Verification Suite (Reverse Penny Drop) configuration lazily from process.env.
+ * Throws a configuration error in production if credentials are missing or placeholders.
+ */
+export function getCashfreeVerificationConfig() {
+  const clientId = String(process.env.CASHFREE_VERIFICATION_CLIENT_ID || "").trim();
+  const clientSecret = String(process.env.CASHFREE_VERIFICATION_CLIENT_SECRET || "").trim();
+  const webhookSecret = String(process.env.CASHFREE_VERIFICATION_WEBHOOK_SECRET || "").trim();
+
+  const explicitEnv = String(process.env.CASHFREE_VERIFICATION_ENV || "")
+    .trim()
+    .toLowerCase();
+  const isProductionNode = process.env.NODE_ENV === "production";
+
+  let environment;
+  if (
+    explicitEnv === "production" ||
+    explicitEnv === "prod" ||
+    explicitEnv === "live"
+  ) {
+    environment = "production";
+  } else if (
+    explicitEnv === "sandbox" ||
+    explicitEnv === "test" ||
+    explicitEnv === "development"
+  ) {
+    environment = "sandbox";
+  } else if (isProductionNode) {
+    environment = "production";
+  } else {
+    environment = "sandbox";
+  }
+
+  const baseUrl =
+    environment === "production"
+      ? "https://api.cashfree.com/verification"
+      : "https://sandbox.cashfree.com/verification";
+
+  const isProductionMode = isProductionNode || environment === "production";
+  const isConfigured = !isPlaceholderValue(clientId) && !isPlaceholderValue(clientSecret);
+
+  if (!isConfigured && isProductionMode) {
+    throw new Error(
+      "Cashfree Verification configuration error: Missing CASHFREE_VERIFICATION_CLIENT_ID or CASHFREE_VERIFICATION_CLIENT_SECRET in production."
+    );
+  }
+
+  const publicKeyInfo = resolveCashfreeVerificationPublicKey();
+
+  return {
+    clientId: isConfigured ? clientId : "",
+    clientSecret: isConfigured ? clientSecret : "",
+    webhookSecret:
+      !isPlaceholderValue(webhookSecret)
+        ? webhookSecret
+        : isConfigured
+        ? clientSecret
+        : "",
+    publicKeyPem: publicKeyInfo.publicKeyPem,
+    hasPublicKey: publicKeyInfo.configured,
+    publicKeySource: publicKeyInfo.source,
+    environment,
+    baseUrl,
+    isConfigured,
+    isProductionMode,
+    isDevSandbox: !isConfigured && !isProductionMode,
+  };
+}
+
+export function buildCashfreeVerificationHeaders(config) {
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "x-client-id": config.clientId,
+    "x-client-secret": config.clientSecret,
+  };
+
+  const publicKeyPem =
+    config?.publicKeyPem || resolveCashfreeVerificationPublicKey().publicKeyPem;
+  if (publicKeyPem && config?.clientId) {
+    headers["x-cf-signature"] = generateCashfreePayoutSignature(
+      config.clientId,
+      publicKeyPem
+    );
+  }
+
+  return headers;
+}
+
+/**
+ * Executes an authenticated JSON request against Cashfree Verification Suite API.
+ */
+export async function cashfreeVerificationRequest(
+  endpoint,
+  { method = "GET", body = null, config = getCashfreeVerificationConfig() } = {}
+) {
+  if (!config.isConfigured) {
+    throw new Error("Cashfree Verification API credentials are not configured.");
+  }
+
+  const fetchOptions = {
+    method,
+    headers: buildCashfreeVerificationHeaders(config),
+    signal: AbortSignal.timeout(15000),
+  };
+  if (body && String(method).toUpperCase() !== "GET") {
+    fetchOptions.body = JSON.stringify(body);
+  }
+
+  const response = await fetch(`${config.baseUrl}${endpoint}`, fetchOptions);
+  const rawText = await response.text();
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = { message: rawText };
+    }
+  }
+
+  if (!response.ok) {
+    const err = new Error(
+      data?.message ||
+        data?.code ||
+        `Cashfree Verification API request failed (${response.status})`
+    );
+    err.status = response.status;
+    err.code = data?.code || null;
+    err.gatewayResponse = data;
+    throw err;
+  }
+
+  return data;
+}
+
+/**
+ * Creates a Reverse Penny Drop (UPI Intent ₹1 verification) request in Cashfree Verification Suite.
+ */
+export function createCashfreeReversePennyDrop(
+  payload,
+  config = getCashfreeVerificationConfig()
+) {
+  return cashfreeVerificationRequest("/reverse-penny-drop", {
+    method: "POST",
+    body: payload,
+    config,
+  });
+}
+
+/**
+ * Fetches Reverse Penny Drop status and verified bank/UPI details from Cashfree Verification Suite.
+ */
+export function getCashfreeReversePennyDropStatus(
+  { refId = "", verificationId = "" } = {},
+  config = getCashfreeVerificationConfig()
+) {
+  const params = new URLSearchParams();
+  if (refId && String(refId).trim()) {
+    params.set("ref_id", String(refId).trim());
+  } else if (verificationId && String(verificationId).trim()) {
+    params.set("verification_id", String(verificationId).trim());
+  }
+  const qs = params.toString();
+  return cashfreeVerificationRequest(`/reverse-penny-drop${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    config,
+  });
+}
+
+/**
+ * Normalizes and derives mobile UPI app intent deep links (`upi://`, `gpay://`, `phonepe://`, `paytmmp://`, `bhim://`)
+ * from a Cashfree Reverse Penny Drop creation response.
+ */
+export function buildUpiIntentDeepLinks(cfResp = {}) {
+  const nested = cfResp?.upi_links || cfResp?.payment_links || cfResp?.links || {};
+  const rawUpi = String(
+    cfResp?.upi_link ||
+      nested?.upi_link ||
+      nested?.default ||
+      nested?.upi ||
+      cfResp?.url ||
+      ""
+  ).trim();
+
+  const extractQuery = (uri) => {
+    const qIdx = uri.indexOf("?");
+    return qIdx >= 0 ? uri.slice(qIdx + 1) : "";
+  };
+
+  const query = rawUpi.toLowerCase().startsWith("upi://") ? extractQuery(rawUpi) : "";
+
+  const upiLink = rawUpi;
+  const gpayLink =
+    String(cfResp?.gpay || nested?.gpay || "").trim() ||
+    (query ? `gpay://upi/pay?${query}` : upiLink);
+  const phonepeLink =
+    String(cfResp?.phonepe || nested?.phonepe || "").trim() ||
+    (query ? `phonepe://pay?${query}` : upiLink);
+  const paytmLink =
+    String(cfResp?.paytm || nested?.paytm || "").trim() ||
+    (query ? `paytmmp://pay?${query}` : upiLink);
+  const bhimLink =
+    String(cfResp?.bhim || nested?.bhim || "").trim() ||
+    (query ? `bhim://upi/pay?${query}` : upiLink);
+
+  const qrCode = String(cfResp?.qr_code || cfResp?.qrcode || "").trim();
+  const parsedExpiry = cfResp?.valid_upto ? new Date(cfResp.valid_upto) : null;
+  const validUpto =
+    parsedExpiry && Number.isFinite(parsedExpiry.getTime())
+      ? parsedExpiry
+      : new Date(Date.now() + 10 * 60 * 1000);
+
+  return {
+    upiLink,
+    gpayLink,
+    phonepeLink,
+    paytmLink,
+    bhimLink,
+    qrCode,
+    validUpto,
+  };
+}
+
+/**
  * Validates that a Cashfree webhook timestamp (epoch ms or epoch s) is within ±maxSkewMs (default 5 min)
  * to defend against replay attacks.
  */
@@ -512,19 +795,27 @@ export default {
   estimateCashfreePayoutFeeINR,
   computeMaxAdminWithdrawableAfterFee,
   maskBankAccount,
+  formatMaskedBankAccountX,
   isValidIfsc,
   isValidBankAccount,
   isValidUpiVpa,
   normalizeCashfreePublicKeyPem,
   resolveCashfreePayoutPublicKey,
+  resolveCashfreeVerificationPublicKey,
   generateCashfreePayoutSignature,
   getCashfreePayoutConfig,
+  getCashfreeVerificationConfig,
   buildCashfreePayoutHeaders,
+  buildCashfreeVerificationHeaders,
   logCashfreePayoutStartupStatus,
   cashfreePayoutRequest,
+  cashfreeVerificationRequest,
   createCashfreeBeneficiary,
   createCashfreeTransfer,
   getCashfreeTransferStatus,
+  createCashfreeReversePennyDrop,
+  getCashfreeReversePennyDropStatus,
+  buildUpiIntentDeepLinks,
   isWebhookTimestampFresh,
   verifyCashfreePayoutWebhookSignature,
 };

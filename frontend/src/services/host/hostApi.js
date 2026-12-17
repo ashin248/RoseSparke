@@ -200,23 +200,41 @@ export const hostApi = {
     return data;
   },
 
-  async requestWithdrawal(hostId, payloadOrAmount, paymentMethod = "UPI", accountDetails = {}) {
-    let payload = {};
-    if (typeof payloadOrAmount === "object" && payloadOrAmount !== null) {
-      payload = payloadOrAmount;
-    } else {
-      payload = {
-        amount: payloadOrAmount,
-        paymentMethod,
-        accountDetails,
-      };
-    }
-    const endpoint = hostId ? `/${encodeURIComponent(hostId)}/withdraw` : "/withdraw";
-    const res = await apiFetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+  async createBankLinkIntent() {
+    const res = await apiFetch(
+      "/payout/link-intent",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      "/host"
+    );
+    return parseHostResponse(res);
+  },
+
+  async getBankLinkStatus(refId, options = {}) {
+    const query = options?.simulate
+      ? `?simulate=${encodeURIComponent(options.simulate)}`
+      : "";
+    const res = await apiFetch(
+      `/payout/link-status/${encodeURIComponent(refId)}${query}`,
+      {},
+      "/host"
+    );
+    return parseHostResponse(res);
+  },
+
+  async withdrawAllBalance() {
+    const res = await apiFetch(
+      "/payout/withdraw-all",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      "/host"
+    );
     return parseHostResponse(res);
   },
 

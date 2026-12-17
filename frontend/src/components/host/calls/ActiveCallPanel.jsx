@@ -68,12 +68,13 @@ export function ActiveCallPanel({
   handlePipMouseDown,
   handlePipTouchStart,
 
-  // Host Menu
+  // Host Menu & Wallet
   hostTopMenuOpen,
   setHostTopMenuOpen,
   hostTopMenuRef,
   onSwitchSection,
   onToggleOnline,
+  onOpenWalletSheet,
   onOpenPhotoModal,
   onOpenChangePinModal,
   onLogout,
@@ -86,9 +87,13 @@ export function ActiveCallPanel({
   const hostOnline = Boolean(isHostOnline);
   const callerName = activeCallEvent?.callerName || "Caller";
   const walletBalanceNum = Number(activeHost?.walletBalance);
-  const formattedWalletBalance = (
-    Number.isFinite(walletBalanceNum) && walletBalanceNum > 0 ? walletBalanceNum : 0
-  ).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const safeWalletBalance =
+    Number.isFinite(walletBalanceNum) && walletBalanceNum > 0 ? walletBalanceNum : 0;
+  const formattedWalletBalance = safeWalletBalance.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const formattedShortWalletBalance = Math.floor(safeWalletBalance).toLocaleString("en-IN");
   const hasPin = activeHost?.hasPin !== false;
 
   const avatarSrc =
@@ -329,6 +334,22 @@ export function ActiveCallPanel({
     </div>
   );
 
+  const renderWalletBalancePill = () => (
+    <button
+      type="button"
+      onClick={() => {
+        triggerHaptic(12);
+        onOpenWalletSheet?.();
+      }}
+      aria-label="Open instant payout wallet"
+      title="Instant Payout Wallet"
+      className="flex cursor-pointer items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-950/75 px-3 py-1.5 text-xs font-black text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.3)] backdrop-blur-md transition-all hover:bg-emerald-900/80 active:scale-95"
+    >
+      <span>₹{formattedShortWalletBalance}</span>
+      <Zap className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400" aria-hidden="true" />
+    </button>
+  );
+
   const renderHostMenuButton = () => (
     <div className="relative" ref={hostTopMenuRef}>
       <button
@@ -439,11 +460,7 @@ export function ActiveCallPanel({
               </div>
 
               <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1.5 rounded-full border border-teal-500/35 bg-black/60 px-3 py-1.5 text-[11px] font-bold text-emerald-300 shadow-xl backdrop-blur-md">
-                  <Zap className="h-3.5 w-3.5 fill-current text-emerald-400" />
-                  <span>HD Audio</span>
-                </div>
-
+                {renderWalletBalancePill()}
                 {renderHostMenuButton()}
               </div>
             </div>
@@ -818,6 +835,7 @@ export function ActiveCallPanel({
                     Reconnecting...
                   </span>
                 )}
+                {renderWalletBalancePill()}
                 <button
                   type="button"
                   onClick={toggleFullscreen}

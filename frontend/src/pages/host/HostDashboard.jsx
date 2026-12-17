@@ -98,12 +98,10 @@ export function HostDashboard() {
   } = hostCalls;
 
   const {
-    setShowWithdrawModal,
-    setWithdrawError,
+    openWalletSheet,
     activePayoutRequest,
     payoutHistory,
     payoutMinAmount,
-    setShowEditPayoutModal,
   } = hostPayouts;
 
   const activeCallEvent = dashboard.store?.activeCallEvent ?? null;
@@ -153,6 +151,7 @@ export function HostDashboard() {
           moreMenuRef={isAudioExperience ? audioMoreMenuRef : moreMenuRef}
           onSwitchSection={handleSwitchSection}
           onToggleOnline={handleToggleOnline}
+          onOpenWalletSheet={() => openWalletSheet()}
           onOpenPhotoModal={openPhotoModal}
           onOpenChangePinModal={openChangePinModal}
           onLogout={handleSafeLogout}
@@ -178,11 +177,7 @@ export function HostDashboard() {
           activePayoutRequest={activePayoutRequest}
           payoutHistory={payoutHistory}
           payoutMinAmount={payoutMinAmount}
-          onOpenWithdrawModal={() => {
-            setWithdrawError("");
-            setShowWithdrawModal(true);
-          }}
-          onOpenEditPayoutModal={() => setShowEditPayoutModal(true)}
+          onOpenWalletSheet={openWalletSheet}
           onOpenChangePinModal={openChangePinModal}
           callLedger={mergedLedger}
           ledgerFilter={ledgerFilter}

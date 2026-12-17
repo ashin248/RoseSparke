@@ -135,8 +135,6 @@ export function RoseSparkeProvider({ children }) {
 
   // 5. Billing & Wallet Hook
   const billingActions = useBillingActions({
-    hostsRef,
-    currentHostRef,
     setHosts,
     setCurrentHost,
     userBalanceRef,
@@ -144,7 +142,6 @@ export function RoseSparkeProvider({ children }) {
     setClients,
     setCallTransactions,
     authUser: userAuth.authUser,
-    payoutMinAmount: platformConfig.payoutMinAmount,
   });
 
   // 6. Moderation, Incident Reports & Admin Actions Hook
@@ -225,7 +222,6 @@ export function RoseSparkeProvider({ children }) {
 
       // Billing Actions
       syncHostBalance: billingActions.syncHostBalance,
-      hostWithdraw: billingActions.hostWithdraw,
       setUserBalance: billingActions.setUserBalance,
       recordCallTransaction: billingActions.recordCallTransaction,
       coinToRupeeRatio: platformConfig.callPricing.coinToRupeeRatio,

@@ -11,7 +11,7 @@
  */
 
 import React from "react";
-import { LogOut, Home } from "lucide-react";
+import { LogOut, Home, Zap } from "lucide-react";
 
 import { DEFAULT_APP_AVATAR } from "../../../utils/imageUpload";
 import { triggerHaptic } from "../../../utils/haptics";
@@ -20,11 +20,16 @@ export function HostHeader({
   activeHost,
   activeHostAvatar,
   onOpenPhotoModal,
+  onOpenWalletSheet,
   onSwitchSection,
   onLogout,
   showHomeButton = true,
 }) {
   const hostName = activeHost?.name || "Host";
+  const balanceNum = Number(activeHost?.walletBalance ?? activeHost?.earningsPending ?? 0);
+  const formattedShortBalance = Math.floor(
+    Number.isFinite(balanceNum) && balanceNum > 0 ? balanceNum : 0
+  ).toLocaleString("en-IN");
 
   const isOnline = Boolean(
     activeHost?.online ?? activeHost?.isOnline ?? false
@@ -116,6 +121,22 @@ export function HostHeader({
 
         {/* Header Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {typeof onOpenWalletSheet === "function" && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(12);
+                onOpenWalletSheet();
+              }}
+              aria-label="Open instant payout wallet"
+              title="Instant Payout Wallet"
+              className="py-1 px-2.5 rounded-full text-xs font-black border border-emerald-400/45 bg-emerald-950/75 hover:bg-emerald-900/80 text-emerald-200 flex items-center gap-1 shadow-[0_0_12px_rgba(16,185,129,0.28)] active:scale-95 transition-all cursor-pointer"
+            >
+              <span>₹{formattedShortBalance}</span>
+              <Zap className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" aria-hidden="true" />
+            </button>
+          )}
+
           {showHomeButton &&
             typeof onSwitchSection === "function" && (
               <button

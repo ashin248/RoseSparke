@@ -2,6 +2,7 @@ import crypto from "crypto";
 import mongoose from "mongoose";
 import { Host } from "../models/Host.js";
 import { Payout } from "../models/Payout.js";
+import { BankVerificationSession } from "../models/BankVerificationSession.js";
 import { AuditLog } from "../models/AuditLog.js";
 import {
   PlatformLedger,
@@ -22,13 +23,18 @@ import {
   estimateCashfreePayoutFeeINR,
   computeMaxAdminWithdrawableAfterFee,
   maskBankAccount,
+  formatMaskedBankAccountX,
   isValidIfsc,
   isValidBankAccount,
   isValidUpiVpa,
   getCashfreePayoutConfig,
+  getCashfreeVerificationConfig,
   createCashfreeBeneficiary,
   createCashfreeTransfer,
   getCashfreeTransferStatus,
+  createCashfreeReversePennyDrop,
+  getCashfreeReversePennyDropStatus,
+  buildUpiIntentDeepLinks,
   isWebhookTimestampFresh,
   verifyCashfreePayoutWebhookSignature,
 } from "../config/cashfreePayout.js";
@@ -1414,6 +1420,945 @@ export async function initiateHostWithdrawal({
 }
 
 /**
+ * Serializes a Host's verified payout account for frontend display.
+ * Strictly masks bank account numbers (e.g. "XXXXXX4821") and never leaks plaintext digits.
+ */
+export function serializeHostVerifiedPayoutAccount(host) {
+  const upiId = String(host?.upiId || "").trim();
+  const rawBank = decryptBankAccount(String(host?.bankDetails?.accountNumber || "").trim());
+  const bankLast4 = String(
+    host?.bankDetails?.accountNumberLast4 || (rawBank ? getBankAccountLast4(rawBank) : "")
+  )
+    .replace(/\D/g, "")
+    .slice(-4);
+  const maskedBankAccount = bankLast4 ? formatMaskedBankAccountX(bankLast4) : "";
+  const ifsc = String(host?.bankDetails?.ifsc || "").trim().toUpperCase();
+  const accountHolderName = String(host?.bankDetails?.accountName || host?.name || "").trim();
+  const hasBank = Boolean(bankLast4 && ifsc);
+  const hasUpi = Boolean(upiId);
+  const isLinked = hasUpi || hasBank;
+
+  return {
+    isLinked,
+    verified: Boolean(host?.payoutVerified || isLinked),
+    verifiedAt: host?.payoutVerifiedAt || null,
+    accountHolderName,
+    upiId,
+    bankAccountLast4: bankLast4,
+    maskedBankAccount,
+    ifsc,
+    preferredPayoutMethod: hasUpi ? "upi" : hasBank ? "bank" : "",
+  };
+}
+
+/**
+ * Endpoint 1 service: Creates a Cashfree Verification Suite Reverse Penny Drop (UPI Intent) session
+ * so the Host can link their bank & UPI in 1 tap via GPay / PhonePe / Paytm (₹1 auto-refunded).
+ */
+export async function createHostBankLinkIntent({ host, req = null } = {}) {
+  if (!host || host.isDeleted || host.status !== "active") {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: "Host account is inactive or unavailable for bank linking.",
+      },
+    };
+  }
+
+  let cfVerifConfig;
+  try {
+    cfVerifConfig = getCashfreeVerificationConfig();
+  } catch (cfgErr) {
+    console.error("[Reverse Penny Drop Config Error]:", cfgErr?.message);
+    return {
+      statusCode: 503,
+      body: {
+        success: false,
+        message: "Bank verification service is temporarily unavailable.",
+      },
+    };
+  }
+
+  const suffix = crypto.randomBytes(3).toString("hex");
+  const verificationId = `rs_rpd_${String(host._id).slice(-8)}_${Date.now()}_${suffix}`.slice(0, 50);
+
+  if (cfVerifConfig.isDevSandbox) {
+    if (cfVerifConfig.isProductionMode || process.env.NODE_ENV === "production") {
+      throw new Error("Dev sandbox Reverse Penny Drop simulation is strictly forbidden in production.");
+    }
+    const devRefId = `dev_rpd_${Date.now()}_${suffix}`;
+    const upiParams = new URLSearchParams({
+      pa: "rosesparke.verify@cashfree",
+      pn: "RoseSparke Verification",
+      am: "1.00",
+      cu: "INR",
+      tr: devRefId,
+      tn: "RoseSparke Bank Verify (Auto Refunded)",
+    }).toString();
+
+    const links = {
+      upiLink: `upi://pay?${upiParams}`,
+      gpayLink: `gpay://upi/pay?${upiParams}`,
+      phonepeLink: `phonepe://pay?${upiParams}`,
+      paytmLink: `paytmmp://pay?${upiParams}`,
+      bhimLink: `bhim://upi/pay?${upiParams}`,
+      qrCode: "",
+      validUpto: new Date(Date.now() + 10 * 60 * 1000),
+    };
+
+    const session = await BankVerificationSession.create({
+      hostId: host._id,
+      verificationId,
+      refId: devRefId,
+      status: "created",
+      upiLink: links.upiLink,
+      gpayLink: links.gpayLink,
+      phonepeLink: links.phonepeLink,
+      paytmLink: links.paytmLink,
+      bhimLink: links.bhimLink,
+      qrCode: links.qrCode,
+      validUpto: links.validUpto,
+      isDevSandbox: true,
+    });
+
+    await AuditLog.create({
+      userId: String(host._id),
+      userRole: "host",
+      action: "HOST_BANK_LINK_INTENT_CREATED",
+      ipAddress: req?.ip || "127.0.0.1",
+      userAgent: req?.headers?.["user-agent"] || "RoseSparke Host",
+      details: {
+        refId: session.refId,
+        verificationId: session.verificationId,
+        isDevSandbox: true,
+      },
+    }).catch(() => {});
+
+    return {
+      statusCode: 201,
+      body: {
+        success: true,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        upiLink: session.upiLink,
+        gpayLink: session.gpayLink,
+        phonepeLink: session.phonepeLink,
+        paytmLink: session.paytmLink,
+        bhimLink: session.bhimLink,
+        qrCode: session.qrCode || null,
+        expiresAt: session.validUpto.toISOString(),
+        isDevSandbox: true,
+        message: "UPI verification intent created (Dev Sandbox).",
+      },
+    };
+  }
+
+  const clientBase = String(process.env.CLIENT_URL || "").trim().replace(/\/+$/, "");
+  const redirectUrl = clientBase ? `${clientBase}/host/dashboard` : undefined;
+
+  let cfResp;
+  try {
+    cfResp = await createCashfreeReversePennyDrop(
+      {
+        verification_id: verificationId,
+        name: String(host.name || "RoseSparke Host").slice(0, 100),
+        ...(redirectUrl ? { redirect_url: redirectUrl } : {}),
+      },
+      cfVerifConfig
+    );
+  } catch (err) {
+    console.error("[Cashfree Reverse Penny Drop Create Error]:", err?.message);
+    return {
+      statusCode: 502,
+      body: {
+        success: false,
+        message: err?.message || "Failed to initialize UPI bank verification with Cashfree.",
+      },
+    };
+  }
+
+  const cfRefId = String(cfResp?.ref_id || cfResp?.reference_id || verificationId).trim();
+  const links = buildUpiIntentDeepLinks(cfResp);
+
+  if (!links.upiLink && !links.gpayLink && !links.phonepeLink) {
+    return {
+      statusCode: 502,
+      body: {
+        success: false,
+        message: "Cashfree did not return a UPI intent link for bank verification.",
+      },
+    };
+  }
+
+  const session = await BankVerificationSession.create({
+    hostId: host._id,
+    verificationId,
+    refId: cfRefId,
+    status: "created",
+    upiLink: links.upiLink,
+    gpayLink: links.gpayLink,
+    phonepeLink: links.phonepeLink,
+    paytmLink: links.paytmLink,
+    bhimLink: links.bhimLink,
+    qrCode: links.qrCode,
+    validUpto: links.validUpto,
+    isDevSandbox: false,
+  });
+
+  await AuditLog.create({
+    userId: String(host._id),
+    userRole: "host",
+    action: "HOST_BANK_LINK_INTENT_CREATED",
+    ipAddress: req?.ip || "127.0.0.1",
+    userAgent: req?.headers?.["user-agent"] || "RoseSparke Host",
+    details: {
+      refId: session.refId,
+      verificationId: session.verificationId,
+      isDevSandbox: false,
+    },
+  }).catch(() => {});
+
+  return {
+    statusCode: 201,
+    body: {
+      success: true,
+      refId: session.refId,
+      verificationId: session.verificationId,
+      upiLink: session.upiLink,
+      gpayLink: session.gpayLink,
+      phonepeLink: session.phonepeLink,
+      paytmLink: session.paytmLink,
+      bhimLink: session.bhimLink,
+      qrCode: session.qrCode || null,
+      expiresAt: session.validUpto.toISOString(),
+      isDevSandbox: false,
+      message: "Open GPay / PhonePe to complete ₹1 auto-refunded verification.",
+    },
+  };
+}
+
+/**
+ * Atomically persists verified Cashfree Reverse Penny Drop bank & UPI details onto Host,
+ * encrypts bankAccountNumber at rest, clears stale Cashfree beneficiary cache, and emits Socket.IO update.
+ */
+export async function applyVerifiedReversePennyDropToHost({
+  session,
+  cfData = {},
+  io = null,
+  req = null,
+} = {}) {
+  if (!session?._id || !session?.hostId) {
+    return { applied: false, message: "Verification session not found." };
+  }
+
+  const host = await Host.findById(session.hostId);
+  if (!host) {
+    return { applied: false, message: "Host account not found." };
+  }
+
+  const payload = cfData?.data && typeof cfData.data === "object" ? cfData.data : cfData || {};
+  const rawUpi = String(payload.vpa || payload.upi || payload.upi_id || "").trim();
+  const rawBankAcc = String(payload.bank_account || payload.account_number || "")
+    .replace(/\D/g, "")
+    .trim();
+  const rawIfsc = String(payload.ifsc || "").trim().toUpperCase();
+  const rawHolderName = String(
+    payload.name_at_bank || payload.account_holder_name || payload.name || host.name || "Host"
+  )
+    .trim()
+    .slice(0, 120);
+  const rawUtr = String(payload.utr || "").trim().slice(0, 64);
+
+  const validUpi = rawUpi && isValidUpiVpa(rawUpi) ? rawUpi : "";
+  const validBank = rawBankAcc && isValidBankAccount(rawBankAcc) ? rawBankAcc : "";
+  const validIfsc = rawIfsc && isValidIfsc(rawIfsc) ? rawIfsc : "";
+
+  if (!validUpi && !(validBank && validIfsc)) {
+    return {
+      applied: false,
+      message: "Cashfree verification response did not include a valid UPI ID or Bank Account.",
+    };
+  }
+
+  const last4 = validBank ? validBank.slice(-4) : "";
+  const maskedBankAccount = last4 ? formatMaskedBankAccountX(last4) : "";
+  const verifiedAt = new Date();
+
+  const claimedSession = await BankVerificationSession.findOneAndUpdate(
+    { _id: session._id, status: "created" },
+    {
+      $set: {
+        status: "verified",
+        verifiedAt,
+        failureReason: null,
+        verifiedDetails: {
+          accountHolderName: rawHolderName,
+          upiId: validUpi,
+          bankAccountLast4: last4,
+          maskedBankAccount,
+          ifsc: validIfsc,
+          utr: rawUtr,
+        },
+      },
+    },
+    { new: true }
+  );
+
+  // If already claimed concurrently (e.g., webhook + polling race), return persisted account idempotently
+  if (!claimedSession) {
+    const latestHost = await Host.findById(session.hostId);
+    return {
+      applied: true,
+      alreadyVerified: true,
+      payoutAccount: serializeHostVerifiedPayoutAccount(latestHost || host),
+    };
+  }
+
+  host.upiId = validUpi;
+  host.bankDetails = {
+    accountName: rawHolderName,
+    accountNumber: validBank && validIfsc ? validBank : "",
+    accountNumberLast4: validBank && validIfsc ? last4 : "",
+    ifsc: validBank && validIfsc ? validIfsc : "",
+    bankName: String(payload.bank_name || "").trim().slice(0, 120),
+  };
+  // Default to UPI for instant zero-friction payouts, with verified bank kept for automatic IMPS fallback
+  host.preferredPayoutMethod = validUpi ? "upi" : "bank";
+  host.payoutVerified = true;
+  host.payoutVerifiedAt = verifiedAt;
+  host.payoutVerificationRefId = session.refId;
+  host.payoutVerificationId = session.verificationId;
+  host.cashfreeBeneficiaryId = "";
+  host.cashfreeBeneficiaryHash = "";
+  await host.save();
+
+  const payoutAccount = serializeHostVerifiedPayoutAccount(host);
+
+  await AuditLog.create({
+    userId: String(host._id),
+    userRole: "host",
+    action: "HOST_BANK_VERIFIED_RPD",
+    ipAddress: req?.ip || "127.0.0.1",
+    userAgent: req?.headers?.["user-agent"] || "Cashfree Reverse Penny Drop",
+    details: {
+      refId: session.refId,
+      verificationId: session.verificationId,
+      upiId: payoutAccount.upiId,
+      maskedBankAccount: payoutAccount.maskedBankAccount,
+      ifsc: payoutAccount.ifsc,
+      accountHolderName: payoutAccount.accountHolderName,
+      isDevSandbox: Boolean(session.isDevSandbox),
+    },
+  }).catch(() => {});
+
+  io?.to(`user:${host._id}`)?.emit("payout:bank-linked", {
+    hostId: String(host._id),
+    refId: session.refId,
+    verificationId: session.verificationId,
+    verified: true,
+    payoutAccount,
+    timestamp: verifiedAt.toISOString(),
+  });
+
+  return {
+    applied: true,
+    alreadyVerified: false,
+    session: claimedSession,
+    payoutAccount,
+  };
+}
+
+/**
+ * Endpoint 2 service: Polls Cashfree Reverse Penny Drop verification status for a Host's refId.
+ * Automatically persists verified details to Host profile upon SUCCESS.
+ */
+export async function checkHostBankLinkStatus({ host, refId, io = null, req = null } = {}) {
+  const cleanRef = String(refId || "").trim();
+  if (!cleanRef) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: "Verification reference ID is required." },
+    };
+  }
+
+  const session = await BankVerificationSession.findOne({
+    hostId: host._id,
+    $or: [{ refId: cleanRef }, { verificationId: cleanRef }],
+  });
+
+  if (!session) {
+    return {
+      statusCode: 404,
+      body: { success: false, message: "Verification session not found." },
+    };
+  }
+
+  if (session.status === "verified") {
+    const freshHost = await Host.findById(host._id);
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "verified",
+        verified: true,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        payoutAccount: serializeHostVerifiedPayoutAccount(freshHost || host),
+        message: "Bank account verified and linked!",
+      },
+    };
+  }
+
+  if (session.status === "failed" || session.status === "expired") {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: session.status,
+        verified: false,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        failureReason: session.failureReason || `Verification ${session.status}.`,
+      },
+    };
+  }
+
+  // Dev Sandbox path (strictly non-production)
+  if (session.isDevSandbox) {
+    if (process.env.NODE_ENV === "production") {
+      return {
+        statusCode: 403,
+        body: { success: false, message: "Sandbox verification is disabled in production." },
+      };
+    }
+
+    const sim = String(req?.query?.simulate || "").trim().toLowerCase();
+    if (sim === "success") {
+      const phoneTail = String(host.phone || "4821").replace(/\D/g, "").slice(-4) || "4821";
+      const safeHandle = String(host.name || "host")
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "")
+        .slice(0, 12) || "host";
+      const applied = await applyVerifiedReversePennyDropToHost({
+        session,
+        cfData: {
+          status: "SUCCESS",
+          name_at_bank: host.name || "Verified Host",
+          vpa: `${safeHandle}${phoneTail}@okaxis`,
+          bank_account: `100000${phoneTail.padStart(4, "0")}`,
+          ifsc: "UTIB0000100",
+          utr: `DEV_RPD_${Date.now().toString().slice(-8)}`,
+        },
+        io,
+        req,
+      });
+
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          status: "verified",
+          verified: true,
+          isDevSandbox: true,
+          refId: session.refId,
+          verificationId: session.verificationId,
+          payoutAccount: applied.payoutAccount,
+          message: "Bank account verified and linked!",
+        },
+      };
+    }
+
+    if (sim === "fail") {
+      session.status = "failed";
+      session.failureReason = "UPI ₹1 verification was cancelled or failed.";
+      await session.save();
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          status: "failed",
+          verified: false,
+          refId: session.refId,
+          verificationId: session.verificationId,
+          failureReason: session.failureReason,
+        },
+      };
+    }
+
+    if (session.validUpto && Date.now() > session.validUpto.getTime()) {
+      session.status = "expired";
+      session.failureReason = "Verification link expired. Please try again.";
+      await session.save();
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          status: "expired",
+          verified: false,
+          refId: session.refId,
+          verificationId: session.verificationId,
+          failureReason: session.failureReason,
+        },
+      };
+    }
+
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "pending",
+        verified: false,
+        isDevSandbox: true,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        message: "Waiting for ₹1 UPI verification...",
+      },
+    };
+  }
+
+  let cfVerifConfig;
+  try {
+    cfVerifConfig = getCashfreeVerificationConfig();
+  } catch (cfgErr) {
+    return {
+      statusCode: 503,
+      body: { success: false, message: cfgErr.message },
+    };
+  }
+
+  let cfResp;
+  try {
+    cfResp = await getCashfreeReversePennyDropStatus(
+      { refId: session.refId, verificationId: session.verificationId },
+      cfVerifConfig
+    );
+  } catch (pollErr) {
+    return {
+      statusCode: 502,
+      body: {
+        success: false,
+        message: pollErr?.message || "Unable to fetch verification status from Cashfree.",
+      },
+    };
+  }
+
+  const cfPayload = cfResp?.data && typeof cfResp.data === "object" ? cfResp.data : cfResp || {};
+  const gwStatus = String(cfPayload.status || cfResp?.status || "").trim().toUpperCase();
+
+  if (gwStatus === "SUCCESS" || gwStatus === "VERIFIED") {
+    const applied = await applyVerifiedReversePennyDropToHost({
+      session,
+      cfData: cfPayload,
+      io,
+      req,
+    });
+    if (!applied.applied) {
+      return {
+        statusCode: 502,
+        body: { success: false, message: applied.message || "Failed to save verified account." },
+      };
+    }
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "verified",
+        verified: true,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        payoutAccount: applied.payoutAccount,
+        message: "Bank account verified and linked!",
+      },
+    };
+  }
+
+  if (gwStatus === "FAILURE" || gwStatus === "FAILED" || gwStatus === "REJECTED") {
+    const reason =
+      cfPayload.message ||
+      cfPayload.reason ||
+      cfResp?.message ||
+      "UPI ₹1 verification failed. Please try again.";
+    await BankVerificationSession.updateOne(
+      { _id: session._id, status: "created" },
+      { $set: { status: "failed", failureReason: String(reason).slice(0, 300) } }
+    );
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "failed",
+        verified: false,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        failureReason: reason,
+      },
+    };
+  }
+
+  if (
+    gwStatus === "EXPIRED" ||
+    (session.validUpto && Date.now() > session.validUpto.getTime())
+  ) {
+    const reason = "Verification link expired. Please start a fresh verification.";
+    await BankVerificationSession.updateOne(
+      { _id: session._id, status: "created" },
+      { $set: { status: "expired", failureReason: reason } }
+    );
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "expired",
+        verified: false,
+        refId: session.refId,
+        verificationId: session.verificationId,
+        failureReason: reason,
+      },
+    };
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      success: true,
+      status: "pending",
+      verified: false,
+      refId: session.refId,
+      verificationId: session.verificationId,
+      gatewayStatus: gwStatus || "CREATED",
+      message: "Waiting for ₹1 UPI verification...",
+    },
+  };
+}
+
+/**
+ * Endpoint 2 Webhook: Verifies and processes signed Cashfree Verification Suite Reverse Penny Drop webhooks.
+ */
+export async function processCashfreeVerificationWebhook({
+  rawBody,
+  timestamp,
+  signature,
+  body,
+  io = null,
+  req = null,
+} = {}) {
+  let cfVerifConfig;
+  try {
+    cfVerifConfig = getCashfreeVerificationConfig();
+  } catch (cfgErr) {
+    return {
+      statusCode: 503,
+      body: { success: false, message: cfgErr.message },
+    };
+  }
+
+  const secret = cfVerifConfig.webhookSecret || cfVerifConfig.clientSecret;
+  if (!cfVerifConfig.isConfigured || !secret) {
+    return {
+      statusCode: 503,
+      body: {
+        success: false,
+        message: "Cashfree Verification webhook secret is not configured.",
+      },
+    };
+  }
+
+  if (!isWebhookTimestampFresh(timestamp)) {
+    return {
+      statusCode: 401,
+      body: {
+        success: false,
+        message: "Verification webhook timestamp is missing or outside allowed freshness window.",
+      },
+    };
+  }
+
+  if (!verifyCashfreePayoutWebhookSignature(rawBody, timestamp, signature, secret)) {
+    return {
+      statusCode: 401,
+      body: { success: false, message: "Invalid verification webhook signature." },
+    };
+  }
+
+  const eventType = String(body?.event_type || body?.type || body?.event || "")
+    .trim()
+    .toUpperCase();
+  const data = body?.data && typeof body.data === "object" ? body.data : body || {};
+  const refId = String(data.ref_id || data.reference_id || body?.ref_id || "").trim();
+  const verificationId = String(
+    data.verification_id || body?.verification_id || ""
+  ).trim();
+
+  if (!refId && !verificationId) {
+    const isTestPing =
+      eventType.includes("TEST") ||
+      body?.test === true ||
+      !body?.data ||
+      Object.keys(data).length === 0;
+    if (isTestPing) {
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          test: true,
+          message: "Cashfree verification webhook test ping acknowledged.",
+        },
+      };
+    }
+    return {
+      statusCode: 400,
+      body: { success: false, message: "Verification webhook missing ref_id and verification_id." },
+    };
+  }
+
+  const orLookup = [];
+  if (refId) orLookup.push({ refId });
+  if (verificationId) orLookup.push({ verificationId });
+
+  const session = await BankVerificationSession.findOne({ $or: orLookup });
+  if (!session) {
+    return {
+      statusCode: 404,
+      body: { success: false, message: "Bank verification session not found." },
+    };
+  }
+
+  const gwStatus = String(data.status || body?.status || "").trim().toUpperCase();
+  const isSuccess =
+    eventType === "RPD_BANK_ACCOUNT_VERIFICATION_SUCCESS" ||
+    eventType.includes("VERIFICATION_SUCCESS") ||
+    gwStatus === "SUCCESS" ||
+    gwStatus === "VERIFIED";
+  const isFailure =
+    eventType === "RPD_BANK_ACCOUNT_VERIFICATION_FAILURE" ||
+    eventType.includes("FAILURE") ||
+    gwStatus === "FAILURE" ||
+    gwStatus === "FAILED" ||
+    gwStatus === "REJECTED";
+  const isExpired =
+    eventType === "RPD_BANK_ACCOUNT_VERIFICATION_EXPIRED" ||
+    eventType.includes("EXPIRED") ||
+    gwStatus === "EXPIRED";
+
+  if (isSuccess) {
+    const applied = await applyVerifiedReversePennyDropToHost({
+      session,
+      cfData: data,
+      io,
+      req,
+    });
+    if (!applied.applied) {
+      return {
+        statusCode: 422,
+        body: { success: false, message: applied.message || "Invalid verified account payload." },
+      };
+    }
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "verified",
+        alreadyProcessed: Boolean(applied.alreadyVerified),
+        refId: session.refId,
+        verificationId: session.verificationId,
+        payoutAccount: applied.payoutAccount,
+      },
+    };
+  }
+
+  if (isFailure || isExpired) {
+    const nextStatus = isExpired ? "expired" : "failed";
+    const reason =
+      data.message ||
+      data.reason ||
+      body?.message ||
+      (isExpired ? "Verification link expired." : "UPI verification failed.");
+    await BankVerificationSession.updateOne(
+      { _id: session._id, status: "created" },
+      { $set: { status: nextStatus, failureReason: String(reason).slice(0, 300) } }
+    );
+    io?.to(`user:${session.hostId}`)?.emit("payout:bank-link-failed", {
+      hostId: String(session.hostId),
+      refId: session.refId,
+      verificationId: session.verificationId,
+      status: nextStatus,
+      reason,
+    });
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: nextStatus,
+        refId: session.refId,
+        verificationId: session.verificationId,
+      },
+    };
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      success: true,
+      ignored: true,
+      eventType,
+      status: session.status,
+    },
+  };
+}
+
+/**
+ * Endpoint 3 service: 1-Click Instant Full-Balance Withdrawal.
+ * Withdraws the host's entire available whole-rupee balance via UPI (default) using Cashfree Payouts V2,
+ * respecting PAYOUT_MIN_AMOUNT & PAYOUT_DAILY_AUTO_LIMIT_INR.
+ * Automatically falls back to IMPS on the verified bank account ONLY if UPI deterministically fails.
+ */
+export async function initiateHostWithdrawAll({ host, io = null, req = null } = {}) {
+  if (!host?._id) {
+    return {
+      statusCode: 404,
+      body: { success: false, message: "Host account not found." },
+    };
+  }
+
+  const freshHost = await Host.findById(host._id);
+  if (!freshHost || freshHost.isDeleted || freshHost.status !== "active") {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: "Host account is inactive or unavailable for withdrawals.",
+      },
+    };
+  }
+
+  const minAmount = getPayoutMinAmount();
+  const maxSingle = getMaxSinglePayoutINR();
+  const availableBalance = round2(Math.max(0, Number(freshHost.earningsPending) || 0));
+  const fullWithdrawableAmt = Math.min(Math.floor(availableBalance), maxSingle);
+
+  if (fullWithdrawableAmt < minAmount) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: `Minimum withdrawal amount is ₹${minAmount}. Your available balance is ₹${availableBalance.toFixed(2)}.`,
+        payoutMinAmount: minAmount,
+        availableBalance,
+      },
+    };
+  }
+
+  const cleanUpi = String(freshHost.upiId || "").trim();
+  const hasValidUpi = Boolean(cleanUpi && isValidUpiVpa(cleanUpi));
+  const decryptedBank = decryptBankAccount(
+    String(freshHost.bankDetails?.accountNumber || "").trim()
+  ).trim();
+  const cleanIfsc = String(freshHost.bankDetails?.ifsc || "").trim().toUpperCase();
+  const hasValidBank = Boolean(isValidBankAccount(decryptedBank) && isValidIfsc(cleanIfsc));
+
+  if (!hasValidUpi && !hasValidBank) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        code: "BANK_NOT_LINKED",
+        message: "Please link your bank via GPay / PhonePe before withdrawing.",
+      },
+    };
+  }
+
+  // Always default to UPI when linked; use IMPS directly only if no UPI is saved
+  const primaryMethod = hasValidUpi ? "upi" : "bank";
+  const primaryRes = await initiateHostWithdrawal({
+    host: freshHost,
+    amount: fullWithdrawableAmt,
+    paymentMethod: primaryMethod,
+    io,
+    req,
+  });
+
+  // Automatic IMPS fallback ONLY if UPI deterministically failed (not liquidity shortfall) and was safely refunded
+  const shouldFallbackToImps =
+    primaryMethod === "upi" &&
+    hasValidBank &&
+    primaryRes.statusCode === 502 &&
+    primaryRes.body?.refunded === true &&
+    primaryRes.body?.isLiquidityShortfall !== true;
+
+  if (!shouldFallbackToImps) {
+    return {
+      statusCode: primaryRes.statusCode,
+      body: {
+        ...primaryRes.body,
+        transferMode: primaryRes.body?.payout?.transferMode || (primaryMethod === "upi" ? "upi" : "imps"),
+        fallbackUsed: false,
+      },
+    };
+  }
+
+  const primaryFailureReason =
+    primaryRes.body?.payout?.failureReason ||
+    primaryRes.body?.message ||
+    "UPI transfer failed";
+
+  const hostAfterRefund = (await Host.findById(freshHost._id)) || freshHost;
+  const fallbackRes = await initiateHostWithdrawal({
+    host: hostAfterRefund,
+    amount: fullWithdrawableAmt,
+    paymentMethod: "bank",
+    io,
+    req,
+  });
+
+  await AuditLog.create({
+    userId: String(freshHost._id),
+    userRole: "host",
+    action: fallbackRes.body?.success
+      ? "HOST_PAYOUT_IMPS_FALLBACK_SUCCESS"
+      : "HOST_PAYOUT_IMPS_FALLBACK_FAILED",
+    ipAddress: req?.ip || "127.0.0.1",
+    userAgent: req?.headers?.["user-agent"] || "RoseSparke Host",
+    details: {
+      amount: fullWithdrawableAmt,
+      primaryPayoutId: primaryRes.body?.payout?.payoutId || null,
+      primaryFailureReason,
+      fallbackPayoutId: fallbackRes.body?.payout?.payoutId || null,
+      fallbackStatus: fallbackRes.body?.payout?.status || null,
+      fallbackUtr: fallbackRes.body?.payout?.utr || null,
+    },
+  }).catch(() => {});
+
+  if (fallbackRes.body?.success) {
+    return {
+      statusCode: fallbackRes.statusCode,
+      body: {
+        ...fallbackRes.body,
+        transferMode: "imps",
+        fallbackUsed: true,
+        fallbackMode: "imps",
+        primaryFailureReason,
+        message:
+          fallbackRes.body?.payout?.status === "completed"
+            ? `₹${fullWithdrawableAmt} transferred instantly via IMPS backup!`
+            : `UPI was unavailable — ₹${fullWithdrawableAmt} transfer initiated via IMPS backup.`,
+      },
+    };
+  }
+
+  return {
+    statusCode: fallbackRes.statusCode,
+    body: {
+      ...fallbackRes.body,
+      transferMode: "imps",
+      fallbackUsed: true,
+      fallbackMode: "imps",
+      primaryFailureReason,
+    },
+  };
+}
+
+/**
  * Initiates an Admin instant bank/UPI withdrawal from PlatformLedger withdrawable balance.
  */
 export async function initiateAdminWithdrawal({
@@ -2637,6 +3582,12 @@ export default {
   refundPayoutAtomically,
   dispatchCashfreeTransfer,
   initiateHostWithdrawal,
+  initiateHostWithdrawAll,
+  serializeHostVerifiedPayoutAccount,
+  createHostBankLinkIntent,
+  applyVerifiedReversePennyDropToHost,
+  checkHostBankLinkStatus,
+  processCashfreeVerificationWebhook,
   initiateAdminWithdrawal,
   triggerPendingHostPayout,
   retryFailedPayout,

@@ -15,7 +15,7 @@ import HostLayout from "./HostLayout";
 import HostHeader from "./HostHeader";
 import HostNavigation from "./HostNavigation";
 
-import PayoutModals from "../earnings/PayoutModals";
+import HostWalletBottomSheet from "../earnings/HostWalletBottomSheet";
 import CallSummary from "../calls/CallSummary";
 import ReportUserModal from "../safety/ReportUserModal";
 import BlockUserModal from "../safety/BlockUserModal";
@@ -121,6 +121,7 @@ export function HostWorkspaceLayout() {
               activeHost={activeHost}
               activeHostAvatar={activeHostAvatar}
               onOpenPhotoModal={openPhotoModal}
+              onOpenWalletSheet={() => hostPayouts.openWalletSheet()}
               onSwitchSection={handleSwitchSection}
               onLogout={handleSafeLogout}
               showHomeButton={true}
@@ -146,42 +147,27 @@ export function HostWorkspaceLayout() {
           <Outlet />
         </Suspense>
 
-        {/* Shared Host Modals (mounted once across all /host/* routes) */}
-        <PayoutModals
+        {/* Shared Host Mobile Wallet Bottom Sheet (mounted once across all /host/* routes) */}
+        <HostWalletBottomSheet
+          isOpen={hostPayouts.showWalletSheet}
+          onClose={hostPayouts.closeWalletSheet}
           activeHost={activeHost}
-          showWithdrawModal={hostPayouts.showWithdrawModal}
-          setShowWithdrawModal={hostPayouts.setShowWithdrawModal}
-          withdrawAmount={hostPayouts.withdrawAmount}
-          setWithdrawAmount={hostPayouts.setWithdrawAmount}
-          withdrawMethod={hostPayouts.withdrawMethod}
-          setWithdrawMethod={hostPayouts.setWithdrawMethod}
-          withdrawError={hostPayouts.withdrawError}
-          setWithdrawError={hostPayouts.setWithdrawError}
-          isSubmittingPayout={hostPayouts.isSubmittingPayout}
-          isUnlinkingPayout={hostPayouts.isUnlinkingPayout}
           payoutMinAmount={hostPayouts.payoutMinAmount}
-          dailyAutoLimitINR={hostPayouts.dailyAutoLimitINR}
-          todayWithdrawnINR={hostPayouts.todayWithdrawnINR}
-          autoPayoutsPaused={hostPayouts.autoPayoutsPaused}
-          autoPayoutsPausedReason={hostPayouts.autoPayoutsPausedReason}
-          onRequestPayoutSubmit={hostPayouts.handleRequestPayoutSubmit}
-          showEditPayoutModal={hostPayouts.showEditPayoutModal}
-          setShowEditPayoutModal={hostPayouts.setShowEditPayoutModal}
-          payoutFormMethod={hostPayouts.payoutFormMethod}
-          setPayoutFormMethod={hostPayouts.setPayoutFormMethod}
-          editGpayNumber={hostPayouts.editGpayNumber}
-          setEditGpayNumber={hostPayouts.setEditGpayNumber}
-          editBankAccount={hostPayouts.editBankAccount}
-          setEditBankAccount={hostPayouts.setEditBankAccount}
-          editIfsc={hostPayouts.editIfsc}
-          setEditIfsc={hostPayouts.setEditIfsc}
-          editAccountName={hostPayouts.editAccountName}
-          setEditAccountName={hostPayouts.setEditAccountName}
-          payoutSaveSuccess={hostPayouts.payoutSaveSuccess}
-          payoutSaveError={hostPayouts.payoutSaveError}
-          isSavingPayout={hostPayouts.isSavingPayout}
-          onSavePayoutDetails={hostPayouts.handleSavePayoutDetails}
-          onUnlinkPayoutMethod={hostPayouts.handleUnlinkPayoutMethod}
+          isLinked={hostPayouts.isLinked}
+          isChangingAccount={hostPayouts.isChangingAccount}
+          setIsChangingAccount={hostPayouts.setIsChangingAccount}
+          linkStatus={hostPayouts.linkStatus}
+          linkIntent={hostPayouts.linkIntent}
+          linkError={hostPayouts.linkError}
+          onStartBankLink={hostPayouts.startBankLink}
+          onCheckLinkStatusNow={hostPayouts.checkLinkStatusNow}
+          onSimulateDevVerify={hostPayouts.simulateDevVerify}
+          onCancelLinking={hostPayouts.cancelLinking}
+          isWithdrawing={hostPayouts.isWithdrawing}
+          withdrawError={hostPayouts.withdrawError}
+          withdrawFeedback={hostPayouts.withdrawFeedback}
+          onWithdrawAll={hostPayouts.handleWithdrawAll}
+          onClearFeedback={hostPayouts.clearWithdrawFeedback}
         />
 
         <CallSummary

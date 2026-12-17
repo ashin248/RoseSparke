@@ -33,9 +33,13 @@ const EMPTY_UNAUTHENTICATED_HOST = {
   totalEarned: 0,
   online: false,
   isOnline: false,
-  gpayNumber: "",
+  upiId: "",
+  accountHolderName: "",
   bankAccount: "",
+  bankAccountLast4: "",
+  maskedBankAccount: "",
   ifsc: "",
+  payoutVerified: false,
   pin: "",
   servicePreference: "Both",
   serviceType: "both",
@@ -76,7 +80,6 @@ export function useHostDashboard() {
     hosts = [],
     updateHostStatus,
     syncHostBalance,
-    hostWithdraw,
     blockCaller,
     activeCallEvent,
     acquireCallLock,
@@ -221,11 +224,9 @@ export function useHostDashboard() {
     showFeedback: setAvailabilityFeedback,
   });
 
-  // Host Payouts Hook
+  // Host Payouts Hook (Cashfree Reverse Penny Drop + 1-Click Full-Balance Instant Withdrawal)
   const hostPayouts = useHostPayouts({
     activeHost,
-    hostWithdraw,
-    updateHostProfile,
     syncHostBalance,
     setCurrentHost,
   });

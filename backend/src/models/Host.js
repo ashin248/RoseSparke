@@ -124,6 +124,22 @@ const hostSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    payoutVerified: {
+      type: Boolean,
+      default: false,
+    },
+    payoutVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    payoutVerificationRefId: {
+      type: String,
+      default: "",
+    },
+    payoutVerificationId: {
+      type: String,
+      default: "",
+    },
     status: {
       type: String,
       enum: ["active", "suspended", "pending", "deleted"],
@@ -235,6 +251,9 @@ const stripSensitiveHostJsonTransform = (_doc, ret) => {
 
   const rawAcc = ret.bankDetails?.accountNumber || ret.bankAccount || "";
   const maskedAcc = rawAcc ? maskBankAccount(rawAcc) : "";
+  const resolvedLast4 =
+    ret.bankDetails?.accountNumberLast4 ||
+    (rawAcc ? getBankAccountLast4(rawAcc) : "");
   if (ret.bankDetails && typeof ret.bankDetails === "object") {
     ret.bankDetails = {
       ...ret.bankDetails,
@@ -242,6 +261,9 @@ const stripSensitiveHostJsonTransform = (_doc, ret) => {
     };
   }
   ret.bankAccount = maskedAcc;
+  ret.bankAccountLast4 = resolvedLast4 || "";
+  ret.maskedBankAccount = resolvedLast4 ? `XXXXXX${resolvedLast4}` : "";
+  ret.accountHolderName = ret.bankDetails?.accountName || "";
   return ret;
 };
 

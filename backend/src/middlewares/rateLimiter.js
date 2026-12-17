@@ -322,7 +322,7 @@ export const orderStatusLimiter = createRateLimiter({
   max: 40,
   envLimitKey: "RATE_LIMIT_ORDER_STATUS_MAX",
   keyGenerator: (req) =>
-    String(req.user?._id || getNormalizedIp(req)),
+    String(req.user?._id || req.hostUser?._id || getNormalizedIp(req)),
   message: "Too many payment status checks.",
 });
 

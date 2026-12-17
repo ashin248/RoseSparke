@@ -20,6 +20,7 @@ import Admin from "../src/models/Admin.js";
 import CallTransaction from "../src/models/CallTransaction.js";
 import PaymentOrder from "../src/models/PaymentOrder.js";
 import Payout from "../src/models/Payout.js";
+import BankVerificationSession from "../src/models/BankVerificationSession.js";
 import AuditLog from "../src/models/AuditLog.js";
 import OtpVerification from "../src/models/OtpVerification.js";
 import Reward from "../src/models/Reward.js";
@@ -120,6 +121,10 @@ const ENV_KEYS = [
   "CASHFREE_PAYOUT_SECRET_KEY",
   "CASHFREE_PAYOUT_ENV",
   "CASHFREE_PAYOUT_API_VERSION",
+  "CASHFREE_VERIFICATION_CLIENT_ID",
+  "CASHFREE_VERIFICATION_CLIENT_SECRET",
+  "CASHFREE_VERIFICATION_ENV",
+  "CASHFREE_VERIFICATION_WEBHOOK_SECRET",
   "PAYOUT_MIN_AMOUNT",
   "PAYOUT_DAILY_AUTO_LIMIT_INR",
   "ADMIN_PAYOUT_ACCOUNT_NAME",
@@ -9228,6 +9233,416 @@ async function runSuite() {
         }
         if (createdUserIds23.length > 0) {
           await User.deleteMany({ _id: { $in: createdUserIds23 } });
+        }
+      }
+    }
+
+    // ---------------------------------------------------------
+    // TEST 24: Cashfree Reverse Penny Drop (UPI Intent), Webhook,
+    //          1-Click Full-Balance Withdrawal (UPI Default) & Automatic IMPS Fallback
+    // ---------------------------------------------------------
+    console.log(
+      "\n[TEST 24] Reverse Penny Drop (UPI Intent) + 1-Click Full-Balance Withdrawal + IMPS Fallback"
+    );
+    {
+      const envSnap24 = snapshotEnv();
+      const origFetch24 = global.fetch;
+      const createdHostIds24 = [];
+      const createdSessionIds24 = [];
+      const createdPayoutIds24 = [];
+      let server24 = null;
+
+      try {
+        await resetAllRateLimiters();
+        process.env.NODE_ENV = "test";
+        process.env.CASHFREE_VERIFICATION_CLIENT_ID = "";
+        process.env.CASHFREE_VERIFICATION_CLIENT_SECRET = "";
+        process.env.CASHFREE_VERIFICATION_ENV = "sandbox";
+        process.env.CASHFREE_PAYOUT_CLIENT_ID = "";
+        process.env.CASHFREE_PAYOUT_SECRET_KEY = "";
+        process.env.CASHFREE_PAYOUT_ENV = "sandbox";
+        process.env.PAYOUT_MIN_AMOUNT = "300";
+        process.env.PAYOUT_DAILY_AUTO_LIMIT_INR = "10000";
+
+        server24 = await new Promise((resolve) => {
+          const s = http.createServer(app);
+          s.listen(0, "127.0.0.1", () => resolve(s));
+        });
+        const port24 = server24.address().port;
+        const reqHttp24 = (reqPath, { method = "GET", headers = {}, body = null } = {}) =>
+          new Promise((resolve, reject) => {
+            const payload =
+              body === null
+                ? null
+                : typeof body === "string"
+                ? body
+                : JSON.stringify(body);
+            const r = http.request(
+              {
+                hostname: "127.0.0.1",
+                port: port24,
+                path: reqPath,
+                method,
+                headers: {
+                  Accept: "application/json",
+                  ...(payload
+                    ? {
+                        "Content-Type": "application/json",
+                        "Content-Length": Buffer.byteLength(payload),
+                      }
+                    : {}),
+                  ...headers,
+                },
+              },
+              (res) => {
+                let raw = "";
+                res.on("data", (c) => (raw += c));
+                res.on("end", () => {
+                  let json = null;
+                  try {
+                    json = JSON.parse(raw);
+                  } catch {
+                    json = null;
+                  }
+                  resolve({ status: res.statusCode, json, raw });
+                });
+              }
+            );
+            r.on("error", reject);
+            if (payload) r.write(payload);
+            r.end();
+          });
+
+        const ts24 = Date.now();
+        const hostA24 = await Host.create({
+          name: "RPD Host Alpha",
+          phone: `98765${String(ts24).slice(-5)}`,
+          pin: "4321",
+          status: "active",
+          earningsPending: 250,
+          earningsTotal: 250,
+        });
+        const hostB24 = await Host.create({
+          name: "RPD Host Beta",
+          phone: `97654${String(ts24).slice(-5)}`,
+          pin: "5678",
+          status: "active",
+          earningsPending: 1250.75,
+          earningsTotal: 1250.75,
+        });
+        createdHostIds24.push(hostA24._id, hostB24._id);
+
+        const tokenA24 = generateToken({ id: hostA24._id, role: "host", phone: hostA24.phone });
+        const tokenB24 = generateToken({ id: hostB24._id, role: "host", phone: hostB24.phone });
+
+        // 24.1 Dev Sandbox POST /api/host/payout/link-intent returns UPI / GPay / PhonePe deep links
+        const devIntentRes = await reqHttp24("/api/host/payout/link-intent", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenA24}` },
+          body: {},
+        });
+        assert(
+          devIntentRes.status === 201 &&
+            devIntentRes.json?.success === true &&
+            Boolean(devIntentRes.json?.refId) &&
+            String(devIntentRes.json?.upiLink || "").startsWith("upi://") &&
+            String(devIntentRes.json?.gpayLink || "").startsWith("gpay://") &&
+            String(devIntentRes.json?.phonepeLink || "").startsWith("phonepe://"),
+          "POST /api/host/payout/link-intent creates Reverse Penny Drop intent with upi://, gpay://, and phonepe:// deep links"
+        );
+        if (devIntentRes.json?.refId) createdSessionIds24.push(devIntentRes.json.refId);
+
+        // 24.2 Anti-IDOR: Host B cannot read Host A's link-status refId
+        const idorRes = await reqHttp24(
+          `/api/host/payout/link-status/${encodeURIComponent(devIntentRes.json.refId)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${tokenB24}` },
+          }
+        );
+        assert(
+          idorRes.status === 404,
+          "GET /api/host/payout/link-status/:refId blocks cross-host IDOR access with HTTP 404"
+        );
+
+        // 24.3 Live Cashfree Verification API mocked flow (Create -> Poll SUCCESS -> Encrypted save + XXXXXX4821 mask)
+        process.env.CASHFREE_VERIFICATION_CLIENT_ID = "cf_verif_client_24";
+        process.env.CASHFREE_VERIFICATION_CLIENT_SECRET = "cf_verif_secret_24";
+        process.env.CASHFREE_VERIFICATION_ENV = "sandbox";
+
+        const verifCalls24 = [];
+        global.fetch = async (url, opts = {}) => {
+          verifCalls24.push({ url: String(url), method: opts.method || "GET", headers: opts.headers });
+          if (String(url).includes("/verification/reverse-penny-drop") && opts.method === "POST") {
+            const parsedBody = JSON.parse(opts.body || "{}");
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  ref_id: "cf_rpd_ref_99001",
+                  verification_id: parsedBody.verification_id,
+                  upi_link: "upi://pay?pa=cashfree.rpd@axisbank&pn=Cashfree&am=1.00&cu=INR&tr=cf_rpd_ref_99001",
+                  valid_upto: new Date(Date.now() + 600000).toISOString(),
+                }),
+            };
+          }
+          if (String(url).includes("/verification/reverse-penny-drop") && (!opts.method || opts.method === "GET")) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  ref_id: "cf_rpd_ref_99001",
+                  status: "SUCCESS",
+                  name_at_bank: "ANANYA MENON",
+                  vpa: "ananya.menon@okicici",
+                  bank_account: "5010099884821",
+                  ifsc: "HDFC0001234",
+                  utr: "615812349901",
+                }),
+            };
+          }
+          return origFetch24(url, opts);
+        };
+
+        const liveIntentRes = await reqHttp24("/api/host/payout/link-intent", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenB24}` },
+          body: {},
+        });
+        assert(
+          liveIntentRes.status === 201 &&
+            liveIntentRes.json?.refId === "cf_rpd_ref_99001" &&
+            liveIntentRes.json?.isDevSandbox === false &&
+            String(liveIntentRes.json?.gpayLink || "").startsWith("gpay://upi/pay?") &&
+            String(liveIntentRes.json?.phonepeLink || "").startsWith("phonepe://pay?"),
+          "Live Cashfree Verification POST /reverse-penny-drop returns Cashfree ref_id and mobile deep links"
+        );
+        createdSessionIds24.push("cf_rpd_ref_99001");
+
+        const pollRes = await reqHttp24("/api/host/payout/link-status/cf_rpd_ref_99001", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${tokenB24}` },
+        });
+        const hostBAfterPoll = await Host.findById(hostB24._id);
+        assert(
+          pollRes.status === 200 &&
+            pollRes.json?.status === "verified" &&
+            pollRes.json?.verified === true &&
+            pollRes.json?.payoutAccount?.accountHolderName === "ANANYA MENON" &&
+            pollRes.json?.payoutAccount?.upiId === "ananya.menon@okicici" &&
+            pollRes.json?.payoutAccount?.maskedBankAccount === "XXXXXX4821" &&
+            !String(pollRes.raw || "").includes("5010099884821") &&
+            String(hostBAfterPoll?.bankDetails?.accountNumber || "").startsWith("enc:v1:") &&
+            decryptBankAccount(hostBAfterPoll?.bankDetails?.accountNumber) === "5010099884821" &&
+            hostBAfterPoll?.bankDetails?.ifsc === "HDFC0001234" &&
+            hostBAfterPoll?.preferredPayoutMethod === "upi" &&
+            hostBAfterPoll?.payoutVerified === true,
+          "GET /link-status/:refId saves verified Name, UPI ID, IFSC & AES-encrypted Bank Account and exposes strictly XXXXXX4821"
+        );
+
+        // 24.4 Signed Cashfree Verification Webhook (Rejects invalid signature; processes valid webhook idempotently)
+        const hookSession24 = await BankVerificationSession.create({
+          hostId: hostA24._id,
+          verificationId: `rs_rpd_wh_${ts24}`,
+          refId: `cf_rpd_wh_${ts24}`,
+          status: "created",
+          upiLink: "upi://pay?pa=test@axis&am=1.00",
+          isDevSandbox: false,
+        });
+        createdSessionIds24.push(hookSession24.refId);
+
+        const whPayloadStr = JSON.stringify({
+          event_type: "RPD_BANK_ACCOUNT_VERIFICATION_SUCCESS",
+          data: {
+            verification_id: hookSession24.verificationId,
+            ref_id: hookSession24.refId,
+            status: "SUCCESS",
+            name_at_bank: "MEERA NAIR",
+            vpa: "meera.nair@ybl",
+            bank_account: "998877661122",
+            ifsc: "SBIN0004321",
+          },
+        });
+        const whTs = String(Date.now());
+        const badWhRes = await reqHttp24("/api/host/payout/link-webhook", {
+          method: "POST",
+          headers: {
+            "x-webhook-timestamp": whTs,
+            "x-webhook-signature": "forged_signature_value",
+          },
+          body: whPayloadStr,
+        });
+        assert(
+          badWhRes.status === 401,
+          "POST /api/host/payout/link-webhook rejects invalid HMAC signature with HTTP 401"
+        );
+
+        const validSig24 = crypto
+          .createHmac("sha256", "cf_verif_secret_24")
+          .update(`${whTs}${whPayloadStr}`)
+          .digest("base64");
+        const goodWhRes = await reqHttp24("/api/host/payout/link-webhook", {
+          method: "POST",
+          headers: {
+            "x-webhook-timestamp": whTs,
+            "x-webhook-signature": validSig24,
+          },
+          body: whPayloadStr,
+        });
+        const dupWhRes = await reqHttp24("/api/host/payout/link-webhook", {
+          method: "POST",
+          headers: {
+            "x-webhook-timestamp": whTs,
+            "x-webhook-signature": validSig24,
+          },
+          body: whPayloadStr,
+        });
+        const hostAAfterWh = await Host.findById(hostA24._id);
+        assert(
+          goodWhRes.status === 200 &&
+            goodWhRes.json?.status === "verified" &&
+            dupWhRes.status === 200 &&
+            dupWhRes.json?.alreadyProcessed === true &&
+            hostAAfterWh?.upiId === "meera.nair@ybl" &&
+            hostAAfterWh?.bankDetails?.accountName === "MEERA NAIR" &&
+            hostAAfterWh?.bankDetails?.accountNumberLast4 === "1122" &&
+            hostAAfterWh?.payoutVerified === true,
+          "Signed Reverse Penny Drop webhook verifies HMAC, persists host bank/UPI details, and is idempotent on replay"
+        );
+
+        // 24.5 POST /api/host/payout/withdraw-all enforces minimum amount & withdraws full whole-rupee balance via UPI default
+        const belowMinRes = await reqHttp24("/api/host/payout/withdraw-all", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenA24}` },
+          body: {},
+        });
+        assert(
+          belowMinRes.status === 400 && /Minimum withdrawal amount/i.test(String(belowMinRes.json?.message || "")),
+          "POST /api/host/payout/withdraw-all enforces PAYOUT_MIN_AMOUNT cleanly"
+        );
+
+        global.fetch = origFetch24;
+        const withdrawAllRes = await reqHttp24("/api/host/payout/withdraw-all", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenB24}` },
+          body: {},
+        });
+        if (withdrawAllRes.json?.payout?.payoutId) {
+          createdPayoutIds24.push(withdrawAllRes.json.payout.payoutId);
+        }
+        const hostBAfterWithdraw = await Host.findById(hostB24._id);
+        assert(
+          withdrawAllRes.status === 201 &&
+            withdrawAllRes.json?.success === true &&
+            withdrawAllRes.json?.transferMode === "upi" &&
+            withdrawAllRes.json?.fallbackUsed === false &&
+            withdrawAllRes.json?.payout?.amount === 1250 &&
+            withdrawAllRes.json?.payout?.transferMode === "upi" &&
+            Number(hostBAfterWithdraw?.earningsPending) === 0.75,
+          "POST /api/host/payout/withdraw-all transfers entire whole-rupee balance (₹1,250) via UPI default leaving fractional ₹0.75"
+        );
+
+        // 24.6 Automatic IMPS Fallback ONLY when Cashfree deterministically rejects UPI transfer
+        await Host.findByIdAndUpdate(hostB24._id, {
+          $set: { earningsPending: 900, cashfreeBeneficiaryId: "", cashfreeBeneficiaryHash: "" },
+        });
+        process.env.CASHFREE_PAYOUT_CLIENT_ID = "cf_po_client_24";
+        process.env.CASHFREE_PAYOUT_SECRET_KEY = "cf_po_secret_24";
+        process.env.CASHFREE_PAYOUT_ENV = "sandbox";
+
+        const transferModesAttempted = [];
+        global.fetch = async (url, opts = {}) => {
+          if (String(url).includes("/payout/beneficiary") && opts.method === "POST") {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ status: "VERIFIED" }) };
+          }
+          if (String(url).includes("/payout/transfers") && opts.method === "POST") {
+            const payload = JSON.parse(opts.body || "{}");
+            transferModesAttempted.push(payload.transfer_mode);
+            if (payload.transfer_mode === "upi") {
+              return {
+                ok: false,
+                status: 400,
+                text: async () =>
+                  JSON.stringify({
+                    code: "upi_psp_down",
+                    message: "Beneficiary UPI PSP temporarily unavailable",
+                  }),
+              };
+            }
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  status: "SUCCESS",
+                  cf_transfer_id: "cf_imps_fb_24",
+                  transfer_utr: "IMPS24FALLBACK88",
+                  transfer_service_charge: 6,
+                  transfer_service_tax: 1.08,
+                }),
+            };
+          }
+          return origFetch24(url, opts);
+        };
+
+        const fallbackRes = await reqHttp24("/api/host/payout/withdraw-all", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenB24}` },
+          body: {},
+        });
+        const hostBPayouts24 = await Payout.find({ hostId: hostB24._id });
+        for (const p of hostBPayouts24) createdPayoutIds24.push(p.payoutId);
+        const hostBAfterFallback = await Host.findById(hostB24._id);
+        assert(
+          fallbackRes.status === 201 &&
+            fallbackRes.json?.success === true &&
+            fallbackRes.json?.fallbackUsed === true &&
+            fallbackRes.json?.transferMode === "imps" &&
+            fallbackRes.json?.payout?.utr === "IMPS24FALLBACK88" &&
+            transferModesAttempted.length === 2 &&
+            transferModesAttempted[0] === "upi" &&
+            transferModesAttempted[1] === "imps" &&
+            Number(hostBAfterFallback?.earningsPending) === 0,
+          "POST /api/host/payout/withdraw-all automatically falls back to IMPS on verified bank account when UPI fails (zero double-debit)"
+        );
+
+        // 24.7 Daily auto-limit guardrail on /withdraw-all queues excess for Admin Review
+        process.env.PAYOUT_DAILY_AUTO_LIMIT_INR = "500";
+        await Host.findByIdAndUpdate(hostA24._id, { $set: { earningsPending: 800 } });
+        const cappedRes = await reqHttp24("/api/host/payout/withdraw-all", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenA24}` },
+          body: {},
+        });
+        if (cappedRes.json?.payout?.payoutId) {
+          createdPayoutIds24.push(cappedRes.json.payout.payoutId);
+        }
+        assert(
+          cappedRes.status === 201 &&
+            cappedRes.json?.success === true &&
+            cappedRes.json?.requiresAdminReview === true &&
+            cappedRes.json?.payout?.status === "pending" &&
+            cappedRes.json?.payout?.amount === 800,
+          "POST /api/host/payout/withdraw-all respects PAYOUT_DAILY_AUTO_LIMIT_INR and queues excess for Admin Review"
+        );
+      } finally {
+        global.fetch = origFetch24;
+        restoreEnv(envSnap24);
+        if (server24) {
+          await new Promise((r) => server24.close(r));
+        }
+        if (createdPayoutIds24.length > 0) {
+          await Payout.deleteMany({ payoutId: { $in: createdPayoutIds24 } });
+          await AuditLog.deleteMany({ "details.payoutId": { $in: createdPayoutIds24 } });
+        }
+        if (createdSessionIds24.length > 0) {
+          await BankVerificationSession.deleteMany({ refId: { $in: createdSessionIds24 } });
+          await AuditLog.deleteMany({ "details.refId": { $in: createdSessionIds24 } });
+        }
+        if (createdHostIds24.length > 0) {
+          await Host.deleteMany({ _id: { $in: createdHostIds24 } });
         }
       }
     }

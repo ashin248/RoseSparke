@@ -16,7 +16,6 @@ import {
   User,
   Languages,
   Check,
-  CreditCard,
   Zap,
   Upload,
   RotateCcw,
@@ -27,11 +26,6 @@ import { normalizeHostData } from "../../context/store/storeDefaults";
 import hostApi from "../../services/host/hostApi";
 import { triggerHaptic } from "../../utils/haptics";
 import { playConnectedSound } from "../../utils/soundEffects";
-import {
-  UPI_VPA_REGEX,
-  BANK_ACCOUNT_REGEX,
-  IFSC_REGEX,
-} from "../../utils/payoutValidation";
 import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
@@ -162,11 +156,6 @@ export default function HostJoin() {
 
   const [hostImage, setHostImage] = useState("");
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
-
-  const [gpayNumber, setGpayNumber] = useState("");
-  const [bankAccountName, setBankAccountName] = useState("");
-  const [bankAccount, setBankAccount] = useState("");
-  const [ifsc, setIfsc] = useState("");
 
   const [agreedTerms, setAgreedTerms] = useState(false);
 
@@ -412,10 +401,6 @@ export default function HostJoin() {
     const cleanConfirm = confirmPin.trim();
     const cleanBio = bio.trim();
     const cleanRecoveryEmail = recoveryEmail.trim().toLowerCase();
-    const cleanUpi = gpayNumber.trim();
-    const cleanBankAccountName = bankAccountName.trim();
-    const cleanBankAccount = bankAccount.trim();
-    const cleanIfsc = ifsc.trim().toUpperCase();
     const numericAge = Number(age);
 
     if (!cleanName) {
@@ -476,42 +461,6 @@ export default function HostJoin() {
       return;
     }
 
-    if (cleanUpi && !UPI_VPA_REGEX.test(cleanUpi)) {
-      setFormError(
-        "Please enter a valid UPI ID (e.g., yourname@okaxis) or leave it blank."
-      );
-      triggerHaptic(20);
-      return;
-    }
-
-    if (Boolean(cleanBankAccount) !== Boolean(cleanIfsc)) {
-      setFormError(
-        "Please provide both Bank Account Number and IFSC code, or leave both blank."
-      );
-      triggerHaptic(20);
-      return;
-    }
-
-    if (cleanBankAccount && cleanBankAccountName.length < 2) {
-      setFormError(
-        "Please enter the Account Holder Legal Name as shown on your bank account."
-      );
-      triggerHaptic(20);
-      return;
-    }
-
-    if (cleanBankAccount && !BANK_ACCOUNT_REGEX.test(cleanBankAccount)) {
-      setFormError("Bank Account Number must be 9 to 18 digits.");
-      triggerHaptic(20);
-      return;
-    }
-
-    if (cleanIfsc && !IFSC_REGEX.test(cleanIfsc)) {
-      setFormError("Please enter a valid 11-character Bank IFSC code (e.g., SBIN0001234).");
-      triggerHaptic(20);
-      return;
-    }
-
     if (!agreedTerms) {
       setFormError(
         "Please agree to the Host Safety & Community Guidelines to proceed."
@@ -548,18 +497,6 @@ export default function HostJoin() {
         languages: [...selectedLanguages],
         servicePreference: selectedModeMeta.id,
         serviceType: selectedModeMeta.type,
-        upiId: cleanUpi,
-        gpayNumber: cleanUpi,
-        bankAccount: cleanBankAccount,
-        bankAccountName: cleanBankAccountName,
-        ifsc: cleanIfsc,
-        bankDetails: cleanBankAccount
-          ? {
-              accountName: cleanBankAccountName,
-              accountNumber: cleanBankAccount,
-              ifsc: cleanIfsc,
-            }
-          : undefined,
         appliedAt: "Self-Registered via Secure Invite Link",
         bio: cleanBio || `Available for live conversations in ${selectedLanguages.join(", ")}.`,
       };
@@ -1122,109 +1059,8 @@ export default function HostJoin() {
                 </div>
               </div>
 
-              {/* Payout */}
-              <div className="space-y-3 pt-2 border-t border-white/10">
-                <h3 className="text-xs font-extrabold text-[#00f2fe] uppercase tracking-wider flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-[#00f2fe]" />
-                  <span>4. Bank / UPI Payout Details (Optional)</span>
-                </h3>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="host-join-upi"
-                      className="block text-[11px] font-bold text-gray-300 mb-1"
-                    >
-                      UPI ID (Optional)
-                    </label>
-
-                    <input
-                      id="host-join-upi"
-                      type="text"
-                      autoComplete="off"
-                      placeholder="e.g., name@okaxis"
-                      value={gpayNumber}
-                      onChange={(event) => setGpayNumber(event.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="host-join-bank-holder"
-                      className="block text-[11px] font-bold text-gray-300 mb-1"
-                    >
-                      Account Holder Legal Name{" "}
-                      {bankAccount || ifsc ? (
-                        <span className="text-pink-500">*</span>
-                      ) : (
-                        <span className="text-gray-500">(for Bank Payouts)</span>
-                      )}
-                    </label>
-
-                    <input
-                      id="host-join-bank-holder"
-                      type="text"
-                      maxLength={120}
-                      autoComplete="name"
-                      required={Boolean(bankAccount.trim() || ifsc.trim())}
-                      placeholder="Full legal name as on bank passbook"
-                      value={bankAccountName}
-                      onChange={(event) => setBankAccountName(event.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="host-join-bank-acc"
-                      className="block text-[11px] font-bold text-gray-300 mb-1"
-                    >
-                      Bank Account No.
-                    </label>
-
-                    <input
-                      id="host-join-bank-acc"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      placeholder="Enter 9–18 digit account number"
-                      value={bankAccount}
-                      onChange={(event) => setBankAccount(event.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="host-join-ifsc"
-                      className="block text-[11px] font-bold text-gray-300 mb-1"
-                    >
-                      Bank IFSC
-                    </label>
-
-                    <input
-                      id="host-join-ifsc"
-                      type="text"
-                      maxLength={11}
-                      autoComplete="off"
-                      placeholder="e.g., SBIN0001234"
-                      value={ifsc}
-                      onChange={(event) =>
-                        setIfsc(event.target.value.toUpperCase())
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono uppercase"
-                    />
-                  </div>
-                </div>
-                <p className="text-[10px] text-gray-500">
-                  Your legal bank account holder name is kept strictly private for Cashfree payouts
-                  and is never shown to callers.
-                </p>
-              </div>
-
               {/* Terms */}
-              <div className="pt-2">
+              <div className="pt-2 border-t border-white/10">
                 <label
                   htmlFor="terms"
                   className="flex items-start gap-2.5 cursor-pointer group select-none"

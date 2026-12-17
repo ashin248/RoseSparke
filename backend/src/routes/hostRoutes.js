@@ -15,6 +15,10 @@ import {
   updateHostProfile,
   requestWithdrawal,
   getPayouts,
+  createBankLinkIntent,
+  getBankLinkStatus,
+  handleReversePennyDropWebhook,
+  withdrawAllBalance,
 } from "../controllers/hostController.js";
 import { requireAdmin, requireHost, requireHostOrAdmin } from "../middlewares/adminMiddleware.js";
 import {
@@ -27,6 +31,7 @@ import {
   authLoginLimiter,
   financialActionLimiter,
   accountActionLimiter,
+  orderStatusLimiter,
   publicReadLimiter,
 } from "../middlewares/rateLimiter.js";
 
@@ -46,7 +51,14 @@ router.post("/join", authLoginLimiter, joinHostWithInvite);
 // MUST BE REGISTERED BEFORE /:hostId DYNAMIC PARAM
 router.get("/dashboard", requireHost, getHostDashboard);
 
-// 4. Host Cashout / Withdrawal Requests & Blocked Callers (Auth BEFORE limiter)
+// 4. Host Cashout / Reverse Penny Drop Bank Verification & 1-Click Instant Withdrawal
+// Cashfree server-to-server Reverse Penny Drop webhook (HMAC-verified, never rate-limited)
+router.post("/payout/link-webhook", handleReversePennyDropWebhook);
+router.post("/payout/link-intent", requireHost, accountActionLimiter, createBankLinkIntent);
+router.get("/payout/link-status/:refId", requireHost, orderStatusLimiter, getBankLinkStatus);
+router.post("/payout/withdraw-all", requireHost, financialActionLimiter, withdrawAllBalance);
+
+// Legacy / Admin-compatible Host Cashout & Blocked Callers (Auth BEFORE limiter)
 router.post("/withdraw", requireHost, financialActionLimiter, requestWithdrawal);
 router.post("/:hostId/withdraw", requireHostOrAdmin, financialActionLimiter, requestWithdrawal);
 router.get("/payouts", requireHost, getPayouts);

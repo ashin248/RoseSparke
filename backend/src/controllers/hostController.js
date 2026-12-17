@@ -15,12 +15,18 @@ import { getVideoCoinsPerMinute, round2 } from "../config/pricing.js";
 import {
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
+  formatMaskedBankAccountX,
   isValidIfsc,
   isValidBankAccount,
   isValidUpiVpa,
 } from "../config/cashfreePayout.js";
 import {
   initiateHostWithdrawal,
+  initiateHostWithdrawAll,
+  serializeHostVerifiedPayoutAccount,
+  createHostBankLinkIntent,
+  checkHostBankLinkStatus,
+  processCashfreeVerificationWebhook,
   syncSinglePayoutStatusWithCashfree,
 } from "../services/payoutService.js";
 import { generateToken, verifyToken, parseJwtExpiryMs } from "../utils/tokenGenerator.js";
@@ -465,11 +471,18 @@ export const joinHostWithInvite = async (req, res, next) => {
         bankAccountLast4:
           host.bankDetails?.accountNumberLast4 ||
           getBankAccountLast4(host.bankDetails?.accountNumber),
+        maskedBankAccount: formatMaskedBankAccountX(
+          host.bankDetails?.accountNumberLast4 ||
+            getBankAccountLast4(host.bankDetails?.accountNumber)
+        ),
         bankAccountName: host.bankDetails?.accountName || "",
+        accountHolderName: host.bankDetails?.accountName || "",
         ifsc: host.bankDetails?.ifsc || "",
+        payoutVerified: Boolean(host.payoutVerified),
+        payoutVerifiedAt: host.payoutVerifiedAt || null,
         preferredPayoutMethod:
           host.preferredPayoutMethod ||
-          (host.bankDetails?.accountNumber ? "bank" : host.upiId ? "upi" : ""),
+          (host.upiId ? "upi" : host.bankDetails?.accountNumber ? "bank" : ""),
       },
     });
   } catch (error) {
@@ -591,11 +604,18 @@ export const getHostDashboard = async (req, res, next) => {
         bankAccountLast4:
           host.bankDetails?.accountNumberLast4 ||
           getBankAccountLast4(host.bankDetails?.accountNumber),
+        maskedBankAccount: formatMaskedBankAccountX(
+          host.bankDetails?.accountNumberLast4 ||
+            getBankAccountLast4(host.bankDetails?.accountNumber)
+        ),
         bankAccountName: host.bankDetails?.accountName || host.name || "",
+        accountHolderName: host.bankDetails?.accountName || "",
         ifsc: host.bankDetails?.ifsc || "",
+        payoutVerified: Boolean(host.payoutVerified),
+        payoutVerifiedAt: host.payoutVerifiedAt || null,
         preferredPayoutMethod:
           host.preferredPayoutMethod ||
-          (host.bankDetails?.accountNumber ? "bank" : host.upiId ? "upi" : ""),
+          (host.upiId ? "upi" : host.bankDetails?.accountNumber ? "bank" : ""),
       },
       stats: {
         todayEarnings: Number(todayEarnings.toFixed(2)),
@@ -788,6 +808,23 @@ export const login = async (req, res, next) => {
         online: false,
         earningsTotal: host.earningsTotal,
         walletBalance: host.walletBalance,
+        upiId: host.upiId || "",
+        bankAccount: maskBankAccount(host.bankDetails?.accountNumber),
+        bankAccountLast4:
+          host.bankDetails?.accountNumberLast4 ||
+          getBankAccountLast4(host.bankDetails?.accountNumber),
+        maskedBankAccount: formatMaskedBankAccountX(
+          host.bankDetails?.accountNumberLast4 ||
+            getBankAccountLast4(host.bankDetails?.accountNumber)
+        ),
+        bankAccountName: host.bankDetails?.accountName || "",
+        accountHolderName: host.bankDetails?.accountName || "",
+        ifsc: host.bankDetails?.ifsc || "",
+        payoutVerified: Boolean(host.payoutVerified),
+        payoutVerifiedAt: host.payoutVerifiedAt || null,
+        preferredPayoutMethod:
+          host.preferredPayoutMethod ||
+          (host.upiId ? "upi" : host.bankDetails?.accountNumber ? "bank" : ""),
       },
     });
   } catch (error) {
@@ -1624,6 +1661,7 @@ export const getPayouts = async (req, res, next) => {
     return res.json({
       success: true,
       payouts,
+      payoutAccount: serializeHostVerifiedPayoutAccount(host),
       walletBalance: host.earningsPending || 0,
       payoutMinAmount: getPayoutMinAmount(),
       dailyAutoLimitINR: getPayoutDailyAutoLimit(),
@@ -1632,8 +1670,114 @@ export const getPayouts = async (req, res, next) => {
       autoPayoutsPausedReason: ledger?.autoPayoutsPausedReason || "",
       preferredPayoutMethod:
         host.preferredPayoutMethod ||
-        (host.bankDetails?.accountNumber ? "bank" : host.upiId ? "upi" : ""),
+        (host.upiId ? "upi" : host.bankDetails?.accountNumber ? "bank" : ""),
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Endpoint 1: POST /api/host/payout/link-intent
+ * Creates a Cashfree Reverse Penny Drop (UPI Intent) order returning mobile deep links (gpay://, phonepe://, upi://).
+ */
+export const createBankLinkIntent = async (req, res, next) => {
+  try {
+    const hostId = req.hostUser?._id || req.hostUser?.id || req.user?._id || req.user?.id;
+    if (!hostId || !mongoose.isValidObjectId(hostId)) {
+      return res.status(401).json({ success: false, message: "Host authentication required." });
+    }
+    const host = await Host.findById(hostId);
+    if (!host) {
+      return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
+    const result = await createHostBankLinkIntent({ host, req });
+    return res.status(result.statusCode).json(result.body);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Endpoint 2 (Polling): GET /api/host/payout/link-status/:refId
+ * Polls Cashfree Reverse Penny Drop status and persists verified Name, UPI ID, Masked Bank & IFSC onto Host.
+ */
+export const getBankLinkStatus = async (req, res, next) => {
+  try {
+    const hostId = req.hostUser?._id || req.hostUser?.id || req.user?._id || req.user?.id;
+    const { refId } = req.params;
+    if (!hostId || !mongoose.isValidObjectId(hostId)) {
+      return res.status(401).json({ success: false, message: "Host authentication required." });
+    }
+    const host = await Host.findById(hostId);
+    if (!host) {
+      return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
+    const result = await checkHostBankLinkStatus({
+      host,
+      refId,
+      io: req.app?.get?.("io"),
+      req,
+    });
+    return res.status(result.statusCode).json(result.body);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Endpoint 2 (Webhook): POST /api/host/payout/link-webhook
+ * Receives signed Cashfree Verification Suite Reverse Penny Drop callbacks and persists verified bank details.
+ */
+export const handleReversePennyDropWebhook = async (req, res, next) => {
+  try {
+    const timestamp = String(req.headers["x-webhook-timestamp"] || "").trim();
+    const signature = String(req.headers["x-webhook-signature"] || "").trim();
+
+    if (typeof req.rawBody !== "string" || !req.rawBody) {
+      return res.status(400).json({
+        success: false,
+        message: "Missing raw webhook body for signature verification.",
+      });
+    }
+
+    const result = await processCashfreeVerificationWebhook({
+      rawBody: req.rawBody,
+      timestamp,
+      signature,
+      body: req.body,
+      io: req.app?.get?.("io"),
+      req,
+    });
+    return res.status(result.statusCode).json(result.body);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Endpoint 3: POST /api/host/payout/withdraw-all
+ * 1-Click Instant Full-Balance Withdrawal via UPI (default) with automatic IMPS fallback on UPI failure.
+ */
+export const withdrawAllBalance = async (req, res, next) => {
+  try {
+    const hostId = req.hostUser?._id || req.hostUser?.id || req.user?._id || req.user?.id;
+    if (!hostId || !mongoose.isValidObjectId(hostId)) {
+      return res.status(401).json({ success: false, message: "Host authentication required." });
+    }
+    const host = await Host.findById(hostId);
+    if (!host) {
+      return res.status(404).json({ success: false, message: "Host not found." });
+    }
+
+    const result = await initiateHostWithdrawAll({
+      host,
+      io: req.app?.get?.("io"),
+      req,
+    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -2068,4 +2212,8 @@ export default {
   updateStatus,
   requestWithdrawal,
   getPayouts,
+  createBankLinkIntent,
+  getBankLinkStatus,
+  handleReversePennyDropWebhook,
+  withdrawAllBalance,
 };

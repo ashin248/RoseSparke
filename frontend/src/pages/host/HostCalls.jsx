@@ -54,6 +54,7 @@ export function HostCalls(props) {
 
   const onSwitchSection = props.onSwitchSection;
   const onToggleOnline = props.onToggleOnline;
+  const onOpenWalletSheet = props.onOpenWalletSheet;
   const onOpenPhotoModal = props.onOpenPhotoModal;
   const onOpenChangePinModal = props.onOpenChangePinModal;
   const onLogout = props.onLogout;
@@ -97,6 +98,7 @@ export function HostCalls(props) {
       hostTopMenuRef={hostTopMenuRef}
       onSwitchSection={onSwitchSection}
       onToggleOnline={onToggleOnline}
+      onOpenWalletSheet={onOpenWalletSheet}
       onOpenPhotoModal={onOpenPhotoModal}
       onOpenChangePinModal={onOpenChangePinModal}
       onLogout={onLogout}
