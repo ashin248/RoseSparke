@@ -1,32 +1,6 @@
 import React, { useEffect } from "react";
 import { X } from "lucide-react";
-
-const GUIDELINES = [
-  {
-    title: "18+ Only:",
-    body: "Strictly for adults aged 18+. Suspected minor accounts are permanently closed.",
-  },
-  {
-    title: "Never Share Personal Data:",
-    body: "Never share your phone number, address, social media, or personal details during calls. If you choose to share them, neither the host nor RoseSparke is responsible.",
-  },
-  {
-    title: "Private & Unrecorded Calls:",
-    body: "Calls are encrypted (WebRTC) and never recorded. Basic call metadata is kept for 180 days under Indian IT Rules 2021.",
-  },
-  {
-    title: "Safe Conduct:",
-    body: "Harassment, abuse, and unauthorized screenshots or call recordings are strictly banned. Verified reports (3+ users) lead to an immediate ban. In case of any formal or legal complaint, relevant user data and logs will be shared with legal authorities.",
-  },
-  {
-    title: "Coins & Refunds:",
-    body: "Calls are billed per second. Coins are non-transferable and non-refundable, except for verified failed or duplicate payments (5–7 working days).",
-  },
-  {
-    title: "Privacy & Data:",
-    body: "We collect only essential login (Email OTP / Google) and payment (Cashfree) logs, retained for 180 days.",
-  },
-];
+import { TERMS_GUIDELINES, TERMS_SUPPORT_EMAIL } from "../../config/termsGuidelines";
 
 /**
  * RoseSparke Terms, Privacy & Community Guidelines Modal
@@ -86,7 +60,7 @@ export default function TermsModal({ isOpen, onClose, onAccept }) {
         {/* Content */}
         <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6">
           <ul className="list-disc pl-4 space-y-2.5 text-[13px] sm:text-sm leading-relaxed text-gray-300 marker:text-rose-400/80">
-            {GUIDELINES.map(({ title, body }) => (
+            {TERMS_GUIDELINES.map(({ title, body }) => (
               <li key={title} className="pl-1">
                 <strong className="font-semibold text-white">{title}</strong>{" "}
                 {body}
@@ -97,10 +71,10 @@ export default function TermsModal({ isOpen, onClose, onAccept }) {
           <p className="mt-4 pt-3 border-t border-white/10 text-xs sm:text-[13px] text-gray-400">
             Contact &amp; Support:{" "}
             <a
-              href="mailto:rosesparke.official@gmail.com"
+              href={`mailto:${TERMS_SUPPORT_EMAIL}`}
               className="text-rose-400 hover:text-rose-300 hover:underline font-medium transition-colors"
             >
-              rosesparke.official@gmail.com
+              {TERMS_SUPPORT_EMAIL}
             </a>
           </p>
         </div>
