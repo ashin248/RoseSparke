@@ -79,6 +79,26 @@
   }
 }
 
+@keyframes fadeInBackdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* Base Styles */
 @layer base {
   *,
@@ -209,4 +229,12 @@
 
 .animate-shake-attention {
   animation: shakeAttention 0.38s ease-in-out;
+}
+
+.animate-fade-in {
+  animation: fadeInBackdrop 0.2s ease-out both;
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

@@ -1,20 +1,23 @@
 /**
  * RoseSparke Host Mobile Wallet Bottom Sheet
  * Ultra-simple, mobile-first, zero-typing payout sheet:
- * - State A (Not Linked): 1-tap Cashfree Reverse Penny Drop via GPay / PhonePe (₹1 auto-refunded)
- * - State B (Linked): Compact verified details (Name, UPI ID, XXXXXX4821, Balance) + 1-click full-balance withdrawal
+ * - Portaled to document.body (z-[100]) so it always floats cleanly above top & bottom nav bars
+ * - State A (Not Linked / Changing): Single-button bank linking (opens mobile payment app directly)
+ * - State B (Linked): Hero balance, compact verified bank card, and 1-tap full-balance withdrawal
  */
 
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   Zap,
+  Landmark,
   ShieldCheck,
   CheckCircle2,
   AlertTriangle,
-  Smartphone,
   RefreshCw,
   Clock,
+  ArrowUpRight,
 } from "lucide-react";
 import { triggerHaptic } from "../../../utils/haptics";
 
@@ -56,7 +59,6 @@ export function HostWalletBottomSheet({
   linkError = "",
   onStartBankLink,
   onCheckLinkStatusNow,
-  onSimulateDevVerify,
   onCancelLinking,
   // 1-Click Full-Balance Withdrawal
   isWithdrawing = false,
@@ -67,13 +69,20 @@ export function HostWalletBottomSheet({
 }) {
   useEffect(() => {
     if (!isOpen) return undefined;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     const handleKeyDown = (e) => {
       if (e.key === "Escape" && !isWithdrawing) {
         onClose?.();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [isOpen, isWithdrawing, onClose]);
 
   if (!isOpen) return null;
@@ -88,14 +97,17 @@ export function HostWalletBottomSheet({
   const canWithdraw = withdrawableWhole >= minWithdraw && !isWithdrawing;
 
   const holderName = String(
-    activeHost?.accountHolderName || activeHost?.bankAccountName || activeHost?.name || "Verified Host"
+    activeHost?.accountHolderName || activeHost?.bankAccountName || activeHost?.name || "Verified Account"
   ).trim();
-  const upiId = String(activeHost?.upiId || "").trim();
   const maskedAccount = resolveMaskedAccount(activeHost);
+  const fallbackHandle = String(activeHost?.upiId || "").trim();
+  const accountDisplay = maskedAccount || fallbackHandle;
 
   const showLinkState = !isLinked || isChangingAccount;
-  const isWaitingForUpi = linkStatus === "awaiting_upi" || linkStatus === "polling";
+  const isWaitingForVerify = linkStatus === "awaiting_upi" || linkStatus === "polling";
   const isCreatingIntent = linkStatus === "creating";
+  const primaryLaunchUri =
+    linkIntent?.upiLink || linkIntent?.gpayLink || linkIntent?.phonepeLink || "";
 
   const handleBackdropClick = () => {
     if (isWithdrawing) return;
@@ -125,9 +137,15 @@ export function HostWalletBottomSheet({
     setIsChangingAccount?.(false);
   };
 
-  return (
+  const sheetTitle = showLinkState
+    ? isChangingAccount
+      ? "Change Bank"
+      : "Link Bank"
+    : "Instant Payout";
+
+  const sheetContent = (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm animate-fade-in"
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-md font-sans text-white animate-fade-in sm:p-4"
       role="presentation"
       onClick={handleBackdropClick}
     >
@@ -136,26 +154,28 @@ export function HostWalletBottomSheet({
         aria-modal="true"
         aria-labelledby="host-wallet-sheet-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-sm rounded-t-[28px] sm:rounded-3xl bg-[#090a18] border-t sm:border border-white/15 px-5 pt-3 pb-6 sm:p-6 shadow-[0_-16px_50px_rgba(0,0,0,0.85)] space-y-4 pb-safe"
+        className="relative w-full sm:max-w-[390px] max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-[30px] sm:rounded-[28px] bg-gradient-to-b from-[#13142b] via-[#0c0d1f] to-[#080916] border-t sm:border border-white/15 px-5 pt-3 pb-[max(1.75rem,env(safe-area-inset-bottom,0px))] sm:p-6 shadow-[0_-20px_60px_rgba(0,0,0,0.92)] animate-sheet-up"
       >
-        {/* Drag Handle (Mobile) */}
-        <div className="w-10 h-1 rounded-full bg-white/20 mx-auto sm:hidden" />
+        {/* Subtle Top Ambient Accent */}
+        <div
+          className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/50 to-transparent"
+          aria-hidden="true"
+        />
 
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
-              <Zap className="w-4 h-4 fill-amber-400 text-amber-400" />
+        {/* Mobile Grab Handle */}
+        <div className="w-11 h-1.5 rounded-full bg-white/20 mx-auto mb-3.5 sm:hidden" />
+
+        {/* Sheet Header */}
+        <div className="flex items-center justify-between gap-3 mb-5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shadow-[0_0_20px_rgba(16,185,129,0.2)]">
+              <Zap className="w-4 h-4 fill-amber-400 text-amber-400" aria-hidden="true" />
             </div>
             <h2
               id="host-wallet-sheet-title"
-              className="text-base font-black text-white tracking-tight"
+              className="text-[17px] font-black text-white tracking-tight"
             >
-              {showLinkState
-                ? isChangingAccount
-                  ? "Change Payout Account"
-                  : "Link Bank Instantly"
-                : "Instant Payout"}
+              {sheetTitle}
             </h2>
           </div>
 
@@ -164,100 +184,60 @@ export function HostWalletBottomSheet({
             disabled={isWithdrawing}
             onClick={() => onClose?.()}
             aria-label="Close wallet sheet"
-            className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-gray-400 hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+            className="w-9 h-9 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 flex items-center justify-center text-gray-300 hover:text-white transition-all active:scale-95 cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* STATE A: NOT LINKED YET (or Re-verifying via Reverse Penny Drop) */}
+        {/* STATE A: LINK BANK (Single-Tap Direct Mobile Flow) */}
         {showLinkState ? (
-          <div className="space-y-4">
-            <div className="p-4 rounded-2xl bg-[#0e1024] border border-emerald-500/25 text-center space-y-2.5">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center mx-auto">
-                <Smartphone className="w-6 h-6" />
-              </div>
-
-              <p className="text-xs sm:text-sm text-gray-200 font-semibold leading-relaxed">
-                Link your bank instantly via GPay / PhonePe (₹1 verification, auto-refunded).
-              </p>
-            </div>
-
-            {linkError && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2"
-              >
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <span>{linkError}</span>
-              </div>
-            )}
-
-            {isWaitingForUpi ? (
-              <div className="space-y-3">
-                <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/35 flex items-center gap-3">
-                  <span className="w-5 h-5 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-cyan-200">
-                      Waiting for ₹1 UPI verification...
+          <div className="space-y-5">
+            {isWaitingForVerify ? (
+              <div className="space-y-4">
+                <div className="py-6 px-4 rounded-3xl bg-white/[0.03] border border-cyan-400/20 text-center space-y-3">
+                  <div className="w-14 h-14 mx-auto rounded-full bg-cyan-500/10 border border-cyan-400/30 flex items-center justify-center">
+                    <span className="w-7 h-7 border-[3px] border-cyan-400/25 border-t-cyan-400 rounded-full animate-spin" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-[15px] font-extrabold text-white">
+                      Waiting for verification
                     </p>
-                    <p className="text-[11px] text-cyan-300/75">
-                      Complete ₹1 in GPay / PhonePe — auto-refunded instantly.
+                    <p className="text-xs text-gray-400">
+                      Complete ₹1 in your payment app · auto-refunded
                     </p>
                   </div>
                 </div>
 
-                {/* Direct Mobile UPI App Intent Triggers */}
-                {linkIntent && (
-                  <div className="grid grid-cols-3 gap-2">
-                    {linkIntent.gpayLink && (
-                      <a
-                        href={linkIntent.gpayLink}
-                        className="py-2.5 px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-center text-xs font-bold text-white transition-colors active:scale-95"
-                      >
-                        GPay
-                      </a>
-                    )}
-                    {linkIntent.phonepeLink && (
-                      <a
-                        href={linkIntent.phonepeLink}
-                        className="py-2.5 px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-center text-xs font-bold text-white transition-colors active:scale-95"
-                      >
-                        PhonePe
-                      </a>
-                    )}
-                    {linkIntent.upiLink && (
-                      <a
-                        href={linkIntent.upiLink}
-                        className="py-2.5 px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-center text-xs font-bold text-white transition-colors active:scale-95"
-                      >
-                        Any UPI
-                      </a>
-                    )}
+                {linkError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-2.5"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{linkError}</span>
                   </div>
                 )}
 
-                {linkIntent?.isDevSandbox && typeof onSimulateDevVerify === "function" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic(15);
-                      onSimulateDevVerify();
-                    }}
-                    className="w-full py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs transition-all active:scale-95 cursor-pointer"
+                {primaryLaunchUri && (
+                  <a
+                    href={primaryLaunchUri}
+                    onClick={() => triggerHaptic(15)}
+                    className="w-full min-h-[54px] px-5 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:brightness-105 text-white font-black text-[15px] shadow-[0_10px_28px_rgba(16,185,129,0.32)] flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
                   >
-                    Simulate ₹1 Verification (Dev Sandbox)
-                  </button>
+                    <span>Open Payment App</span>
+                    <ArrowUpRight className="w-4 h-4" />
+                  </a>
                 )}
 
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex items-center justify-between gap-3 pt-1">
                   <button
                     type="button"
                     onClick={() => {
                       triggerHaptic(10);
                       onCheckLinkStatusNow?.();
                     }}
-                    className="text-xs font-bold text-cyan-300 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer"
+                    className="py-2.5 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-bold text-cyan-300 flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Check Status</span>
@@ -266,92 +246,142 @@ export function HostWalletBottomSheet({
                   <button
                     type="button"
                     onClick={handleCancelChangeAccount}
-                    className="text-xs font-semibold text-gray-400 hover:text-white cursor-pointer"
+                    className="py-2.5 px-3.5 rounded-xl text-xs font-semibold text-gray-400 hover:text-white transition-colors cursor-pointer"
                   >
                     Cancel
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={isCreatingIntent}
-                  onClick={handlePrimaryLinkClick}
-                  className="w-full py-3.5 px-5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:opacity-95 text-white font-black text-sm shadow-lg shadow-emerald-950/60 flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                >
-                  {isCreatingIntent ? (
-                    <>
-                      <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>Opening UPI App...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>Link Bank via GPay / PhonePe</span>
-                    </>
-                  )}
-                </button>
+              <div className="space-y-5">
+                <div className="py-6 px-4 rounded-3xl bg-gradient-to-b from-emerald-500/[0.08] to-white/[0.02] border border-white/10 text-center space-y-3">
+                  <div className="w-16 h-16 mx-auto rounded-3xl bg-gradient-to-br from-emerald-400/20 via-teal-500/15 to-cyan-500/20 border border-emerald-400/30 shadow-[0_0_32px_rgba(16,185,129,0.22)] flex items-center justify-center text-emerald-300">
+                    <Landmark className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-base font-extrabold text-white tracking-tight">
+                      {isChangingAccount ? "Link a new bank account" : "Link your bank account"}
+                    </p>
+                    <p className="text-xs text-gray-400">
+                      ₹1 instant check · refunded automatically
+                    </p>
+                  </div>
+                </div>
 
-                {isChangingAccount && (
+                {linkError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-2.5"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{linkError}</span>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
                   <button
                     type="button"
-                    onClick={handleCancelChangeAccount}
-                    className="w-full py-1.5 text-center text-xs font-semibold text-gray-400 hover:text-white cursor-pointer"
+                    disabled={isCreatingIntent}
+                    onClick={handlePrimaryLinkClick}
+                    className="w-full min-h-[54px] px-5 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:brightness-105 text-white font-black text-[15px] shadow-[0_12px_30px_rgba(16,185,129,0.34)] flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-55"
                   >
-                    Cancel
+                    {isCreatingIntent ? (
+                      <>
+                        <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        <span>Connecting...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4.5 h-4.5" />
+                        <span>Link Bank Account</span>
+                      </>
+                    )}
                   </button>
-                )}
+
+                  {isChangingAccount && (
+                    <button
+                      type="button"
+                      onClick={handleCancelChangeAccount}
+                      className="w-full py-2.5 text-center text-xs font-semibold text-gray-400 hover:text-white transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
         ) : (
-          /* STATE B: LINKED — READY FOR 1-CLICK FULL-BALANCE WITHDRAW */
+          /* STATE B: LINKED — HERO BALANCE + VERIFIED BANK + 1-TAP WITHDRAW */
           <div className="space-y-4">
-            {/* Compact Verified Account + Live Balance Card */}
-            <div className="p-4 rounded-2xl bg-[#0e1024] border border-white/10 space-y-2.5">
-              <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-gray-400 font-medium">Name</span>
-                <span className="text-white font-bold truncate max-w-[65%] text-right">
-                  {holderName}
-                </span>
+            {/* Hero Balance Display */}
+            <div className="rounded-3xl bg-gradient-to-br from-emerald-500/[0.12] via-[#13152f] to-violet-500/[0.08] border border-emerald-400/20 px-5 py-5 text-center">
+              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-200/70 block">
+                Available Balance
+              </span>
+              <div className="mt-2 text-[38px] leading-none font-black text-white tracking-tight tabular-nums">
+                ₹{formatInrExact(balance)}
               </div>
-
-              {upiId && (
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span className="text-gray-400 font-medium">UPI ID</span>
-                  <span className="text-cyan-300 font-mono font-bold truncate max-w-[65%] text-right">
-                    {upiId}
-                  </span>
-                </div>
-              )}
-
-              {maskedAccount && (
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span className="text-gray-400 font-medium">Account</span>
-                  <span className="text-gray-200 font-mono font-bold">{maskedAccount}</span>
-                </div>
-              )}
-
-              <div className="pt-2.5 mt-1 border-t border-white/10 flex items-center justify-between gap-3">
-                <span className="text-xs text-gray-300 font-semibold">Available Balance</span>
-                <span className="text-xl font-black text-emerald-300 tracking-tight">
-                  ₹{formatInrExact(balance)}
-                </span>
+              <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-semibold bg-white/[0.04] border-white/10 text-gray-300">
+                {withdrawableWhole >= minWithdraw ? (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                    <span className="text-emerald-200">Instant transfer · 0% fee</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                    <span>Minimum ₹{minWithdraw} to withdraw</span>
+                  </>
+                )}
               </div>
             </div>
 
-            {/* Instant Status Feedback (Processing -> Credited in seconds) */}
+            {/* Compact Verified Bank Account Row */}
+            <div className="rounded-2xl bg-white/[0.04] border border-white/10 px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/25 flex items-center justify-center text-emerald-400 shrink-0">
+                  <Landmark className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-bold text-white truncate">
+                      {holderName}
+                    </span>
+                    <CheckCircle2
+                      className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                      aria-label="Verified"
+                    />
+                  </div>
+                  {accountDisplay && (
+                    <p className="text-xs font-mono text-gray-400 truncate mt-0.5">
+                      {accountDisplay}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isWithdrawing}
+                onClick={handleOpenChangeAccount}
+                className="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-gray-200 hover:text-white transition-all active:scale-95 cursor-pointer shrink-0 disabled:opacity-40"
+              >
+                Change
+              </button>
+            </div>
+
+            {/* Instant Status Feedback */}
             {withdrawFeedback && (
               <div
                 role="status"
-                className={`p-3 rounded-2xl border text-xs flex items-start gap-2.5 ${
+                className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2.5 ${
                   withdrawFeedback.status === "completed"
-                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
                     : withdrawFeedback.status === "processing"
-                    ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200"
+                    ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-200"
                     : withdrawFeedback.status === "pending"
-                    ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                    ? "bg-amber-500/15 border-amber-500/35 text-amber-200"
                     : "bg-rose-500/10 border-rose-500/35 text-rose-200"
                 }`}
               >
@@ -372,7 +402,7 @@ export function HostWalletBottomSheet({
                       : withdrawFeedback.status === "processing"
                       ? `Processing ₹${formatInrWhole(withdrawFeedback.amount)}...`
                       : withdrawFeedback.status === "pending"
-                      ? "Queued for Admin Review"
+                      ? "Queued for Review"
                       : "Transfer Failed"}
                   </p>
                   {withdrawFeedback.message && (
@@ -392,57 +422,47 @@ export function HostWalletBottomSheet({
             {withdrawError && (
               <div
                 role="alert"
-                className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2"
+                className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-2.5"
               >
                 <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <span>{withdrawError}</span>
+                <span className="leading-relaxed">{withdrawError}</span>
               </div>
             )}
 
-            {/* Single Primary 1-Click Full-Balance Action Button */}
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                disabled={!canWithdraw}
-                onClick={handleWithdrawClick}
-                className="w-full py-3.5 px-5 rounded-full bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 hover:opacity-95 text-white font-black text-sm shadow-lg shadow-orange-950/60 flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {isWithdrawing ? (
-                  <>
-                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    <span>Processing Transfer...</span>
-                  </>
-                ) : (
-                  <>
-                    <Zap className="w-4 h-4 fill-white text-white" />
-                    <span>Withdraw ₹{formatInrWhole(withdrawableWhole)} Instantly</span>
-                  </>
-                )}
-              </button>
-
-              {withdrawableWhole < minWithdraw && !isWithdrawing && (
-                <p className="text-[11px] text-gray-400 text-center">
-                  Minimum ₹{minWithdraw} required for instant withdrawal.
-                </p>
+            {/* Single Primary 1-Tap Full-Balance Withdraw Button */}
+            <button
+              type="button"
+              disabled={!canWithdraw}
+              onClick={handleWithdrawClick}
+              className={`w-full min-h-[54px] px-5 rounded-2xl font-black text-[15px] flex items-center justify-center gap-2 transition-all ${
+                canWithdraw
+                  ? "bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 hover:brightness-105 text-white shadow-[0_12px_30px_rgba(249,115,22,0.36)] active:scale-[0.98] cursor-pointer"
+                  : "bg-white/[0.06] border border-white/10 text-gray-400 cursor-not-allowed"
+              }`}
+            >
+              {isWithdrawing ? (
+                <>
+                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <span>Processing...</span>
+                </>
+              ) : (
+                <>
+                  <Zap
+                    className={`w-4 h-4 ${
+                      canWithdraw ? "fill-white text-white" : "fill-gray-500 text-gray-500"
+                    }`}
+                  />
+                  <span>Withdraw ₹{formatInrWhole(withdrawableWhole)}</span>
+                </>
               )}
-
-              {/* Subtle Change Account Link */}
-              <div className="text-center pt-0.5">
-                <button
-                  type="button"
-                  disabled={isWithdrawing}
-                  onClick={handleOpenChangeAccount}
-                  className="text-[11px] font-medium text-gray-400 hover:text-white underline underline-offset-2 transition-colors cursor-pointer disabled:opacity-40"
-                >
-                  Change Account
-                </button>
-              </div>
-            </div>
+            </button>
           </div>
         )}
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(sheetContent, document.body) : sheetContent;
 }
 
 export default HostWalletBottomSheet;

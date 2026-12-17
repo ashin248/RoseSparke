@@ -348,7 +348,7 @@ export function useHostPayouts({
             res.failureReason ||
               (st === "expired"
                 ? "Verification link expired. Tap again to link."
-                : "UPI verification failed. Please try again.")
+                : "Bank verification failed. Please try again.")
           );
           return res;
         }
@@ -407,7 +407,7 @@ export function useHostPayouts({
       const res = await hostApi.createBankLinkIntent();
       if (!res?.success || !res.refId) {
         setLinkStatus("failed");
-        setLinkError(res?.message || "Unable to start UPI bank verification. Please try again.");
+        setLinkError(res?.message || "Unable to start bank verification. Please try again.");
         return;
       }
 
@@ -445,7 +445,7 @@ export function useHostPayouts({
       }, POLL_INTERVAL_MS);
     } catch (err) {
       setLinkStatus("failed");
-      setLinkError(err?.message || "Unable to start UPI bank verification. Please try again.");
+      setLinkError(err?.message || "Unable to start bank verification. Please try again.");
     } finally {
       isCreatingIntentRef.current = false;
     }
@@ -484,7 +484,7 @@ export function useHostPayouts({
     setWithdrawFeedback({
       status: "processing",
       amount: fullWholeBalance,
-      message: "Sending directly to your verified bank via UPI...",
+      message: "Sending directly to your bank account...",
     });
 
     try {

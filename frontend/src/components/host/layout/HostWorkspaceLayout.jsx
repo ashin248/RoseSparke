@@ -146,82 +146,81 @@ export function HostWorkspaceLayout() {
         >
           <Outlet />
         </Suspense>
-
-        {/* Shared Host Mobile Wallet Bottom Sheet (mounted once across all /host/* routes) */}
-        <HostWalletBottomSheet
-          isOpen={hostPayouts.showWalletSheet}
-          onClose={hostPayouts.closeWalletSheet}
-          activeHost={activeHost}
-          payoutMinAmount={hostPayouts.payoutMinAmount}
-          isLinked={hostPayouts.isLinked}
-          isChangingAccount={hostPayouts.isChangingAccount}
-          setIsChangingAccount={hostPayouts.setIsChangingAccount}
-          linkStatus={hostPayouts.linkStatus}
-          linkIntent={hostPayouts.linkIntent}
-          linkError={hostPayouts.linkError}
-          onStartBankLink={hostPayouts.startBankLink}
-          onCheckLinkStatusNow={hostPayouts.checkLinkStatusNow}
-          onSimulateDevVerify={hostPayouts.simulateDevVerify}
-          onCancelLinking={hostPayouts.cancelLinking}
-          isWithdrawing={hostPayouts.isWithdrawing}
-          withdrawError={hostPayouts.withdrawError}
-          withdrawFeedback={hostPayouts.withdrawFeedback}
-          onWithdrawAll={hostPayouts.handleWithdrawAll}
-          onClearFeedback={hostPayouts.clearWithdrawFeedback}
-        />
-
-        <CallSummary
-          callSummaryModal={hostCalls.callSummaryModal}
-          onClose={() => hostCalls.setCallSummaryModal(null)}
-        />
-
-        <ReportUserModal
-          showReportModal={showReportModal}
-          setShowReportModal={setShowReportModal}
-          isAudioExperience={hostStatus.isAudioExperience}
-          selectedReportReason={selectedReportReason}
-          setSelectedReportReason={setSelectedReportReason}
-          reportNotes={reportNotes}
-          setReportNotes={setReportNotes}
-          onSubmitReport={handleSubmitSafetyReportAndDisconnect}
-        />
-
-        <BlockUserModal
-          showBlockConfirmModal={showBlockConfirmModal}
-          setShowBlockConfirmModal={setShowBlockConfirmModal}
-          isAudioExperience={hostStatus.isAudioExperience}
-          activeCallEvent={activeCallEvent}
-          selectedBlockReason={selectedBlockReason}
-          setSelectedBlockReason={setSelectedBlockReason}
-          onConfirmBlock={handleConfirmBlockCaller}
-        />
-
-        <ProfileEditor
-          showPhotoModal={showPhotoModal}
-          setShowPhotoModal={setShowPhotoModal}
-          photoDraft={photoDraft}
-          setPhotoDraft={setPhotoDraft}
-          photoError={photoError}
-          setPhotoError={setPhotoError}
-          isUploadingHostPhoto={isUploadingHostPhoto}
-          setIsUploadingHostPhoto={setIsUploadingHostPhoto}
-          photoSuccessToast={photoSuccessToast}
-          onSavePhoto={handleSavePhoto}
-          showChangePinModal={showChangePinModal}
-          setShowChangePinModal={setShowChangePinModal}
-          currentPinInput={currentPinInput}
-          setCurrentPinInput={setCurrentPinInput}
-          newPinInput={newPinInput}
-          setNewPinInput={setNewPinInput}
-          confirmPinInput={confirmPinInput}
-          setConfirmPinInput={setConfirmPinInput}
-          showNewPin={showNewPin}
-          setShowNewPin={setShowNewPin}
-          pinChangeError={pinChangeError}
-          pinSuccessToast={pinSuccessToast}
-          onChangePinSubmit={handleChangePinSubmit}
-        />
       </HostLayout>
+
+      {/* Shared Host Mobile Wallet Bottom Sheet & Modals (mounted outside <main z-10> so they always sit above header & footer on mobile) */}
+      <HostWalletBottomSheet
+        isOpen={hostPayouts.showWalletSheet}
+        onClose={hostPayouts.closeWalletSheet}
+        activeHost={activeHost}
+        payoutMinAmount={hostPayouts.payoutMinAmount}
+        isLinked={hostPayouts.isLinked}
+        isChangingAccount={hostPayouts.isChangingAccount}
+        setIsChangingAccount={hostPayouts.setIsChangingAccount}
+        linkStatus={hostPayouts.linkStatus}
+        linkIntent={hostPayouts.linkIntent}
+        linkError={hostPayouts.linkError}
+        onStartBankLink={hostPayouts.startBankLink}
+        onCheckLinkStatusNow={hostPayouts.checkLinkStatusNow}
+        onCancelLinking={hostPayouts.cancelLinking}
+        isWithdrawing={hostPayouts.isWithdrawing}
+        withdrawError={hostPayouts.withdrawError}
+        withdrawFeedback={hostPayouts.withdrawFeedback}
+        onWithdrawAll={hostPayouts.handleWithdrawAll}
+        onClearFeedback={hostPayouts.clearWithdrawFeedback}
+      />
+
+      <CallSummary
+        callSummaryModal={hostCalls.callSummaryModal}
+        onClose={() => hostCalls.setCallSummaryModal(null)}
+      />
+
+      <ReportUserModal
+        showReportModal={showReportModal}
+        setShowReportModal={setShowReportModal}
+        isAudioExperience={hostStatus.isAudioExperience}
+        selectedReportReason={selectedReportReason}
+        setSelectedReportReason={setSelectedReportReason}
+        reportNotes={reportNotes}
+        setReportNotes={setReportNotes}
+        onSubmitReport={handleSubmitSafetyReportAndDisconnect}
+      />
+
+      <BlockUserModal
+        showBlockConfirmModal={showBlockConfirmModal}
+        setShowBlockConfirmModal={setShowBlockConfirmModal}
+        isAudioExperience={hostStatus.isAudioExperience}
+        activeCallEvent={activeCallEvent}
+        selectedBlockReason={selectedBlockReason}
+        setSelectedBlockReason={setSelectedBlockReason}
+        onConfirmBlock={handleConfirmBlockCaller}
+      />
+
+      <ProfileEditor
+        showPhotoModal={showPhotoModal}
+        setShowPhotoModal={setShowPhotoModal}
+        photoDraft={photoDraft}
+        setPhotoDraft={setPhotoDraft}
+        photoError={photoError}
+        setPhotoError={setPhotoError}
+        isUploadingHostPhoto={isUploadingHostPhoto}
+        setIsUploadingHostPhoto={setIsUploadingHostPhoto}
+        photoSuccessToast={photoSuccessToast}
+        onSavePhoto={handleSavePhoto}
+        showChangePinModal={showChangePinModal}
+        setShowChangePinModal={setShowChangePinModal}
+        currentPinInput={currentPinInput}
+        setCurrentPinInput={setCurrentPinInput}
+        newPinInput={newPinInput}
+        setNewPinInput={setNewPinInput}
+        confirmPinInput={confirmPinInput}
+        setConfirmPinInput={setConfirmPinInput}
+        showNewPin={showNewPin}
+        setShowNewPin={setShowNewPin}
+        pinChangeError={pinChangeError}
+        pinSuccessToast={pinSuccessToast}
+        onChangePinSubmit={handleChangePinSubmit}
+      />
     </HostWorkspaceContext.Provider>
   );
 }

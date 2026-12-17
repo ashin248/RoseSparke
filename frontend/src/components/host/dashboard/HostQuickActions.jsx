@@ -130,7 +130,7 @@ export function HostQuickActions({
             </div>
 
             <span className="text-xs text-purple-300 font-medium">
-              Min ₹{minWithdraw} • Instant UPI Payout
+              Min ₹{minWithdraw} · Instant Transfer
             </span>
           </div>
 
@@ -169,14 +169,13 @@ export function HostQuickActions({
                 {holderName && (
                   <div className="text-xs font-bold text-white truncate">{holderName}</div>
                 )}
-                <div className="text-xs font-mono text-cyan-300 truncate">
-                  {upiId || maskedAccount}
-                  {upiId && maskedAccount ? ` • ${maskedAccount}` : ""}
+                <div className="text-xs font-mono text-gray-300 truncate">
+                  {maskedAccount || upiId}
                 </div>
               </div>
             ) : (
               <div className="text-xs font-bold text-emerald-300">
-                Link via GPay / PhonePe (₹1 auto-refunded)
+                ₹1 instant check · auto-refunded
               </div>
             )}
           </div>

@@ -119,8 +119,8 @@ export function HostPayouts() {
             <Zap className="w-3.5 h-3.5 fill-white text-white" />
             <span>
               {isLinked
-                ? `Withdraw ₹${withdrawableWhole.toLocaleString("en-IN")} Instantly`
-                : "Link Bank via GPay / PhonePe"}
+                ? `Withdraw ₹${withdrawableWhole.toLocaleString("en-IN")}`
+                : "Link Bank Account"}
             </span>
           </button>
         </div>
@@ -148,16 +148,16 @@ export function HostPayouts() {
         </div>
 
         {!isLinked ? (
-          <div className="p-3.5 rounded-xl bg-white/[0.03] border border-dashed border-white/10 text-center space-y-2.5">
+          <div className="p-4 rounded-xl bg-white/[0.03] border border-dashed border-white/10 text-center space-y-3">
             <p className="text-xs text-gray-300">
-              Link your bank instantly via GPay / PhonePe (₹1 verification, auto-refunded).
+              ₹1 instant check · refunded automatically
             </p>
             <button
               type="button"
               onClick={() => openWalletSheet?.()}
-              className="px-4 py-2 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 text-white text-xs font-black cursor-pointer active:scale-95 transition-all"
+              className="px-5 py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 text-white text-xs font-black cursor-pointer active:scale-95 transition-all"
             >
-              Link Bank via GPay / PhonePe
+              Link Bank Account
             </button>
           </div>
         ) : (
@@ -166,16 +166,12 @@ export function HostPayouts() {
               <span className="text-gray-400">Name</span>
               <span className="text-white font-bold truncate">{holderName}</span>
             </div>
-            {upiId && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-gray-400">UPI ID</span>
-                <span className="text-cyan-300 font-mono font-bold truncate">{upiId}</span>
-              </div>
-            )}
-            {maskedAccount && (
+            {(maskedAccount || upiId) && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-gray-400">Account</span>
-                <span className="text-gray-200 font-mono font-bold">{maskedAccount}</span>
+                <span className="text-gray-200 font-mono font-bold truncate">
+                  {maskedAccount || upiId}
+                </span>
               </div>
             )}
           </div>
