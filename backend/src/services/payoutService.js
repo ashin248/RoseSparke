@@ -2064,7 +2064,64 @@ export async function processCashfreeVerificationWebhook({
     };
   }
 
+  const eventType = String(body?.event_type || body?.type || body?.event || "")
+    .trim()
+    .toUpperCase();
+  const data = body?.data && typeof body.data === "object" ? body.data : body || {};
+  const refId = String(data.ref_id || data.reference_id || body?.ref_id || "").trim();
+  const verificationId = String(
+    data.verification_id || body?.verification_id || ""
+  ).trim();
+  const hasActionableFields = Boolean(
+    refId ||
+      verificationId ||
+      data.bank_account ||
+      data.account_number ||
+      data.vpa ||
+      data.upi ||
+      data.upi_id ||
+      data.ifsc
+  );
+
+  // Cashfree Dashboard "Test & Add URL" sends a non-mutating connectivity probe
+  // (e.g., empty body, {}, { type: "WEBHOOK", data: { test_object: ... } }, or TEST event)
+  // often without live HMAC signature headers. Acknowledge safely with zero DB mutations,
+  // while strictly requiring valid HMAC-SHA256 + fresh timestamp for every real event.
+  const isDashboardTestProbe =
+    !hasActionableFields &&
+    (!rawBody ||
+      rawBody.trim() === "{}" ||
+      eventType === "WEBHOOK" ||
+      eventType.includes("TEST") ||
+      body?.test === true ||
+      Boolean(data?.test_object) ||
+      Object.keys(data || {}).length === 0);
+
+  if (isDashboardTestProbe) {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        test: true,
+        message: "Cashfree verification webhook test ping acknowledged.",
+      },
+    };
+  }
+
+  if (typeof rawBody !== "string" || !rawBody) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: "Missing raw webhook body for signature verification.",
+      },
+    };
+  }
+
   if (!isWebhookTimestampFresh(timestamp)) {
+    console.warn(
+      `[Cashfree Verification Webhook] Rejected 401: missing/stale x-webhook-timestamp (event=${eventType || "unknown"}, hasTimestamp=${Boolean(timestamp)}, hasSignature=${Boolean(signature)})`
+    );
     return {
       statusCode: 401,
       body: {
@@ -2075,37 +2132,16 @@ export async function processCashfreeVerificationWebhook({
   }
 
   if (!verifyCashfreePayoutWebhookSignature(rawBody, timestamp, signature, secret)) {
+    console.warn(
+      `[Cashfree Verification Webhook] Rejected 401: HMAC signature mismatch (event=${eventType || "unknown"}, hasSignature=${Boolean(signature)})`
+    );
     return {
       statusCode: 401,
       body: { success: false, message: "Invalid verification webhook signature." },
     };
   }
 
-  const eventType = String(body?.event_type || body?.type || body?.event || "")
-    .trim()
-    .toUpperCase();
-  const data = body?.data && typeof body.data === "object" ? body.data : body || {};
-  const refId = String(data.ref_id || data.reference_id || body?.ref_id || "").trim();
-  const verificationId = String(
-    data.verification_id || body?.verification_id || ""
-  ).trim();
-
   if (!refId && !verificationId) {
-    const isTestPing =
-      eventType.includes("TEST") ||
-      body?.test === true ||
-      !body?.data ||
-      Object.keys(data).length === 0;
-    if (isTestPing) {
-      return {
-        statusCode: 200,
-        body: {
-          success: true,
-          test: true,
-          message: "Cashfree verification webhook test ping acknowledged.",
-        },
-      };
-    }
     return {
       statusCode: 400,
       body: { success: false, message: "Verification webhook missing ref_id and verification_id." },
@@ -3050,6 +3086,50 @@ export async function processCashfreePayoutWebhook({
     };
   }
 
+  const eventType = String(body?.type || body?.event || "")
+    .trim()
+    .toUpperCase();
+  const transferData = body?.data?.transfer || body?.data || {};
+  const probeTransferId = String(
+    transferData.transfer_id || body?.transfer_id || ""
+  ).trim();
+  const probeCfTransferId = transferData.cf_transfer_id
+    ? String(transferData.cf_transfer_id)
+    : null;
+  const isPayoutTestProbe =
+    !probeTransferId &&
+    !probeCfTransferId &&
+    !eventType.includes("LOW_BALANCE") &&
+    !eventType.startsWith("TRANSFER_") &&
+    (!rawBody ||
+      rawBody.trim() === "{}" ||
+      eventType === "WEBHOOK" ||
+      eventType.includes("TEST") ||
+      body?.test === true ||
+      Boolean(body?.data?.test_object) ||
+      Object.keys(transferData || {}).length === 0);
+
+  if (isPayoutTestProbe) {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        test: true,
+        message: "Cashfree payout webhook test ping acknowledged.",
+      },
+    };
+  }
+
+  if (typeof rawBody !== "string" || !rawBody) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: "Missing raw webhook body for signature verification.",
+      },
+    };
+  }
+
   if (!isWebhookTimestampFresh(timestamp)) {
     return {
       statusCode: 401,
@@ -3073,11 +3153,6 @@ export async function processCashfreePayoutWebhook({
       body: { success: false, message: "Invalid payout webhook signature." },
     };
   }
-
-  const eventType = String(body?.type || body?.event || "")
-    .trim()
-    .toUpperCase();
-  const transferData = body?.data?.transfer || body?.data || {};
 
   // Handle Cashfree LOW_BALANCE_ALERT events cleanly (these do not include a transfer_id)
   if (eventType === "LOW_BALANCE_ALERT" || eventType.includes("LOW_BALANCE")) {

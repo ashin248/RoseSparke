@@ -9442,6 +9442,16 @@ async function runSuite() {
           "GET /link-status/:refId saves verified Name, UPI ID, IFSC & AES-encrypted Bank Account and exposes strictly XXXXXX4821"
         );
 
+        // 24.4a Cashfree Dashboard "Test & Add URL" unsigned probe succeeds with 200 OK without touching DB
+        const probeWhRes = await reqHttp24("/api/host/payout/link-webhook", {
+          method: "POST",
+          body: { type: "WEBHOOK", data: { test_object: { test_key: "test_value" } } },
+        });
+        assert(
+          probeWhRes.status === 200 && probeWhRes.json?.test === true,
+          "POST /api/host/payout/link-webhook acknowledges Cashfree Dashboard 'Test & Add URL' probe with HTTP 200"
+        );
+
         // 24.4 Signed Cashfree Verification Webhook (Rejects invalid signature; processes valid webhook idempotently)
         const hookSession24 = await BankVerificationSession.create({
           hostId: hostA24._id,

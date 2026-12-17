@@ -53,6 +53,9 @@ router.get("/dashboard", requireHost, getHostDashboard);
 
 // 4. Host Cashout / Reverse Penny Drop Bank Verification & 1-Click Instant Withdrawal
 // Cashfree server-to-server Reverse Penny Drop webhook (HMAC-verified, never rate-limited)
+router.get("/payout/link-webhook", (_req, res) =>
+  res.status(200).json({ success: true, ok: true, message: "Cashfree Reverse Penny Drop webhook endpoint active." })
+);
 router.post("/payout/link-webhook", handleReversePennyDropWebhook);
 router.post("/payout/link-intent", requireHost, accountActionLimiter, createBankLinkIntent);
 router.get("/payout/link-status/:refId", requireHost, orderStatusLimiter, getBankLinkStatus);

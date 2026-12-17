@@ -744,12 +744,21 @@ export function buildUpiIntentDeepLinks(cfResp = {}) {
  */
 export function isWebhookTimestampFresh(timestamp, maxSkewMs = 5 * 60 * 1000) {
   const raw = String(timestamp || "").trim();
-  if (!raw || !/^\d{10,13}$/.test(raw)) return false;
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) return false;
-  // Cashfree sends 13-digit ms timestamps (or 10-digit seconds in some versions)
-  const timestampMs = raw.length <= 10 ? num * 1000 : num;
-  return Math.abs(Date.now() - timestampMs) <= maxSkewMs;
+  if (!raw) return false;
+  if (/^\d{10,13}$/.test(raw)) {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return false;
+    // Cashfree sends 13-digit ms timestamps (or 10-digit seconds in some versions)
+    const timestampMs = raw.length <= 10 ? num * 1000 : num;
+    return Math.abs(Date.now() - timestampMs) <= maxSkewMs;
+  }
+  // Support ISO-8601 timestamps if sent by Cashfree Verification Suite webhooks
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(raw)) {
+    const parsedMs = Date.parse(raw);
+    if (!Number.isFinite(parsedMs)) return false;
+    return Math.abs(Date.now() - parsedMs) <= maxSkewMs;
+  }
+  return false;
 }
 
 /**

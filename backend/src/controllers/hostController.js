@@ -1735,19 +1735,13 @@ export const handleReversePennyDropWebhook = async (req, res, next) => {
   try {
     const timestamp = String(req.headers["x-webhook-timestamp"] || "").trim();
     const signature = String(req.headers["x-webhook-signature"] || "").trim();
-
-    if (typeof req.rawBody !== "string" || !req.rawBody) {
-      return res.status(400).json({
-        success: false,
-        message: "Missing raw webhook body for signature verification.",
-      });
-    }
+    const rawBody = typeof req.rawBody === "string" ? req.rawBody : "";
 
     const result = await processCashfreeVerificationWebhook({
-      rawBody: req.rawBody,
+      rawBody,
       timestamp,
       signature,
-      body: req.body,
+      body: req.body || {},
       io: req.app?.get?.("io"),
       req,
     });
