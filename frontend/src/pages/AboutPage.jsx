@@ -79,7 +79,7 @@ export default function AboutPage() {
               <strong className="text-white">Private Client Identity:</strong> Callers appear to hosts using only their chosen nickname and the RoseSparke emblem — personal email addresses and Google profile photos are never shared with hosts.
             </li>
             <li>
-              <strong className="text-white">Proactive Moderation &amp; IT Rules 2021:</strong> In-call emergency reporting, instant caller blocking, automated 3-strike abuse enforcement, and a statutory Grievance Redressal Desk with 24-hour acknowledgment SLA keep our community safe.
+              <strong className="text-white">Proactive Moderation &amp; IT Rules 2021:</strong> In-call emergency reporting, instant caller blocking, automated 3-strike abuse enforcement, and responsive safety moderation keep our community safe.
             </li>
           </ul>
         </section>
@@ -94,10 +94,10 @@ export default function AboutPage() {
             <p>
               Entity: <span className="text-white">{COMPLIANCE_INFO.legalEntityName}</span>
             </p>
-            {COMPLIANCE_INFO.grievanceOfficer.address && (
+            {COMPLIANCE_INFO.companyAddress && (
               <p>
                 Registered Office:{" "}
-                <span className="text-gray-200">{COMPLIANCE_INFO.grievanceOfficer.address}</span>
+                <span className="text-gray-200">{COMPLIANCE_INFO.companyAddress}</span>
               </p>
             )}
             <p>
@@ -108,17 +108,6 @@ export default function AboutPage() {
               >
                 {COMPLIANCE_INFO.supportEmail}
               </a>
-            </p>
-            <p>
-              Grievance Officer:{" "}
-              <span className="text-rose-300">{COMPLIANCE_INFO.grievanceOfficer.name}</span> (
-              <a
-                href={`mailto:${COMPLIANCE_INFO.grievanceEmail}`}
-                className="text-rose-300 underline"
-              >
-                {COMPLIANCE_INFO.grievanceEmail}
-              </a>
-              )
             </p>
           </div>
           <div className="pt-2 flex flex-wrap gap-3">

@@ -57,8 +57,6 @@ export function useHostActions({
       "/help",
       "/terms",
       "/privacy",
-      "/grievance",
-      "/report-abuse",
     ].includes(pathname);
 
     if (!isAuthOrLegalOnly) {

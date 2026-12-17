@@ -12,7 +12,6 @@ import {
   LogOut,
   DollarSign,
   CreditCard,
-  Scale,
   Settings,
   ScrollText,
   Radio,
@@ -280,22 +279,10 @@ export default function AdminDashboard() {
   const ringingCallsCount = Number(metrics?.ringingCalls ?? 0);
   const pendingPayoutsCount = Number(metrics?.pendingPayouts ?? 0);
   const pendingReviewPayoutsCount = Number(metrics?.pendingReviewPayouts ?? 0);
-  const pendingGrievancesCount =
-    metrics?.pendingGrievances ??
-    safeReports.filter(
-      (report) =>
-        report?.status === "pending" &&
-        (report?.source === "grievance" || report?.isGrievance)
-    ).length;
   const pendingAbuseCount =
     metrics?.pendingReports ??
-    safeReports.filter(
-      (report) =>
-        report?.status === "pending" &&
-        report?.source !== "grievance" &&
-        !report?.isGrievance
-    ).length;
-  const totalPendingAlerts = pendingAbuseCount + pendingGrievancesCount;
+    safeReports.filter((report) => report?.status === "pending").length;
+  const totalPendingAlerts = pendingAbuseCount;
 
   const adminLabel = adminSession?.adminName || adminSession?.adminId || "Admin";
 
@@ -502,23 +489,25 @@ export default function AdminDashboard() {
             </Link>
 
             <Link
-              to="/admin/grievances"
+              to="/admin/reports"
               onClick={handleCardClick}
-              className="p-4 sm:p-5 rounded-2xl bg-[#180d24] border border-violet-500/35 hover:border-violet-400 transition-all flex items-center justify-between gap-3"
+              className="p-4 sm:p-5 rounded-2xl bg-[#180d14] border border-rose-500/35 hover:border-rose-400 transition-all flex items-center justify-between gap-3"
             >
               <div>
-                <span className="text-[10px] font-mono uppercase tracking-wider text-violet-300/80 block">
-                  Pending Grievances
+                <span className="text-[10px] font-mono uppercase tracking-wider text-rose-300/80 block">
+                  Pending Reports
                 </span>
                 <span className="text-xl sm:text-2xl font-black text-white font-mono mt-1 block">
-                  {pendingGrievancesCount}
+                  {pendingAbuseCount}
                 </span>
                 <span className="text-[11px] text-gray-400 mt-0.5 block">
-                  IT Rules 2021 SLA • {pendingAbuseCount} abuse report(s)
+                  {pendingAbuseCount > 0
+                    ? "Awaiting moderation review"
+                    : "All reports reviewed"}
                 </span>
               </div>
-              <div className="w-11 h-11 rounded-2xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
-                <Scale className="w-5 h-5" />
+              <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-400/30 flex items-center justify-center text-rose-300 shrink-0">
+                <ShieldAlert className="w-5 h-5" />
               </div>
             </Link>
           </div>
@@ -594,21 +583,6 @@ export default function AdminDashboard() {
             description="Review in-call abuse reports, issue strikes/warnings, dismiss false reports, or ban."
             actionLabel="Open Moderation Feed"
             theme={CARD_THEMES.rose}
-          />
-
-          <AdminActionCard
-            to="/admin/grievances"
-            onClick={handleCardClick}
-            icon={Scale}
-            badge={
-              pendingGrievancesCount > 0
-                ? `${pendingGrievancesCount} Open SLA`
-                : "IT Rules 2021"
-            }
-            title="Grievance Queue"
-            description="Dedicated public grievance desk with 24h/15d SLA timers and email ticket replies."
-            actionLabel="Open Grievance Desk"
-            theme={CARD_THEMES.violet}
           />
 
           <AdminActionCard

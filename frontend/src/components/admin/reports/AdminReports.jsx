@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { Link } from "react-router-dom";
-import { AlertTriangle, Scale, ChevronLeft, ChevronRight } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react";
 import ReportsHeader from "./components/ReportsHeader";
 import ReportsStats from "./components/ReportsStats";
 import ReportsSearch from "./components/ReportsSearch";
@@ -111,21 +110,6 @@ export default function AdminReports() {
       {/* Main Content Area */}
       <main className="max-w-7xl w-full mx-auto p-4 sm:p-8 space-y-6 sm:space-y-8 flex-1 relative z-10">
         {/* 1. QUICK METRICS OVERVIEW */}
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-violet-950/30 border border-violet-500/30">
-          <div className="flex items-center gap-2.5 text-xs text-violet-200">
-            <Scale className="w-4 h-4 text-violet-400 shrink-0" />
-            <span>
-              Public IT Rules 2021 grievances also have a dedicated SLA Queue with 24h/15d tracking &amp; direct email replies.
-            </span>
-          </div>
-          <Link
-            to="/admin/grievances"
-            className="px-3.5 py-1.5 rounded-xl bg-violet-600/30 hover:bg-violet-600/45 border border-violet-400/40 text-violet-100 text-xs font-bold shrink-0 transition-all"
-          >
-            Open Dedicated Grievance Queue →
-          </Link>
-        </div>
-
         <ReportsStats
           totalCount={reports.allReports.length}
           pendingCount={reports.pendingCount}
@@ -151,7 +135,6 @@ export default function AdminReports() {
             frozenCount={reports.frozenCount}
             resolvedCount={reports.resolvedCount}
             dismissedCount={reports.dismissedCount}
-            grievanceCount={reports.grievanceCount}
             statusFilter={filters.statusFilter}
             setStatusFilter={filters.setStatusFilter}
             reasonFilter={filters.reasonFilter}

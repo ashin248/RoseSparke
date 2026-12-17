@@ -95,7 +95,6 @@ export function useModerationActions({
               userId: uid,
               userCode: r.userCode || clientCodeMap.get(uid) || "",
               userAvatar: DEFAULT_APP_AVATAR,
-              isGrievance: Boolean(r.isGrievance || r.source === "grievance"),
             };
             delete nextReport.userEmail;
             delete nextReport.email;

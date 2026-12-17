@@ -417,7 +417,6 @@ export const getMetrics = async (req, res, next) => {
       revenueAgg,
       pendingPayouts,
       pendingReviewPayouts,
-      pendingGrievances,
       pendingReports,
       dbActiveCalls,
     ] = await Promise.all([
@@ -441,8 +440,7 @@ export const getMetrics = async (req, res, next) => {
       ]),
       Payout.countDocuments({ status: { $in: ["pending", "processing"] } }),
       Payout.countDocuments({ status: "pending", requiresAdminReview: true }),
-      Report.countDocuments({ source: "grievance", status: "pending" }),
-      Report.countDocuments({ source: { $ne: "grievance" }, status: "pending" }),
+      Report.countDocuments({ status: "pending" }),
       liveSnapshot
         ? Promise.resolve(liveSnapshot.active.length)
         : CallTransaction.countDocuments({ status: "in-progress" }),
@@ -464,7 +462,6 @@ export const getMetrics = async (req, res, next) => {
       ringingCalls,
       pendingPayouts,
       pendingReviewPayouts,
-      pendingGrievances,
       pendingReports,
       totalRevenue,
       systemStatus: "online",
@@ -2443,13 +2440,6 @@ export const getReports = async (req, res, next) => {
       }
     }
 
-    const sourceParam = String(req.query?.source || "all").trim().toLowerCase();
-    if (sourceParam === "grievance") {
-      filter.source = "grievance";
-    } else if (sourceParam === "abuse") {
-      filter.source = { $ne: "grievance" };
-    }
-
     const search = String(req.query?.search || "").trim();
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2482,26 +2472,6 @@ export const getReports = async (req, res, next) => {
             _id: null,
             all: { $sum: 1 },
             pending: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
-            grievances: { $sum: { $cond: [{ $eq: ["$source", "grievance"] }, 1, 0] } },
-            pendingGrievances: {
-              $sum: {
-                $cond: [
-                  { $and: [{ $eq: ["$source", "grievance"] }, { $eq: ["$status", "pending"] }] },
-                  1,
-                  0,
-                ],
-              },
-            },
-            abuse: { $sum: { $cond: [{ $ne: ["$source", "grievance"] }, 1, 0] } },
-            pendingAbuse: {
-              $sum: {
-                $cond: [
-                  { $and: [{ $ne: ["$source", "grievance"] }, { $eq: ["$status", "pending"] }] },
-                  1,
-                  0,
-                ],
-              },
-            },
           },
         },
       ]),
@@ -2560,64 +2530,34 @@ export const getReports = async (req, res, next) => {
       const rawReported = String(r.reportedUserId || "").trim();
       const targetUser =
         userMap.get(rawReported) || userMap.get(rawReported.toUpperCase()) || null;
-      const isGrievance = r.source === "grievance";
       const reporterHost =
-        !isGrievance && r.reporterRole === "host"
+        r.reporterRole === "host"
           ? hostMap.get(String(r.reporterId || ""))
           : null;
       const reporterUser =
-        !isGrievance && r.reporterRole !== "host"
+        r.reporterRole !== "host"
           ? userMap.get(String(r.reporterId || ""))
           : null;
       const matchedCall = r.callId ? callMap.get(String(r.callId)) : null;
       const durationSec = Number(matchedCall?.billedSeconds ?? matchedCall?.durationSeconds) || 0;
 
-      const parsedTicketMatch =
-        isGrievance && !r.ticketNumber && typeof r.reason === "string"
-          ? r.reason.match(/^\[(GRV-[A-Z0-9-]+)\]/i)
-          : null;
-      const resolvedTicketNumber =
-        r.ticketNumber || (parsedTicketMatch ? parsedTicketMatch[1] : null);
-      const resolvedComplainantEmail =
-        r.complainantEmail ||
-        (isGrievance && typeof r.reporterId === "string" && r.reporterId.includes("@")
-          ? r.reporterId
-          : null);
-      const resolvedComplainantName = r.complainantName || null;
-      const resolvedComplainantPhone = r.complainantPhone || null;
-      const resolvedIncidentType =
-        r.incidentType || (isGrievance ? r.reasonTag || "General Grievance" : null);
-      const hasKnownReportedTarget = Boolean(
-        targetUser ||
-          (rawReported && rawReported.toLowerCase() !== "unspecified")
-      );
-
       return {
         ...r,
         id: String(r._id),
         source: r.source || "in_call_report",
-        isGrievance,
-        ticketNumber: resolvedTicketNumber,
-        complainantName: resolvedComplainantName,
-        complainantEmail: resolvedComplainantEmail,
-        complainantPhone: resolvedComplainantPhone,
-        incidentType: resolvedIncidentType,
+        ticketNumber: r.ticketNumber || null,
+        complainantName: r.complainantName || null,
+        complainantEmail: r.complainantEmail || null,
+        complainantPhone: r.complainantPhone || null,
+        incidentType: r.incidentType || null,
         timestamp: r.createdAt,
-        hostName: isGrievance
-          ? null
-          : reporterHost?.name ||
-            matchedCall?.hostName ||
-            (r.reporterRole === "host" ? "Host" : null),
-        reporterName: isGrievance
-          ? resolvedComplainantName || resolvedComplainantEmail || "Public Complainant"
-          : reporterHost?.name || reporterUser?.nickname || r.reporterRole || "Reporter",
-        userName: targetUser?.nickname
-          || matchedCall?.callerName
-          || (isGrievance
-            ? hasKnownReportedTarget
-              ? rawReported
-              : "Unspecified"
-            : "Client"),
+        hostName:
+          reporterHost?.name ||
+          matchedCall?.hostName ||
+          (r.reporterRole === "host" ? "Host" : null),
+        reporterName:
+          reporterHost?.name || reporterUser?.nickname || r.reporterRole || "Reporter",
+        userName: targetUser?.nickname || matchedCall?.callerName || "Client",
         userCode: targetUser?.userCode || null,
         hasLinkedUserAccount: Boolean(targetUser),
         resolvedTargetUserId: targetUser ? String(targetUser._id) : null,
@@ -2625,8 +2565,6 @@ export const getReports = async (req, res, next) => {
         targetStrikeCount: Number(targetUser?.strikeCount) || 0,
         callType: matchedCall?.callType || null,
         callDuration: matchedCall ? formatCallClockDuration(durationSec) : null,
-        acknowledgedAt: r.acknowledgedAt || null,
-        adminReplies: Array.isArray(r.adminReplies) ? r.adminReplies : [],
       };
     });
 
@@ -2645,10 +2583,6 @@ export const getReports = async (req, res, next) => {
       counts: {
         all: Number(c.all) || 0,
         pending: Number(c.pending) || 0,
-        grievances: Number(c.grievances) || 0,
-        pendingGrievances: Number(c.pendingGrievances) || 0,
-        abuse: Number(c.abuse) || 0,
-        pendingAbuse: Number(c.pendingAbuse) || 0,
       },
     });
   } catch (error) {

@@ -5856,7 +5856,7 @@ async function runSuite() {
           "3 independent Host call blocks trigger 3-strike global suspension"
         );
 
-        // 17.6 tokenVersion session revocation across User, Host & Admin + prod error masking + grievance limiter
+        // 17.6 tokenVersion session revocation across User, Host & Admin + prod error masking
         const preLogoutUserToken = otpClaimRes.json?.token;
         await requestHttpT17("/api/auth/logout", {
           method: "POST",
@@ -5911,29 +5911,6 @@ async function runSuite() {
           "errorHandler masks 5xx internal details in production"
         );
         process.env.NODE_ENV = prevNodeEnv17;
-
-        // Grievance endpoint rate limiting
-        for (let g = 0; g < 5; g++) {
-          const gRes = await requestHttpT17("/api/auth/grievance", {
-            method: "POST",
-            body: {
-              complainantEmail: `grv_${g}_${ts17}@example.com`,
-              description: "Test grievance rate limit",
-            },
-          });
-          assert(gRes.status === 201, `Grievance submission ${g + 1}/5 succeeds`);
-        }
-        const gBlockedRes = await requestHttpT17("/api/auth/grievance", {
-          method: "POST",
-          body: {
-            complainantEmail: `grv_block_${ts17}@example.com`,
-            description: "Should be rate limited",
-          },
-        });
-        assert(
-          gBlockedRes.status === 429 && gBlockedRes.json?.code === "RATE_LIMITED",
-          "POST /api/auth/grievance enforces IP rate limiting (429 after 5 requests)"
-        );
       } finally {
         process.env.NODE_ENV = prevNodeEnv17;
         signaling17?.cleanup?.();

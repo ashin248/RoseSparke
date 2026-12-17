@@ -29,7 +29,6 @@ const RESERVED_NICKNAME_EXACT = new Set([
   "root",
   "team",
   "security",
-  "grievance",
   "billing",
   "payment",
   "payments",
@@ -51,7 +50,6 @@ const RESERVED_NICKNAME_SUBSTRINGS = [
   "moderator",
   "official",
   "superadmin",
-  "grievance",
   "helpdesk",
 ];
 
@@ -75,7 +73,6 @@ const RESERVED_NICKNAME_TOKENS = new Set([
   "root",
   "team",
   "security",
-  "grievance",
   "billing",
   "payment",
   "payments",

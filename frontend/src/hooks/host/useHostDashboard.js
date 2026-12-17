@@ -590,7 +590,7 @@ export function useHostDashboard() {
     if (!callerId) {
       setShowReportModal(false);
       setAvailabilityFeedback({
-        message: "No active caller to report. Use the Grievance Portal for offline complaints.",
+        message: "No active caller to report. Contact support for offline complaints.",
         type: "reported",
       });
       return;

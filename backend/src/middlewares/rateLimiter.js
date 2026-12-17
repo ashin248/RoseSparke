@@ -289,17 +289,7 @@ export const otpIpBurstLimiter = createRateLimiter({
   message: "Too many verification code requests from this IP address.",
 });
 
-// 10. Grievance Submission Rate Limit
-export const grievanceLimiter = createRateLimiter({
-  name: "grievance-submit",
-  windowMs: 15 * 60 * 1000,
-  max: 5,
-  envLimitKey: "RATE_LIMIT_GRIEVANCE_MAX",
-  keyGenerator: (req) => getNormalizedIp(req),
-  message: "Too many grievance submissions.",
-});
-
-// 11. Nickname Availability Check Rate Limit (prevents enumeration & scraping)
+// 10. Nickname Availability Check Rate Limit (prevents enumeration & scraping)
 export const nicknameCheckLimiter = createRateLimiter({
   name: "nickname-check",
   windowMs: 60 * 1000,
@@ -355,7 +345,6 @@ export default {
   financialActionLimiter,
   webrtcIceLimiter,
   publicReadLimiter,
-  grievanceLimiter,
   nicknameCheckLimiter,
   accountActionLimiter,
   orderStatusLimiter,

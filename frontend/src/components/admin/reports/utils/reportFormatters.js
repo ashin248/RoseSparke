@@ -23,11 +23,6 @@ export function getReasonTagBadgeClass(reasonTag) {
   return "bg-blue-500/20 text-blue-300 border border-blue-500/40";
 }
 
-// Identify public statutory grievances filed via /grievance
-export function isPublicGrievance(report) {
-  return Boolean(report?.isGrievance || report?.source === "grievance");
-}
-
 // Compute consistent effective moderation status across stats, filters, rows, cards, and modals
 export function getEffectiveReportStatus(report, client = null) {
   const rawStatus = String(report?.status || "").toLowerCase();

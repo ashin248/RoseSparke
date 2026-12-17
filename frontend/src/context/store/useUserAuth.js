@@ -44,8 +44,6 @@ export function useUserAuth({ setUserBalance }) {
           "/help",
           "/terms",
           "/privacy",
-          "/grievance",
-          "/report-abuse",
         ].includes(pathname);
 
       // Avoid firing guaranteed-401 /api/auth/me requests on cross-origin or other portals when no token exists

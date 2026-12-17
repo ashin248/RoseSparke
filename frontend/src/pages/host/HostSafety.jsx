@@ -337,7 +337,7 @@ export function HostSafety() {
         </div>
       </div>
 
-      {/* Trigger Action: Live Call Emergency Report OR Offline Grievance Portal */}
+      {/* Trigger Action: Live Call Emergency Report OR Offline Support */}
       {hasActiveCaller ? (
         <button
           type="button"
@@ -354,14 +354,14 @@ export function HostSafety() {
         <div className="space-y-2">
           <p className="text-center text-[11px] text-gray-400">
             Live emergency reporting is available during an active call. For past incidents or
-            offline complaints, use the Grievance Portal:
+            offline complaints, contact our support team:
           </p>
           <Link
-            to="/grievance"
+            to="/contact"
             className="w-full py-2.5 rounded-full bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs shadow-lg shadow-rose-950/60 active:scale-95 transition-all flex items-center justify-center gap-2"
           >
             <ShieldAlert className="w-4 h-4" />
-            <span>Report Past Incident via Grievance Portal</span>
+            <span>Contact Support Team</span>
           </Link>
         </div>
       )}

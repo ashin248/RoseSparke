@@ -11,13 +11,10 @@ import {
   Phone,
   Video,
   Clock,
-  Scale,
-  Mail,
 } from "lucide-react";
 import {
   getReasonTagBadgeClass,
   getEffectiveReportStatus,
-  isPublicGrievance,
   formatReportDuration,
   formatSafeDateTime,
 } from "../utils/reportFormatters";
@@ -42,11 +39,10 @@ export default function ReportsTableRow({
     report,
     client
   );
-  const isGrievance = isPublicGrievance(report);
   const hasLinkedUser = Boolean(
     client ||
       report.hasLinkedUserAccount ||
-      (!isGrievance && report.userId && report.userId !== "unspecified")
+      (report.userId && report.userId !== "unspecified")
   );
   const formattedCoins = Number(client?.coinBalance ?? 0).toLocaleString();
   const formattedTimestamp = formatSafeDateTime(report.timestamp, report.timestamp || "N/A");
@@ -91,59 +87,26 @@ export default function ReportsTableRow({
             <span>RESOLVED</span>
           </span>
         )}
-        {isGrievance && (
-          <div className="mt-1.5">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/40 text-[9px] font-mono font-bold text-violet-200 uppercase tracking-wider">
-              <Scale className="w-2.5 h-2.5 text-violet-300" />
-              <span>Public Grievance</span>
-            </span>
-          </div>
-        )}
         <div className="text-[10px] text-gray-500 font-mono mt-1">
           {report.ticketNumber || `#${report.id}`}
         </div>
       </td>
 
-      {/* 2. Reporter / Complainant */}
+      {/* 2. Reporter */}
       <td className="py-4 px-4 align-top">
-        {isGrievance ? (
-          <div className="flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-violet-600 to-indigo-600 border border-violet-300/30 flex items-center justify-center font-bold text-white text-xs shrink-0">
-              <Scale className="w-4 h-4" />
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-pink-600 to-purple-600 border border-white/20 flex items-center justify-center font-bold text-white text-xs shrink-0">
+            {(report.hostName || report.reporterName || "H").charAt(0).toUpperCase()}
+          </div>
+          <div>
+            <div className="font-bold text-white text-xs">
+              {report.hostName || report.reporterName || "Host"}
             </div>
-            <div className="min-w-0 space-y-0.5">
-              <div className="font-bold text-white text-xs truncate">
-                {report.complainantName || "Public Complainant"}
-              </div>
-              {report.complainantEmail && (
-                <div className="text-[10px] text-violet-300 font-mono truncate flex items-center gap-1">
-                  <Mail className="w-2.5 h-2.5 shrink-0" />
-                  <span className="truncate">{report.complainantEmail}</span>
-                </div>
-              )}
-              {report.complainantPhone && (
-                <div className="text-[10px] text-gray-400 font-mono">
-                  📱 {report.complainantPhone}
-                </div>
-              )}
-              <div className="text-[10px] text-violet-400/90 font-mono">Grievance Desk</div>
+            <div className="text-[10px] text-pink-400 font-mono">
+              {report.reporterRole === "client" ? "Reporting Client" : "Reporting Host"}
             </div>
           </div>
-        ) : (
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-pink-600 to-purple-600 border border-white/20 flex items-center justify-center font-bold text-white text-xs shrink-0">
-              {(report.hostName || report.reporterName || "H").charAt(0).toUpperCase()}
-            </div>
-            <div>
-              <div className="font-bold text-white text-xs">
-                {report.hostName || report.reporterName || "Host"}
-              </div>
-              <div className="text-[10px] text-pink-400 font-mono">
-                {report.reporterRole === "client" ? "Reporting Client" : "Reporting Host"}
-              </div>
-            </div>
-          </div>
-        )}
+        </div>
       </td>
 
       {/* 3. Reported Party / Account */}
@@ -179,22 +142,15 @@ export default function ReportsTableRow({
       {/* 4. Incident Meta & Source */}
       <td className="py-4 px-4 align-top whitespace-nowrap">
         <div className="space-y-1">
-          {isGrievance ? (
-            <div className="flex items-center gap-1.5 text-xs text-violet-300 font-semibold">
-              <Scale className="w-3 h-3 text-violet-400" />
-              <span>IT Rules 2021 Form</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 text-xs text-gray-300">
-              {report.callType === "audio" ? (
-                <Phone className="w-3 h-3 text-cyan-400" />
-              ) : (
-                <Video className="w-3 h-3 text-purple-400" />
-              )}
-              <span className="capitalize">{report.callType || "Video"}</span>
-              <span>• {formatReportDuration(report.callDuration)}</span>
-            </div>
-          )}
+          <div className="flex items-center gap-1.5 text-xs text-gray-300">
+            {report.callType === "audio" ? (
+              <Phone className="w-3 h-3 text-cyan-400" />
+            ) : (
+              <Video className="w-3 h-3 text-purple-400" />
+            )}
+            <span className="capitalize">{report.callType || "Video"}</span>
+            <span>• {formatReportDuration(report.callDuration)}</span>
+          </div>
 
           <div className="flex items-center gap-1 text-[11px] text-gray-400">
             <Clock className="w-3 h-3 text-gray-500" />

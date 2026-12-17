@@ -4,7 +4,6 @@ import { User } from "../models/User.js";
 import { Host } from "../models/Host.js";
 import { PaymentOrder } from "../models/PaymentOrder.js";
 import { Payout } from "../models/Payout.js";
-import { Report } from "../models/Report.js";
 import { Reward } from "../models/Reward.js";
 import { AuditLog } from "../models/AuditLog.js";
 import { CallTransaction } from "../models/CallTransaction.js";
@@ -35,7 +34,6 @@ import {
   createCashfreeRefund,
 } from "../config/cashfree.js";
 import { clawbackUserWalletForRefund } from "./paymentController.js";
-import { sendGrievanceReplyEmail } from "../services/emailService.js";
 import { buildPublicPricingConfig } from "./configController.js";
 import { decryptBankAccount } from "../utils/cryptoHelper.js";
 
@@ -529,120 +527,7 @@ export const refundAdminOrder = async (req, res, next) => {
 };
 
 // ============================================================================
-// 2. DEDICATED GRIEVANCE & SUPPORT TICKET REPLY
-// ============================================================================
-
-export const replyToGrievance = async (req, res, next) => {
-  try {
-    const { reportId } = req.params;
-    if (!mongoose.isValidObjectId(reportId)) {
-      return res.status(400).json({ success: false, message: "Invalid grievance report ID." });
-    }
-
-    const replyMessage = String(req.body?.message || "").trim().slice(0, 4000);
-    const markResolved = Boolean(req.body?.markResolved);
-    if (!replyMessage || replyMessage.length < 3) {
-      return res.status(400).json({
-        success: false,
-        message: "Reply message must be at least 3 characters.",
-      });
-    }
-
-    const report = await Report.findById(reportId);
-    if (!report) {
-      return res.status(404).json({ success: false, message: "Grievance ticket not found." });
-    }
-
-    const recipientEmail = String(
-      report.complainantEmail ||
-        (typeof report.reporterId === "string" && report.reporterId.includes("@")
-          ? report.reporterId
-          : "")
-    )
-      .trim()
-      .toLowerCase();
-
-    if (!recipientEmail || !recipientEmail.includes("@")) {
-      return res.status(400).json({
-        success: false,
-        message: "No complainant email address is attached to this ticket.",
-      });
-    }
-
-    const adminIdentity = getAdminActorIdentity(req);
-    const nextStatus = markResolved ? "resolved" : report.status;
-    const now = new Date();
-
-    const emailRes = await sendGrievanceReplyEmail({
-      to: recipientEmail,
-      ticketNumber: report.ticketNumber || `GRV-${String(report._id).slice(-6).toUpperCase()}`,
-      complainantName: report.complainantName || "",
-      incidentType: report.incidentType || report.reasonTag || "General Grievance",
-      replyMessage,
-      status: nextStatus,
-      repliedAt: now,
-    });
-
-    if (!emailRes?.success) {
-      return res.status(502).json({
-        success: false,
-        message: `Failed to send reply email: ${emailRes?.error || "Email provider error"}`,
-      });
-    }
-
-    const replyEntry = {
-      message: replyMessage,
-      sentAt: now,
-      sentBy: req.admin?.username || adminIdentity,
-      recipientEmail,
-      deliveryProvider: emailRes.provider || (emailRes.simulated ? "dev-console" : "email"),
-    };
-
-    if (!Array.isArray(report.adminReplies)) {
-      report.adminReplies = [];
-    }
-    report.adminReplies.push(replyEntry);
-    if (!report.acknowledgedAt) {
-      report.acknowledgedAt = now;
-    }
-    if (markResolved) {
-      report.status = "resolved";
-      report.resolvedAt = now;
-      report.actionTaken = `Resolved with Grievance Officer email reply (${replyMessage.slice(0, 140)})`;
-    }
-    await report.save();
-
-    await AuditLog.create({
-      userId: adminIdentity,
-      userRole: "admin",
-      action: "ADMIN_GRIEVANCE_REPLY_SENT",
-      ipAddress: req.ip || "Unknown",
-      userAgent: req.headers?.["user-agent"] || "Admin Portal",
-      details: {
-        reportId: String(report._id),
-        ticketNumber: report.ticketNumber || null,
-        recipientEmail,
-        markResolved,
-        provider: replyEntry.deliveryProvider,
-      },
-    }).catch(() => {});
-
-    return res.json({
-      success: true,
-      simulated: Boolean(emailRes.simulated),
-      message: emailRes.simulated
-        ? "Reply saved and logged to development email console."
-        : `Official reply email sent to ${recipientEmail}.`,
-      reply: replyEntry,
-      report,
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-// ============================================================================
-// 3. DYNAMIC ADMIN PLATFORM SETTINGS (Coin Packs, Rates, Toggles, Payout Caps)
+// 2. DYNAMIC ADMIN PLATFORM SETTINGS (Coin Packs, Rates, Toggles, Payout Caps)
 // ============================================================================
 
 const parseEnvBool = (val, fallback = false) => {
@@ -1494,7 +1379,6 @@ export const exportTdsReportCsv = async (req, res, next) => {
 export default {
   getAdminOrders,
   refundAdminOrder,
-  replyToGrievance,
   getPlatformSettings,
   updatePlatformSettings,
   getAuditLogs,

@@ -1747,7 +1747,7 @@ export const forgotPin = async (req, res, next) => {
       ticketReport = await Report.create({
         reporterId: String(host._id),
         reporterRole: "host",
-        source: "grievance",
+        source: "admin",
         reportedUserId: String(host._id),
         reason: "Host Security PIN Reset Request",
         reasonTag: "Host PIN Reset",
@@ -1767,7 +1767,7 @@ export const forgotPin = async (req, res, next) => {
       io?.to?.("admin")?.emit?.("admin:report-created", {
         reportId: String(ticketReport._id),
         ticketNumber,
-        source: "grievance",
+        source: "admin",
         incidentType: "Host PIN Reset Request",
         hostName: host.name,
       });

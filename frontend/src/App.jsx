@@ -39,7 +39,6 @@ const AdminClientsList = lazy(() => import("./components/admin/AdminClientsList"
 const AdminReports = lazy(() => import("./components/admin/reports/AdminReports"));
 const AdminIncomePage = lazy(() => import("./pages/admin/AdminIncomePage"));
 const AdminOrdersPage = lazy(() => import("./pages/admin/AdminOrdersPage"));
-const AdminGrievancesPage = lazy(() => import("./pages/admin/AdminGrievancesPage"));
 const AdminSettingsPage = lazy(() => import("./pages/admin/AdminSettingsPage"));
 const AdminAuditLogsPage = lazy(() => import("./pages/admin/AdminAuditLogsPage"));
 const AdminLiveCallsPage = lazy(() => import("./pages/admin/AdminLiveCallsPage"));
@@ -50,7 +49,6 @@ const ContactPage = lazy(() => import("./pages/ContactPage"));
 const RefundPolicyPage = lazy(() => import("./pages/RefundPolicyPage"));
 const FaqPage = lazy(() => import("./pages/FaqPage"));
 const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
-const GrievancePage = lazy(() => import("./pages/GrievancePage"));
 const TermsPage = lazy(() => import("./pages/TermsPage"));
 
 const PageLoader = () => (
@@ -86,8 +84,6 @@ export default function App() {
                   <Route path="/refund-policy" element={<RefundPolicyPage />} />
                   <Route path="/faq" element={<FaqPage />} />
                   <Route path="/help" element={<Navigate to="/faq" replace />} />
-                  <Route path="/grievance" element={<GrievancePage />} />
-                  <Route path="/report-abuse" element={<GrievancePage />} />
                   <Route path="/terms" element={<TermsPage />} />
                   <Route path="/privacy" element={<TermsPage />} />
 
@@ -226,15 +222,6 @@ export default function App() {
                     element={
                       <AdminRoute>
                         <AdminOrdersPage />
-                      </AdminRoute>
-                    }
-                  />
-
-                  <Route
-                    path="/admin/grievances"
-                    element={
-                      <AdminRoute>
-                        <AdminGrievancesPage />
                       </AdminRoute>
                     }
                   />

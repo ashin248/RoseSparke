@@ -19,7 +19,7 @@ import {
   getAudioCoinsPerMinute,
   getVideoCoinsPerMinute,
 } from "../config/pricing.js";
-import { sendOtpEmail, sendGrievanceAckEmail } from "../services/emailService.js";
+import { sendOtpEmail } from "../services/emailService.js";
 import { getAuthCookieOptions } from "../utils/cookieConfig.js";
 import {
   DEFAULT_CLIENT_AVATAR,
@@ -1529,7 +1529,7 @@ export const reportIncident = async (req, res, next) => {
       hasVerifiedInteraction = Boolean(hasTx || hasActive);
     }
 
-    const reportSource = hasVerifiedInteraction ? "in_call_report" : "grievance";
+    const reportSource = hasVerifiedInteraction ? "in_call_report" : "unverified_report";
 
     const report = await Report.create({
       reporterId: derivedReporterId,
@@ -1614,120 +1614,6 @@ export const reportIncident = async (req, res, next) => {
         : "Report filed successfully and queued for safety review.",
       strikeCount: targetUser ? targetUser.strikeCount : 0,
       autoBanned,
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-/**
- * Official Grievance Redressal Submission (Rule 3(2) IT Rules 2021)
- * Tagged source="grievance" so unauthenticated submissions NEVER trigger automated 3-strike bans.
- */
-export const submitGrievance = async (req, res, next) => {
-  try {
-    const {
-      complainantName,
-      complainantEmail,
-      phone,
-      incidentType,
-      reportedUserId,
-      description,
-      declaration,
-    } = req.body;
-    const cleanEmail = asScalarString(complainantEmail).toLowerCase().trim();
-    const cleanDescription = asScalarString(description).trim().slice(0, 2000);
-    const cleanComplainantName = asScalarString(complainantName).trim().slice(0, 120);
-    const cleanPhone = asScalarString(phone).trim().slice(0, 30) || null;
-    const cleanIncidentType =
-      asScalarString(incidentType).trim().slice(0, 100) || "General Grievance";
-    const cleanReportedUserId =
-      asScalarString(reportedUserId).trim().slice(0, 120) || "unspecified";
-
-    if (declaration === false) {
-      return res.status(400).json({
-        success: false,
-        message: "You must accept the truthfulness declaration to submit a grievance.",
-      });
-    }
-
-    if (!EMAIL_REGEX.test(cleanEmail) || !cleanDescription) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid email address and grievance description are required.",
-      });
-    }
-
-    const ticketNumber = `GRV-${Date.now().toString().slice(-6)}-${crypto.randomInt(100, 1000)}`;
-    const clientIp = getClientIp(req);
-
-    const report = await Report.create({
-      reporterId: cleanEmail,
-      reporterRole: "client",
-      source: "grievance",
-      reportedUserId: cleanReportedUserId,
-      reason: `[${ticketNumber}] [${cleanIncidentType}] ${cleanDescription}`,
-      reasonTag: cleanIncidentType,
-      notes: cleanDescription,
-      ticketNumber,
-      complainantName: cleanComplainantName || null,
-      complainantEmail: cleanEmail,
-      complainantPhone: cleanPhone,
-      incidentType: cleanIncidentType,
-      ipAddress: clientIp,
-      status: "pending",
-    });
-
-    await AuditLog.create({
-      userId: cleanReportedUserId !== "unspecified" ? cleanReportedUserId : "grievance_desk",
-      userRole: "client",
-      action: "GRIEVANCE_FILED",
-      ipAddress: clientIp,
-      userAgent: req.headers["user-agent"] || "Web Browser",
-      details: {
-        ticketNumber,
-        complainantName: cleanComplainantName || null,
-        complainantEmail: cleanEmail,
-        phone: cleanPhone,
-        incidentType: cleanIncidentType,
-        reportedUserId: cleanReportedUserId,
-        declaration: Boolean(declaration),
-        description: cleanDescription,
-        reportId: report._id,
-      },
-    }).catch((err) => console.error("[AuditLog Error]:", err.message));
-
-    // Dispatch automatic acknowledgment email immediately (Rule 3(2) 24-hour SLA) without failing registration
-    let acknowledgmentEmailSent = false;
-    try {
-      const ackRes = await sendGrievanceAckEmail({
-        to: cleanEmail,
-        ticketNumber,
-        complainantName: cleanComplainantName,
-        incidentType: cleanIncidentType,
-        reportedUserId: cleanReportedUserId,
-        submittedAt: report.createdAt || new Date(),
-      });
-      acknowledgmentEmailSent = Boolean(ackRes?.success);
-      if (acknowledgmentEmailSent) {
-        await Report.updateOne(
-          { _id: report._id },
-          { $set: { acknowledgedAt: new Date() } }
-        ).catch(() => {});
-      }
-    } catch (ackErr) {
-      console.error("[Grievance Ack Email Error]:", ackErr?.message || ackErr);
-    }
-
-    return res.status(201).json({
-      success: true,
-      ticketNumber,
-      acknowledgmentEmailSent,
-      message:
-        "Your grievance has been officially registered with RoseSparke Grievance Redressal Desk. As per Rule 3(2) of Information Technology (Intermediary Guidelines) Rules, 2021, receipt is acknowledged within 24 hours, and final resolution will be completed within 15 days.",
-      acknowledgmentSlaHours: 24,
-      resolutionSlaDays: 15,
-      grievanceOfficerEmail: "grievance@rosesparke.com",
     });
   } catch (error) {
     next(error);

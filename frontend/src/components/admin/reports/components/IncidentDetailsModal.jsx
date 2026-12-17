@@ -8,13 +8,11 @@ import {
   Coins,
   CheckCircle2,
   XCircle,
-  Scale,
   AlertTriangle,
 } from "lucide-react";
 import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
 import {
   getEffectiveReportStatus,
-  isPublicGrievance,
   formatReportDuration,
   formatSafeDateTime,
 } from "../utils/reportFormatters";
@@ -38,11 +36,10 @@ export default function IncidentDetailsModal({
 
   const { isBanned: isIncidentBanned, isFrozen: isIncidentFrozen } =
     getEffectiveReportStatus(inspectIncident, client);
-  const isGrievance = isPublicGrievance(inspectIncident);
   const hasLinkedUser = Boolean(
     client ||
       inspectIncident.hasLinkedUserAccount ||
-      (!isGrievance && inspectIncident.userId && inspectIncident.userId !== "unspecified")
+      (inspectIncident.userId && inspectIncident.userId !== "unspecified")
   );
   const formattedCoins = Number(client?.coinBalance ?? 0).toLocaleString();
   const formattedTimestamp = formatSafeDateTime(
@@ -68,22 +65,12 @@ export default function IncidentDetailsModal({
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div
-              className={`w-10 h-10 rounded-2xl flex items-center justify-center ${
-                isGrievance
-                  ? "bg-violet-500/20 border border-violet-400/40 text-violet-300"
-                  : "bg-rose-500/20 border border-rose-500/40 text-rose-400"
-              }`}
-            >
-              {isGrievance ? (
-                <Scale className="w-6 h-6" />
-              ) : (
-                <ShieldAlert className="w-6 h-6 animate-pulse" />
-              )}
+            <div className="w-10 h-10 rounded-2xl flex items-center justify-center bg-rose-500/20 border border-rose-500/40 text-rose-400">
+              <ShieldAlert className="w-6 h-6 animate-pulse" />
             </div>
             <div>
               <h3 id="incident-details-title" className="text-lg font-black text-white">
-                {isGrievance ? "Statutory Grievance Record" : "Incident Forensic Snapshot"}
+                Incident Forensic Snapshot
               </h3>
               <p className="text-[11px] text-gray-400 font-mono">
                 {inspectIncident.ticketNumber
@@ -102,43 +89,10 @@ export default function IncidentDetailsModal({
           </button>
         </div>
 
-        {/* Complainant Contact Details (Public Grievance) */}
-        {isGrievance && (
-          <div className="p-4 rounded-2xl bg-violet-950/25 border border-violet-500/30 space-y-2 text-xs">
-            <div className="text-[11px] font-bold text-violet-300 uppercase tracking-wider font-mono">
-              Complainant Contact Details (IT Rules 2021)
-            </div>
-            <div className="flex justify-between gap-2 text-gray-300">
-              <span>Full Name:</span>
-              <span className="font-bold text-white">
-                {inspectIncident.complainantName || "Not provided"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2 text-gray-300">
-              <span>Contact Email:</span>
-              <span className="font-mono text-violet-200">
-                {inspectIncident.complainantEmail || "N/A"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2 text-gray-300">
-              <span>Contact Phone:</span>
-              <span className="font-mono text-white">
-                {inspectIncident.complainantPhone || "Not provided"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2 text-gray-300">
-              <span>Incident Category:</span>
-              <span className="font-mono text-rose-300 font-bold">
-                {inspectIncident.incidentType || inspectIncident.reasonTag || "General Grievance"}
-              </span>
-            </div>
-          </div>
-        )}
-
         {/* Reported Party Profile Snapshot */}
         <div className="p-4 rounded-2xl bg-[#030308] border border-white/10 space-y-3">
           <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider font-mono">
-            {isGrievance ? "Reported Party / Reference" : "Offending Caller Profile"}
+            Offending Caller Profile
           </div>
           <div className="flex items-center gap-3">
             <img
@@ -198,39 +152,37 @@ export default function IncidentDetailsModal({
           )}
         </div>
 
-        {/* Reporting Host & Call Details (In-Call Reports Only) */}
-        {!isGrievance && (
-          <div className="p-4 rounded-2xl bg-[#030308] border border-white/10 space-y-2 text-xs">
-            <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider font-mono">
-              Incident &amp; Call Parameters
-            </div>
-            <div className="flex justify-between text-gray-300">
-              <span>Flagged by Host:</span>
-              <span className="font-bold text-white">
-                {inspectIncident.hostName || inspectIncident.reporterName || "Host"}
-              </span>
-            </div>
-            <div className="flex justify-between text-gray-300">
-              <span>Call Type:</span>
-              <span className="font-mono text-white capitalize">{inspectIncident.callType || "Video"} Call</span>
-            </div>
-            <div className="flex justify-between text-gray-300">
-              <span>Call Duration Before Drop:</span>
-              <span className="font-mono text-white">
-                {formatReportDuration(inspectIncident.callDuration)}
-              </span>
-            </div>
-            <div className="flex justify-between text-gray-300">
-              <span>Violation Tag:</span>
-              <span className="font-mono text-rose-400 font-bold">{inspectIncident.reasonTag || "Violation"}</span>
-            </div>
+        {/* Reporting Host & Call Details */}
+        <div className="p-4 rounded-2xl bg-[#030308] border border-white/10 space-y-2 text-xs">
+          <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider font-mono">
+            Incident &amp; Call Parameters
           </div>
-        )}
+          <div className="flex justify-between text-gray-300">
+            <span>Flagged by Host:</span>
+            <span className="font-bold text-white">
+              {inspectIncident.hostName || inspectIncident.reporterName || "Host"}
+            </span>
+          </div>
+          <div className="flex justify-between text-gray-300">
+            <span>Call Type:</span>
+            <span className="font-mono text-white capitalize">{inspectIncident.callType || "Video"} Call</span>
+          </div>
+          <div className="flex justify-between text-gray-300">
+            <span>Call Duration Before Drop:</span>
+            <span className="font-mono text-white">
+              {formatReportDuration(inspectIncident.callDuration)}
+            </span>
+          </div>
+          <div className="flex justify-between text-gray-300">
+            <span>Violation Tag:</span>
+            <span className="font-mono text-rose-400 font-bold">{inspectIncident.reasonTag || "Violation"}</span>
+          </div>
+        </div>
 
         {/* Statement */}
         <div className="space-y-1.5">
           <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block font-mono">
-            {isGrievance ? "Grievance Statement:" : "Host Statement & Reason:"}
+            Host Statement &amp; Reason:
           </label>
           <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-xs text-gray-200 leading-relaxed">
             <strong className="text-white block mb-1">{inspectIncident.reason}</strong>

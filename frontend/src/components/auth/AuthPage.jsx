@@ -1180,10 +1180,10 @@ export default function AuthPage() {
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Link
-                to="/grievance"
+                to="/contact"
                 className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-semibold text-white transition-colors"
               >
-                Appeal Suspension
+                Contact Support
               </Link>
               <button
                 type="button"
@@ -1641,10 +1641,6 @@ export default function AuthPage() {
             <span className="text-white/15">•</span>
             <Link to="/contact" className="hover:text-white transition-colors">
               Contact
-            </Link>
-            <span className="text-white/15">•</span>
-            <Link to="/grievance" className="hover:text-rose-300 transition-colors">
-              Grievance
             </Link>
           </div>
 

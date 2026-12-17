@@ -30,9 +30,7 @@ function isScreenShieldExemptRoute(isAuthenticatedClient = false) {
     path === "/faq" ||
     path === "/help" ||
     path.startsWith("/terms") ||
-    path.startsWith("/privacy") ||
-    path.startsWith("/grievance") ||
-    path.startsWith("/report-abuse")
+    path.startsWith("/privacy")
   );
 }
 

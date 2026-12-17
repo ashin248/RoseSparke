@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback } from "react";
-import { getEffectiveReportStatus, isPublicGrievance } from "../utils/reportFormatters";
+import { getEffectiveReportStatus } from "../utils/reportFormatters";
 
 const KNOWN_REASON_KEYWORDS = [
   "nudity",
@@ -43,7 +43,6 @@ export function useReportFilters(reports = [], getClientData = null) {
       if (statusFilter === "frozen" && !st.isFrozen) return false;
       if (statusFilter === "resolved" && !st.isResolved) return false;
       if (statusFilter === "dismissed" && !st.isDismissed) return false;
-      if (statusFilter === "grievance" && !isPublicGrievance(r)) return false;
 
       // 2. Reason Filter
       if (reasonFilter !== "all") {

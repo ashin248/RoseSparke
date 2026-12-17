@@ -1161,11 +1161,11 @@ export default function RoseSparkeFrontend() {
 
             <div className="flex flex-col gap-2">
               <Link
-                to="/grievance"
+                to="/contact"
                 onClick={() => setShowBannedModal(false)}
                 className="w-full rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 py-2.5 text-xs font-semibold text-white transition-colors block"
               >
-                Appeal Suspension / Grievance Portal
+                Contact Support
               </Link>
               <button
                 type="button"

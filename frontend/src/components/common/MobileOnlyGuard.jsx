@@ -74,9 +74,7 @@ export default function MobileOnlyGuard({ children }) {
     normalizedPath === "/faq" ||
     normalizedPath === "/help" ||
     normalizedPath === "/terms" ||
-    normalizedPath === "/privacy" ||
-    normalizedPath === "/grievance" ||
-    normalizedPath === "/report-abuse";
+    normalizedPath === "/privacy";
 
   useEffect(() => {
     if (!mobileOnlyMode) return;
@@ -99,7 +97,7 @@ export default function MobileOnlyGuard({ children }) {
     return children;
   }
 
-  // Admin routes, statutory legal/grievance pages, and authorized mobile devices render normally
+  // Admin routes, statutory legal pages, and authorized mobile devices render normally
   if (isExemptRoute || isMobile) {
     return children;
   }
@@ -266,10 +264,6 @@ export default function MobileOnlyGuard({ children }) {
           <span className="text-white/20">•</span>
           <Link to="/contact" className="hover:text-white transition-colors">
             Contact Us
-          </Link>
-          <span className="text-white/20">•</span>
-          <Link to="/grievance" className="text-rose-300 hover:text-rose-200 transition-colors">
-            Grievance Portal
           </Link>
         </div>
       </footer>

@@ -14,7 +14,6 @@ import {
   FileText,
   Lock,
   RefreshCw,
-  ShieldAlert,
   HelpCircle,
   LogOut,
   Trash2,
@@ -405,7 +404,6 @@ export default function ProfilePage() {
             { to: "/terms", icon: FileText, color: "text-purple-400", label: "Terms & Community Guidelines" },
             { to: "/privacy", icon: Lock, color: "text-emerald-400", label: "Privacy Policy" },
             { to: "/refund-policy", icon: RefreshCw, color: "text-amber-400", label: "Refund & Cancellation Policy" },
-            { to: "/grievance", icon: ShieldAlert, color: "text-rose-400", label: "Safety & Grievance Portal" },
             { to: "/contact", icon: Mail, color: "text-sky-400", label: "Contact Support" },
           ].map(({ to, icon: Icon, color, label }) => (
             <Link

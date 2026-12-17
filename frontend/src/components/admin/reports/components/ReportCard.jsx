@@ -11,12 +11,10 @@ import {
   Video,
   Clock,
   Eye,
-  Scale,
 } from "lucide-react";
 import {
   getReasonTagBadgeClass,
   getEffectiveReportStatus,
-  isPublicGrievance,
   formatReportDuration,
   formatSafeDateTime,
 } from "../utils/reportFormatters";
@@ -41,11 +39,10 @@ export default function ReportCard({
     report,
     client
   );
-  const isGrievance = isPublicGrievance(report);
   const hasLinkedUser = Boolean(
     client ||
       report.hasLinkedUserAccount ||
-      (!isGrievance && report.userId && report.userId !== "unspecified")
+      (report.userId && report.userId !== "unspecified")
   );
   const formattedCoins = Number(client?.coinBalance ?? 0).toLocaleString();
   const formattedTimestamp = formatSafeDateTime(report.timestamp, report.timestamp || "N/A");
@@ -97,12 +94,6 @@ export default function ReportCard({
           )}
 
           <div className="flex items-center gap-1.5 flex-wrap justify-end">
-            {isGrievance && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/40 text-[9px] font-mono font-bold text-violet-200 uppercase">
-                <Scale className="w-2.5 h-2.5 text-violet-300" />
-                <span>Grievance</span>
-              </span>
-            )}
             <span
               className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase font-mono tracking-wider ${getReasonTagBadgeClass(
                 report.reasonTag
@@ -141,21 +132,14 @@ export default function ReportCard({
         {/* Incident Details & Statement */}
         <div className="space-y-2 text-xs">
           <div className="flex items-center justify-between text-gray-400 text-[11px] gap-2">
-            {isGrievance ? (
-              <span className="flex items-center gap-1 text-violet-300 font-mono truncate">
-                <Scale className="w-3 h-3 text-violet-400 shrink-0" />
-                <span className="truncate">{report.ticketNumber || "IT Rules Grievance"}</span>
-              </span>
-            ) : (
-              <span className="flex items-center gap-1">
-                {report.callType === "audio" ? (
-                  <Phone className="w-3 h-3 text-cyan-400" />
-                ) : (
-                  <Video className="w-3 h-3 text-purple-400" />
-                )}
-                <span className="capitalize">{report.callType || "Video"}</span> • {formatReportDuration(report.callDuration)}
-              </span>
-            )}
+            <span className="flex items-center gap-1">
+              {report.callType === "audio" ? (
+                <Phone className="w-3 h-3 text-cyan-400" />
+              ) : (
+                <Video className="w-3 h-3 text-purple-400" />
+              )}
+              <span className="capitalize">{report.callType || "Video"}</span> • {formatReportDuration(report.callDuration)}
+            </span>
             <span className="flex items-center gap-1 font-mono shrink-0">
               <Clock className="w-3 h-3 text-gray-500" />
               {formattedTimestamp}
@@ -172,35 +156,12 @@ export default function ReportCard({
             </p>
           )}
 
-          {isGrievance ? (
-            <div className="pt-2 border-t border-white/5 space-y-1 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-gray-400">Complainant:</span>
-                <span className="text-violet-300 font-bold truncate">
-                  {report.complainantName || "Public Complainant"}
-                </span>
-              </div>
-              {report.complainantEmail && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-gray-400">Email:</span>
-                  <span className="text-gray-200 font-mono truncate">{report.complainantEmail}</span>
-                </div>
-              )}
-              {report.complainantPhone && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-gray-400">Phone:</span>
-                  <span className="text-gray-200 font-mono">{report.complainantPhone}</span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="pt-2 border-t border-white/5 flex items-center justify-between text-[11px]">
-              <span className="text-gray-400">Flagged by:</span>
-              <span className="text-pink-400 font-bold">
-                {report.hostName || report.reporterName || "Host"}
-              </span>
-            </div>
-          )}
+          <div className="pt-2 border-t border-white/5 flex items-center justify-between text-[11px]">
+            <span className="text-gray-400">Flagged by:</span>
+            <span className="text-pink-400 font-bold">
+              {report.hostName || report.reporterName || "Host"}
+            </span>
+          </div>
         </div>
       </div>
 

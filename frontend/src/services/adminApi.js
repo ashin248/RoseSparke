@@ -330,15 +330,6 @@ export const adminApi = {
     return this.resolveReport(reportId, actionTaken, "dismissed");
   },
 
-  async replyToGrievance(reportId, { message, markResolved = false } = {}) {
-    const res = await apiFetch(`/grievances/${encodeURIComponent(reportId)}/reply`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, markResolved }),
-    });
-    return parseAdminResponse(res);
-  },
-
   async getUserAuditTrail(userId) {
     const res = await apiFetch(`/clients/${encodeURIComponent(userId)}/audit-trail`);
     return parseAdminResponse(res);

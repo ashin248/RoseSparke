@@ -12,7 +12,6 @@ import {
   Edit3,
   ShieldCheck,
   FileText,
-  ShieldAlert,
   User,
   Wallet,
 } from "lucide-react";
@@ -243,15 +242,6 @@ export default function Header({
             >
               <FileText className="h-4 w-4 shrink-0 text-purple-400" />
               <span>Terms &amp; Guidelines</span>
-            </Link>
-
-            <Link
-              to="/grievance"
-              onClick={() => setProfileMenuOpen(false)}
-              className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-xs font-medium text-gray-300 transition-colors hover:bg-white/5 hover:text-white"
-            >
-              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>Safety &amp; Grievance</span>
             </Link>
 
             <button

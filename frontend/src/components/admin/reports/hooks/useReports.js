@@ -4,7 +4,7 @@ import { useRoseSparkeStore } from "../../../../context/RoseSparkeStore";
 import adminApi from "../../../../services/adminApi";
 import { DEFAULT_APP_AVATAR } from "../../../../utils/imageUpload";
 import { triggerAdminHaptic } from "../../../../utils/adminAuth";
-import { getEffectiveReportStatus, isPublicGrievance } from "../utils/reportFormatters";
+import { getEffectiveReportStatus } from "../utils/reportFormatters";
 
 const PAGE_LIMIT = 50;
 
@@ -49,7 +49,6 @@ export function useReports() {
               id: String(r._id || r.id),
               userId: uid,
               userAvatar: DEFAULT_APP_AVATAR,
-              isGrievance: Boolean(r.isGrievance || r.source === "grievance"),
             };
             delete nextReport.userEmail;
             delete nextReport.email;
@@ -143,7 +142,6 @@ export function useReports() {
     let frozen = 0;
     let resolved = 0;
     let dismissed = 0;
-    let grievances = 0;
 
     allReports.forEach((r) => {
       const st = getEffectiveReportStatus(r, getClientData(r.userId));
@@ -152,10 +150,9 @@ export function useReports() {
       if (st.isFrozen) frozen += 1;
       if (st.isResolved) resolved += 1;
       if (st.isDismissed) dismissed += 1;
-      if (isPublicGrievance(r)) grievances += 1;
     });
 
-    return { pending, banned, frozen, resolved, dismissed, grievances };
+    return { pending, banned, frozen, resolved, dismissed };
   }, [allReports, getClientData]);
 
   return {
@@ -173,7 +170,6 @@ export function useReports() {
     frozenCount: statusCounts.frozen,
     resolvedCount: statusCounts.resolved,
     dismissedCount: statusCounts.dismissed,
-    grievanceCount: statusCounts.grievances,
     showNotification,
     dismissNotification,
     handleSignOut,

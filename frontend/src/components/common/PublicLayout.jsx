@@ -187,11 +187,6 @@ export default function PublicLayout({ children }) {
                     Refund &amp; Cancellation Policy
                   </Link>
                 </li>
-                <li>
-                  <Link to="/grievance" className="hover:text-white transition-colors">
-                    Grievance &amp; Abuse Portal
-                  </Link>
-                </li>
               </ul>
             </div>
 
@@ -208,15 +203,6 @@ export default function PublicLayout({ children }) {
                     className="text-cyan-300 hover:underline font-mono"
                   >
                     {COMPLIANCE_INFO.supportEmail}
-                  </a>
-                </p>
-                <p>
-                  Grievance:{" "}
-                  <a
-                    href={`mailto:${COMPLIANCE_INFO.grievanceEmail}`}
-                    className="text-rose-300 hover:underline font-mono"
-                  >
-                    {COMPLIANCE_INFO.grievanceEmail}
                   </a>
                 </p>
                 <p className="text-[11px] text-gray-500">

@@ -16,7 +16,6 @@ import {
   rateHost,
   deleteAccount,
   reportIncident,
-  submitGrievance,
 } from "../controllers/authController.js";
 import { requireAuth, requireClient } from "../middlewares/authMiddleware.js";
 import { requireHostOrAdmin } from "../middlewares/adminMiddleware.js";
@@ -30,7 +29,6 @@ import {
   authIpBurstLimiter,
   financialActionLimiter,
   publicReadLimiter,
-  grievanceLimiter,
   nicknameCheckLimiter,
   accountActionLimiter,
 } from "../middlewares/rateLimiter.js";
@@ -58,7 +56,6 @@ router.delete("/block-host/:hostId", requireClient, accountActionLimiter, unbloc
 router.post("/rate-host", requireClient, accountActionLimiter, rateHost);
 router.delete("/account", requireClient, accountActionLimiter, deleteAccount);
 router.post("/report", requireAuth, financialActionLimiter, reportIncident);
-router.post("/grievance", grievanceLimiter, submitGrievance);
 router.get("/rewards", requireClient, getRewards);
 router.post("/rewards/:rewardId/claim", requireClient, financialActionLimiter, claimReward);
 

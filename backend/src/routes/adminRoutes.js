@@ -38,7 +38,6 @@ import {
 import {
   getAdminOrders,
   refundAdminOrder,
-  replyToGrievance,
   getPlatformSettings,
   updatePlatformSettings,
   getAuditLogs,
@@ -104,11 +103,10 @@ router.delete("/clients/:userId", requireAdmin, accountActionLimiter, deleteClie
 router.get("/clients/:userId/identity", requireAdmin, accountActionLimiter, getClientIdentity);
 router.get("/clients/:userId/audit-trail", requireAdmin, accountActionLimiter, getUserAuditTrail);
 
-// 8. Abuse Reports, Grievances & Moderation (Protected by requireAdmin)
+// 8. Abuse Reports & Moderation (Protected by requireAdmin)
 router.get("/reports", requireAdmin, getReports);
 router.put("/reports/:reportId", requireAdmin, resolveReport);
 router.put("/reports/:reportId/warn", requireAdmin, warnReport);
-router.post("/grievances/:reportId/reply", requireAdmin, accountActionLimiter, replyToGrievance);
 
 // 9. Payment Orders & Cashfree PG Refunds (Protected by requireAdmin)
 router.get("/orders", requireAdmin, getAdminOrders);

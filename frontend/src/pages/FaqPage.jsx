@@ -83,8 +83,8 @@ function buildFaqSections({ minPackPrice, audioRate, videoRate }) {
           a: "Never. Live media streams are encrypted in transit using WebRTC DTLS-SRTP and are neither recorded nor stored on RoseSparke servers.",
         },
         {
-          q: "How do I report misconduct or file a grievance?",
-          a: "During an active call, tap the Safety / Report flag icon to report immediately. For offline complaints, billing disputes, or account appeals, visit our Grievance & Abuse Portal — every complaint receives an official ticket number and automatic acknowledgment within 24 hours.",
+          q: "How do I report misconduct or contact support?",
+          a: "During an active call, tap the Safety / Report flag icon to report immediately. For offline complaints, billing disputes, or account support, reach out through our Contact page or email our support team.",
         },
       ],
     },
@@ -178,7 +178,7 @@ export default function FaqPage() {
           <div>
             <h3 className="text-sm font-bold text-white">Still need assistance?</h3>
             <p className="text-xs text-gray-400 mt-0.5">
-              Our support and grievance care team is ready to help you.
+              Our support team is ready to help you.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5">

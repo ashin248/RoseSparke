@@ -128,15 +128,6 @@ export default function RefundPolicyPage() {
                 {COMPLIANCE_INFO.supportEmail}
               </a>
             </p>
-            <p>
-              Grievance Desk:{" "}
-              <a
-                href={`mailto:${COMPLIANCE_INFO.grievanceEmail}`}
-                className="text-rose-300 underline"
-              >
-                {COMPLIANCE_INFO.grievanceEmail}
-              </a>
-            </p>
             <p>Support Hours: {COMPLIANCE_INFO.supportHours}</p>
           </div>
           <div className="pt-1 flex flex-wrap gap-4 text-xs">
