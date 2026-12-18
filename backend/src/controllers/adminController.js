@@ -25,6 +25,7 @@ import {
   round2,
 } from "../config/pricing.js";
 import {
+  getHostPayoutMinConfig,
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
   estimateCashfreePayoutFeeINR,
@@ -956,7 +957,9 @@ export const getIncome = async (req, res, next) => {
       unreconciledOrdersCount,
       autoPayoutsPaused: Boolean(mainLedger?.autoPayoutsPaused),
       autoPayoutsPausedReason: mainLedger?.autoPayoutsPausedReason || "",
-      payoutMinAmount: getPayoutMinAmount(),
+      payoutMinEnabled: getHostPayoutMinConfig().enabled,
+      payoutMinAmount: getHostPayoutMinConfig().minAmount,
+      configuredPayoutMinAmount: getHostPayoutMinConfig().configuredAmount,
       payoutDailyAutoLimitINR: getPayoutDailyAutoLimit(),
       adminPayoutAccount: maskedAdminPayoutAccount,
       pendingReviewPayoutsCount,
@@ -2890,7 +2893,9 @@ export const getAdminPayoutSettings = async (req, res, next) => {
       autoPayoutsPaused: Boolean(ledger?.autoPayoutsPaused),
       autoPayoutsPausedReason: ledger?.autoPayoutsPausedReason || "",
       autoPayoutsPausedAt: ledger?.autoPayoutsPausedAt || null,
-      payoutMinAmount: getPayoutMinAmount(),
+      payoutMinEnabled: getHostPayoutMinConfig().enabled,
+      payoutMinAmount: getHostPayoutMinConfig().minAmount,
+      configuredPayoutMinAmount: getHostPayoutMinConfig().configuredAmount,
       payoutDailyAutoLimitINR: getPayoutDailyAutoLimit(),
     });
   } catch (error) {
@@ -3016,7 +3021,9 @@ export const getAdminPayouts = async (req, res, next) => {
       hasMore: skip + payouts.length < total,
       autoPayoutsPaused: Boolean(ledger?.autoPayoutsPaused),
       pendingReviewCount,
-      payoutMinAmount: getPayoutMinAmount(),
+      payoutMinEnabled: getHostPayoutMinConfig().enabled,
+      payoutMinAmount: getHostPayoutMinConfig().minAmount,
+      configuredPayoutMinAmount: getHostPayoutMinConfig().configuredAmount,
       payoutLiquidityAlert: ledger?.payoutLiquidityAlert?.active
         ? ledger.payoutLiquidityAlert
         : { active: false },

@@ -130,6 +130,11 @@ export const hostSocket = {
     socketService.on("payout:bank-link-failed", callback);
     return () => socketService.off("payout:bank-link-failed", callback);
   },
+
+  subscribePlatformConfigUpdated(callback) {
+    socketService.on("platform:config-updated", callback);
+    return () => socketService.off("platform:config-updated", callback);
+  },
 };
 
 export default hostSocket;

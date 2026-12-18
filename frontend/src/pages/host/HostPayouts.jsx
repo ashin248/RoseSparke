@@ -26,7 +26,8 @@ export function HostPayouts() {
     activePayoutRequest,
     payoutHistory = [],
     isLoadingPayouts = false,
-    payoutMinAmount = 300,
+    payoutMinEnabled = false,
+    payoutMinAmount = 1,
     isLinked = false,
     refreshHostPayouts,
     openWalletSheet,
@@ -34,10 +35,11 @@ export function HostPayouts() {
 
   const balance = Number(activeHost.walletBalance || 0);
   const withdrawableWhole = Math.floor(Math.max(0, balance));
-  const minWithdraw =
-    Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
-      ? Math.floor(Number(payoutMinAmount))
-      : 300;
+  const hasMinLimit =
+    Boolean(payoutMinEnabled) &&
+    Number.isFinite(Number(payoutMinAmount)) &&
+    Number(payoutMinAmount) >= 1;
+  const minWithdraw = hasMinLimit ? Math.floor(Number(payoutMinAmount)) : 1;
 
   const holderName = String(
     activeHost.accountHolderName || activeHost.bankAccountName || activeHost.name || ""
@@ -104,7 +106,7 @@ export function HostPayouts() {
         <div className="flex items-center justify-between gap-2">
           <span className="text-purple-200/90 font-bold text-xs block">Available Balance</span>
           <span className="text-[10px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-            Min ₹{minWithdraw} • 0% Fee
+            {hasMinLimit ? `Min ₹${minWithdraw} • 0% Fee` : "Instant Transfer • 0% Fee"}
           </span>
         </div>
         <div className="text-3xl font-black text-white">
@@ -191,8 +193,9 @@ export function HostPayouts() {
           </div>
           <h3 className="text-sm font-bold text-white">No Payout Transfers Yet</h3>
           <p className="text-xs text-gray-400 max-w-xs mx-auto leading-relaxed">
-            Once your wallet reaches ₹{minWithdraw}, tap the wallet balance pill or withdraw button
-            for an instant transfer directly to your bank.
+            {hasMinLimit
+              ? `Once your wallet reaches ₹${minWithdraw}, tap the wallet balance pill or withdraw button for an instant transfer directly to your bank.`
+              : "Whenever you earn balance, tap the wallet balance pill or withdraw button anytime for an instant transfer directly to your bank."}
           </p>
         </div>
       ) : (

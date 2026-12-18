@@ -153,6 +153,7 @@ export function HostWorkspaceLayout() {
         isOpen={hostPayouts.showWalletSheet}
         onClose={hostPayouts.closeWalletSheet}
         activeHost={activeHost}
+        payoutMinEnabled={hostPayouts.payoutMinEnabled}
         payoutMinAmount={hostPayouts.payoutMinAmount}
         isLinked={hostPayouts.isLinked}
         isChangingAccount={hostPayouts.isChangingAccount}

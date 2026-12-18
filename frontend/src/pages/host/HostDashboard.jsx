@@ -101,6 +101,7 @@ export function HostDashboard() {
     openWalletSheet,
     activePayoutRequest,
     payoutHistory,
+    payoutMinEnabled,
     payoutMinAmount,
   } = hostPayouts;
 
@@ -176,6 +177,7 @@ export function HostDashboard() {
           activeHost={activeHost}
           activePayoutRequest={activePayoutRequest}
           payoutHistory={payoutHistory}
+          payoutMinEnabled={payoutMinEnabled}
           payoutMinAmount={payoutMinAmount}
           onOpenWalletSheet={openWalletSheet}
           onOpenChangePinModal={openChangePinModal}

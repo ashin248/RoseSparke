@@ -19,7 +19,8 @@ export function RoseSparkeProvider({ children }) {
     callTimingTable: [],
     hourlyRevenueSplitTable: [],
     callPricing: { ...callPricing },
-    payoutMinAmount: 0,
+    payoutMinEnabled: false,
+    payoutMinAmount: 1,
     dailyAutoLimitINR: 0,
     mobileOnlyMode: false,
     screenProtectionEnabled: false,
@@ -43,7 +44,11 @@ export function RoseSparkeProvider({ children }) {
             ? res.hourlyRevenueSplitTable
             : [],
           callPricing: { ...hydratedPricing },
-          payoutMinAmount: Number(res.payoutMinAmount) || 0,
+          payoutMinEnabled: Boolean(res.payoutMinEnabled),
+          payoutMinAmount:
+            Number.isFinite(Number(res.payoutMinAmount)) && Number(res.payoutMinAmount) >= 1
+              ? Math.floor(Number(res.payoutMinAmount))
+              : 1,
           dailyAutoLimitINR: Number(res.dailyAutoLimitINR) || 0,
           mobileOnlyMode: Boolean(res.mobileOnlyMode),
           screenProtectionEnabled: Boolean(res.screenProtectionEnabled),
@@ -187,6 +192,7 @@ export function RoseSparkeProvider({ children }) {
       callTimingTable: platformConfig.callTimingTable,
       hourlyRevenueSplitTable: platformConfig.hourlyRevenueSplitTable,
       callPricing: platformConfig.callPricing,
+      payoutMinEnabled: platformConfig.payoutMinEnabled,
       payoutMinAmount: platformConfig.payoutMinAmount,
       dailyAutoLimitINR: platformConfig.dailyAutoLimitINR,
       mobileOnlyMode: platformConfig.mobileOnlyMode,

@@ -30,6 +30,7 @@ import socketService from "../../services/socketService";
 import { triggerHaptic } from "../../utils/haptics";
 import { playAdminStepSound } from "../../utils/adminAuth";
 import CallTimingSection from "../../components/admin/CallTimingSection";
+import HostMinPayoutControlCard from "../../components/admin/HostMinPayoutControlCard";
 import {
   DEFAULT_APP_AVATAR,
   resolveAvatarSrc,
@@ -115,6 +116,7 @@ export default function AdminIncomePage() {
   const {
     hosts,
     callPricing,
+    payoutMinEnabled: configPayoutMinEnabled,
     payoutMinAmount: configPayoutMinAmount,
   } = useRoseSparkeStore();
 
@@ -413,9 +415,19 @@ export default function AdminIncomePage() {
       ? Number(incomeData?.periodHostWithdrawnINR ?? incomeData?.totalHostWithdrawnINR ?? 0)
       : Number(incomeData?.periodHostWithdrawnINR ?? 0);
   const unreconciledOrdersCount = Number(incomeData?.unreconciledOrdersCount ?? 0);
-  const payoutMinAmount = Number(
-    incomeData?.payoutMinAmount ?? payoutSettings?.payoutMinAmount ?? configPayoutMinAmount ?? 0
+  const hostPayoutMinEnabled = Boolean(
+    payoutSettings?.payoutMinEnabled ??
+      incomeData?.payoutMinEnabled ??
+      configPayoutMinEnabled ??
+      false
   );
+  const hostConfiguredPayoutMinAmount =
+    payoutSettings?.configuredPayoutMinAmount ??
+    incomeData?.configuredPayoutMinAmount ??
+    (hostPayoutMinEnabled
+      ? Number(incomeData?.payoutMinAmount ?? payoutSettings?.payoutMinAmount ?? configPayoutMinAmount ?? 0) || null
+      : null);
+  const adminMinWithdraw = 1;
 
   const adminPayoutAccount =
     payoutSettings?.adminPayoutAccount ?? incomeData?.adminPayoutAccount ?? null;
@@ -466,19 +478,12 @@ export default function AdminIncomePage() {
       return;
     }
 
-    if (payoutMinAmount <= 0) {
-      setAdminWithdrawError(
-        "Minimum withdrawal configuration is still loading. Please try again shortly."
-      );
-      return;
-    }
-
     const amt = Number(String(adminWithdrawAmount || "").trim());
     const maxWithdrawable = maxSafeAdminWithdrawINR;
 
-    if (!Number.isFinite(amt) || !Number.isInteger(amt) || amt < payoutMinAmount) {
+    if (!Number.isFinite(amt) || !Number.isInteger(amt) || amt < adminMinWithdraw) {
       setAdminWithdrawError(
-        `Enter a whole rupee amount of at least ₹${payoutMinAmount}.`
+        `Enter a whole rupee amount of at least ₹${adminMinWithdraw}.`
       );
       return;
     }
@@ -1804,6 +1809,15 @@ export default function AdminIncomePage() {
         {activeTab === "payouts_ledger" && (
           <div className="space-y-4">
 
+            {/* Dedicated Admin Control: Host Min Cash · Instant Transfer */}
+            <HostMinPayoutControlCard
+              initialEnabled={hostPayoutMinEnabled}
+              initialAmount={hostConfiguredPayoutMinAmount}
+              onSaved={() => {
+                fetchCoreFinancialData();
+              }}
+            />
+
             {/* Pending Admin Review Queue */}
             {pendingReviewPayouts.length > 0 && (
               <div className="rounded-2xl bg-[#130d05] border border-amber-500/40 p-4 space-y-3">
@@ -2190,7 +2204,7 @@ export default function AdminIncomePage() {
             <form onSubmit={handleAdminWithdrawSubmit} className="space-y-3">
               <div>
                 <label className="text-[11px] font-semibold text-gray-300 block mb-1">
-                  Amount (in ₹, min ₹{payoutMinAmount}) *
+                  Amount (in ₹, min ₹{adminMinWithdraw}) *
                 </label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 font-bold text-sm">
@@ -2198,10 +2212,10 @@ export default function AdminIncomePage() {
                   </span>
                   <input
                     type="number"
-                    min={payoutMinAmount}
+                    min={adminMinWithdraw}
                     max={maxAdminWithdrawable}
                     step="1"
-                    placeholder={`Enter amount (min ₹${payoutMinAmount})`}
+                    placeholder={`Enter amount (min ₹${adminMinWithdraw})`}
                     value={adminWithdrawAmount}
                     onChange={(e) => {
                       setAdminWithdrawAmount(e.target.value);
@@ -2215,8 +2229,8 @@ export default function AdminIncomePage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {[payoutMinAmount, 500, 1000]
-                  .filter((v, i, arr) => v > 0 && v <= maxAdminWithdrawable && arr.indexOf(v) === i)
+                {[100, 500, 1000]
+                  .filter((v, i, arr) => v >= adminMinWithdraw && v <= maxAdminWithdrawable && arr.indexOf(v) === i)
                   .map((val) => (
                     <button
                       key={val}
@@ -2229,7 +2243,7 @@ export default function AdminIncomePage() {
                   ))}
                 <button
                   type="button"
-                  disabled={maxAdminWithdrawable < payoutMinAmount}
+                  disabled={maxAdminWithdrawable < adminMinWithdraw}
                   onClick={() => setAdminWithdrawAmount(String(maxAdminWithdrawable))}
                   className="flex-1 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-xs font-bold text-emerald-300 border border-emerald-500/40 disabled:opacity-40"
                 >
@@ -2260,9 +2274,8 @@ export default function AdminIncomePage() {
                 type="submit"
                 disabled={
                   isWithdrawingAdmin ||
-                  payoutMinAmount <= 0 ||
                   !hasAdminDestination ||
-                  maxAdminWithdrawable < payoutMinAmount
+                  maxAdminWithdrawable < adminMinWithdraw
                 }
                 className="w-full py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-600 hover:to-cyan-600 text-slate-950 font-black text-xs shadow-lg active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
               >

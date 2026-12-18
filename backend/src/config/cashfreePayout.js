@@ -67,6 +67,17 @@ export function normalizeCashfreePublicKeyPem(rawInput) {
     }
   }
 
+  // Re-wrap single-line PEM headers/footers (e.g. pasted without newlines in .env or Render)
+  const pemMatch = candidate.match(
+    /^-----(BEGIN [A-Z0-9 ]+)-----([\s\S]+?)-----(END [A-Z0-9 ]+)-----$/
+  );
+  if (pemMatch) {
+    const [, beginLabel, bodyRaw, endLabel] = pemMatch;
+    const compactBody = bodyRaw.replace(/\s+/g, "");
+    const wrappedBody = compactBody.match(/.{1,64}/g)?.join("\n") || compactBody;
+    candidate = `-----${beginLabel}-----\n${wrappedBody}\n-----${endLabel}-----`;
+  }
+
   try {
     const keyObj = crypto.createPublicKey(candidate);
     if (keyObj.asymmetricKeyType !== "rsa") {
@@ -158,22 +169,45 @@ export function generateCashfreePayoutSignature(
 }
 
 /**
- * Minimum withdrawal amount in whole INR (default ₹300, configurable via PAYOUT_MIN_AMOUNT).
+ * Resolves Admin-controlled Host minimum withdrawal threshold.
+ * When Admin has NOT enabled a minimum limit (default), hosts can withdraw any earned
+ * whole-rupee amount (effective technical floor ₹1 for Cashfree Payouts V2).
+ */
+export function getHostPayoutMinConfig() {
+  const runtime = getRuntimePlatformConfig();
+  const configuredAmount =
+    runtime.payoutMinAmount !== null &&
+    runtime.payoutMinAmount !== undefined &&
+    Number.isFinite(Number(runtime.payoutMinAmount)) &&
+    Number(runtime.payoutMinAmount) >= 1
+      ? Math.floor(Number(runtime.payoutMinAmount))
+      : null;
+
+  if (runtime.payoutMinEnabled === true && configuredAmount !== null) {
+    return {
+      enabled: true,
+      minAmount: configuredAmount,
+      configuredAmount,
+    };
+  }
+
+  return {
+    enabled: false,
+    minAmount: 1,
+    configuredAmount,
+  };
+}
+
+export function isPayoutMinLimitEnabled() {
+  return getHostPayoutMinConfig().enabled;
+}
+
+/**
+ * Effective minimum host withdrawal amount in whole INR.
+ * Returns the Admin-configured minimum when enabled, or ₹1 when no minimum limit is set.
  */
 export function getPayoutMinAmount() {
-  const override = getRuntimePlatformConfig().payoutMinAmount;
-  if (Number.isFinite(Number(override)) && Number(override) >= 1) {
-    return Math.floor(Number(override));
-  }
-  const raw = process.env.PAYOUT_MIN_AMOUNT;
-  if (raw === undefined || raw === null || String(raw).trim() === "") {
-    return 300;
-  }
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    return 300;
-  }
-  return Math.floor(parsed);
+  return getHostPayoutMinConfig().minAmount;
 }
 
 /**
@@ -824,6 +858,8 @@ export function verifyCashfreePayoutWebhookSignature(
 
 export default {
   CASHFREE_PAYOUT_API_VERSION,
+  getHostPayoutMinConfig,
+  isPayoutMinLimitEnabled,
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
   estimateCashfreePayoutFeeINR,

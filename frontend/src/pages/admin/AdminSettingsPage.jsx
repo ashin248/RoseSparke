@@ -47,7 +47,8 @@ export default function AdminSettingsPage() {
   const [videoCoinsPerMinute, setVideoCoinsPerMinute] = useState("");
   const [mobileOnlyMode, setMobileOnlyMode] = useState(false);
   const [screenProtectionEnabled, setScreenProtectionEnabled] = useState(false);
-  const [payoutMinAmount, setPayoutMinAmount] = useState("");
+  const [payoutMinEnabled, setPayoutMinEnabled] = useState(false);
+  const [payoutMinAmount, setPayoutMinAmount] = useState("300");
   const [dailyAutoLimitINR, setDailyAutoLimitINR] = useState("");
   const [coinPackages, setCoinPackages] = useState([]);
 
@@ -62,7 +63,16 @@ export default function AdminSettingsPage() {
         setVideoCoinsPerMinute(Number(s.videoCoinsPerMinute ?? d.videoCoinsPerMinute ?? 0));
         setMobileOnlyMode(Boolean(s.mobileOnlyMode));
         setScreenProtectionEnabled(Boolean(s.screenProtectionEnabled));
-        setPayoutMinAmount(Number(s.payoutMinAmount ?? d.payoutMinAmount ?? 0));
+        setPayoutMinEnabled(Boolean(s.payoutMinEnabled));
+        const configuredMin =
+          s.configuredPayoutMinAmount !== null && s.configuredPayoutMinAmount !== undefined
+            ? Number(s.configuredPayoutMinAmount)
+            : s.payoutMinEnabled
+            ? Number(s.payoutMinAmount)
+            : null;
+        setPayoutMinAmount(
+          Number.isFinite(configuredMin) && configuredMin >= 1 ? String(Math.floor(configuredMin)) : "300"
+        );
         setDailyAutoLimitINR(Number(s.dailyAutoLimitINR ?? d.dailyAutoLimitINR ?? 0));
         setCoinPackages(Array.isArray(s.coinPackages) ? s.coinPackages : []);
         if (res.defaults) setDefaultsSnapshot(res.defaults);
@@ -180,7 +190,12 @@ export default function AdminSettingsPage() {
     setVideoCoinsPerMinute(defaultsSnapshot.videoCoinsPerMinute);
     setMobileOnlyMode(Boolean(defaultsSnapshot.mobileOnlyMode));
     setScreenProtectionEnabled(Boolean(defaultsSnapshot.screenProtectionEnabled));
-    setPayoutMinAmount(defaultsSnapshot.payoutMinAmount);
+    setPayoutMinEnabled(Boolean(defaultsSnapshot.payoutMinEnabled));
+    setPayoutMinAmount(
+      defaultsSnapshot.configuredPayoutMinAmount
+        ? String(defaultsSnapshot.configuredPayoutMinAmount)
+        : "300"
+    );
     setDailyAutoLimitINR(defaultsSnapshot.dailyAutoLimitINR);
     setCoinPackages(defaultsSnapshot.coinPackages || []);
     setSettingsFeedback({
@@ -199,7 +214,8 @@ export default function AdminSettingsPage() {
       videoCoinsPerMinute: Math.round(Number(videoCoinsPerMinute)),
       mobileOnlyMode: Boolean(mobileOnlyMode),
       screenProtectionEnabled: Boolean(screenProtectionEnabled),
-      payoutMinAmount: Math.round(Number(payoutMinAmount)),
+      payoutMinEnabled: Boolean(payoutMinEnabled),
+      payoutMinAmount: payoutMinEnabled ? Math.round(Number(payoutMinAmount)) : null,
       dailyAutoLimitINR: Number(dailyAutoLimitINR),
       coinPackages: coinPackages.map((p, idx) => ({
         id: Number(p.id) || idx + 1,
@@ -507,22 +523,6 @@ export default function AdminSettingsPage() {
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-300 mb-1">
-                        Minimum Host Withdrawal (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={10}
-                        max={50000}
-                        step={1}
-                        required
-                        value={payoutMinAmount}
-                        onChange={(e) => setPayoutMinAmount(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#060612] border border-white/15 focus:border-cyan-400 text-sm text-white font-mono outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-300 mb-1">
                         Daily Auto-Payout Cap per Host (₹)
                       </label>
                       <input
@@ -535,6 +535,62 @@ export default function AdminSettingsPage() {
                         onChange={(e) => setDailyAutoLimitINR(e.target.value)}
                         className="w-full px-3.5 py-2.5 rounded-xl bg-[#060612] border border-white/15 focus:border-cyan-400 text-sm text-white font-mono outline-none"
                       />
+                    </div>
+
+                    <div className="sm:col-span-2 p-4 rounded-2xl bg-[#060612] border border-amber-500/30 space-y-3">
+                      <label className="flex items-center justify-between gap-4 cursor-pointer">
+                        <div>
+                          <span className="text-sm font-bold text-white block">
+                            Host Instant Transfer — Min Cash Limit (Optional)
+                          </span>
+                          <span className="text-xs text-gray-400 block mt-0.5">
+                            {payoutMinEnabled
+                              ? `Active: Hosts need at least ₹${Math.max(1, Math.round(Number(payoutMinAmount) || 0))} to withdraw.`
+                              : "OFF (Default): No minimum limit — Hosts can transfer any earned amount (₹1+) anytime."}
+                          </span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={payoutMinEnabled}
+                          onChange={(e) => setPayoutMinEnabled(e.target.checked)}
+                          className="w-5 h-5 accent-amber-500 shrink-0"
+                        />
+                      </label>
+
+                      {payoutMinEnabled && (
+                        <div className="pt-1 space-y-2">
+                          <label className="block text-xs font-semibold text-amber-200">
+                            Minimum Host Withdrawal Amount (₹ INR)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50000}
+                            step={1}
+                            required
+                            value={payoutMinAmount}
+                            onChange={(e) => setPayoutMinAmount(e.target.value)}
+                            placeholder="e.g. 300"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0c1e] border border-amber-500/35 focus:border-amber-400 text-sm text-white font-mono outline-none"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {[50, 100, 200, 300, 500, 1000].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setPayoutMinAmount(String(preset))}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
+                                  Number(payoutMinAmount) === preset
+                                    ? "bg-amber-500/25 border-amber-400 text-amber-200"
+                                    : "bg-white/5 hover:bg-white/10 border-white/10 text-gray-300"
+                                }`}
+                              >
+                                ₹{preset}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

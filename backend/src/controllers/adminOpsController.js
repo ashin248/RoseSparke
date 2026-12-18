@@ -24,7 +24,7 @@ import {
   round2,
 } from "../config/pricing.js";
 import {
-  getPayoutMinAmount,
+  getHostPayoutMinConfig,
   getPayoutDailyAutoLimit,
   maskBankAccount,
 } from "../config/cashfreePayout.js";
@@ -542,6 +542,7 @@ export const getPlatformSettings = async (req, res, next) => {
   try {
     const dbDoc = await PlatformConfig.findOne({ key: "main" }).lean();
     const runtime = getRuntimePlatformConfig();
+    const payoutMinCfg = getHostPayoutMinConfig();
     const effective = {
       audioCoinsPerMinute: getAudioCoinsPerMinute(),
       videoCoinsPerMinute: getVideoCoinsPerMinute(),
@@ -553,7 +554,9 @@ export const getPlatformSettings = async (req, res, next) => {
         typeof runtime.screenProtectionEnabled === "boolean"
           ? runtime.screenProtectionEnabled
           : parseEnvBool(process.env.SCREEN_PROTECTION_ENABLED, false),
-      payoutMinAmount: getPayoutMinAmount(),
+      payoutMinEnabled: payoutMinCfg.enabled,
+      payoutMinAmount: payoutMinCfg.minAmount,
+      configuredPayoutMinAmount: payoutMinCfg.configuredAmount,
       dailyAutoLimitINR: getPayoutDailyAutoLimit(),
       coinPackages: getRechargePackages(),
     };
@@ -566,7 +569,9 @@ export const getPlatformSettings = async (req, res, next) => {
         videoCoinsPerMinute: 90,
         mobileOnlyMode: parseEnvBool(process.env.MOBILE_ONLY_MODE, false),
         screenProtectionEnabled: parseEnvBool(process.env.SCREEN_PROTECTION_ENABLED, false),
-        payoutMinAmount: Number(process.env.PAYOUT_MIN_AMOUNT) || 300,
+        payoutMinEnabled: false,
+        payoutMinAmount: 1,
+        configuredPayoutMinAmount: null,
         dailyAutoLimitINR: Number(process.env.PAYOUT_DAILY_AUTO_LIMIT_INR) || 10000,
         coinPackages: DEFAULT_RECHARGE_PACKAGES,
       },
@@ -625,15 +630,65 @@ export const updatePlatformSettings = async (req, res, next) => {
       updates.screenProtectionEnabled = body.screenProtectionEnabled;
     }
 
-    if (body.payoutMinAmount !== undefined) {
-      const n = Number(body.payoutMinAmount);
-      if (!Number.isInteger(n) || n < 10 || n > 50000) {
+    if (body.payoutMinEnabled !== undefined && typeof body.payoutMinEnabled !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        message: "payoutMinEnabled must be a boolean.",
+      });
+    }
+
+    if (body.payoutMinEnabled === false) {
+      updates.payoutMinEnabled = false;
+      if (
+        body.payoutMinAmount === null ||
+        body.payoutMinAmount === "" ||
+        Number(body.payoutMinAmount) === 0
+      ) {
+        updates.payoutMinAmount = null;
+      } else if (body.payoutMinAmount !== undefined) {
+        const n = Number(body.payoutMinAmount);
+        if (!Number.isInteger(n) || n < 1 || n > 50000) {
+          return res.status(400).json({
+            success: false,
+            message: "Minimum payout amount must be a whole rupee between ₹1 and ₹50,000.",
+          });
+        }
+        updates.payoutMinAmount = n;
+      }
+    } else if (body.payoutMinEnabled === true) {
+      const currentConfigured = getHostPayoutMinConfig().configuredAmount;
+      const rawMin =
+        body.payoutMinAmount !== undefined && body.payoutMinAmount !== null && body.payoutMinAmount !== ""
+          ? body.payoutMinAmount
+          : currentConfigured;
+      const n = Number(rawMin);
+      if (!Number.isInteger(n) || n < 1 || n > 50000) {
         return res.status(400).json({
           success: false,
-          message: "Minimum payout amount must be a whole rupee between ₹10 and ₹50,000.",
+          message: "Minimum payout amount must be a whole rupee between ₹1 and ₹50,000.",
         });
       }
+      updates.payoutMinEnabled = true;
       updates.payoutMinAmount = n;
+    } else if (body.payoutMinAmount !== undefined) {
+      if (
+        body.payoutMinAmount === null ||
+        body.payoutMinAmount === "" ||
+        Number(body.payoutMinAmount) === 0
+      ) {
+        updates.payoutMinEnabled = false;
+        updates.payoutMinAmount = null;
+      } else {
+        const n = Number(body.payoutMinAmount);
+        if (!Number.isInteger(n) || n < 1 || n > 50000) {
+          return res.status(400).json({
+            success: false,
+            message: "Minimum payout amount must be a whole rupee between ₹1 and ₹50,000.",
+          });
+        }
+        updates.payoutMinEnabled = true;
+        updates.payoutMinAmount = n;
+      }
     }
 
     if (body.dailyAutoLimitINR !== undefined) {
@@ -703,6 +758,17 @@ export const updatePlatformSettings = async (req, res, next) => {
 
     const adminIdentity = getAdminActorIdentity(req);
     const saved = await savePlatformConfig(updates, req.admin?.username || adminIdentity);
+    const payoutMinCfg = getHostPayoutMinConfig();
+
+    const io = req.app?.get?.("io");
+    if (io) {
+      io.emit("platform:config-updated", {
+        payoutMinEnabled: payoutMinCfg.enabled,
+        payoutMinAmount: payoutMinCfg.minAmount,
+        configuredPayoutMinAmount: payoutMinCfg.configuredAmount,
+        updatedAt: saved?.updatedAt || new Date().toISOString(),
+      });
+    }
 
     await AuditLog.create({
       userId: adminIdentity,
@@ -716,7 +782,9 @@ export const updatePlatformSettings = async (req, res, next) => {
         videoCoinsPerMinute: getVideoCoinsPerMinute(),
         mobileOnlyMode: saved?.mobileOnlyMode ?? null,
         screenProtectionEnabled: saved?.screenProtectionEnabled ?? null,
-        payoutMinAmount: getPayoutMinAmount(),
+        payoutMinEnabled: payoutMinCfg.enabled,
+        payoutMinAmount: payoutMinCfg.minAmount,
+        configuredPayoutMinAmount: payoutMinCfg.configuredAmount,
         dailyAutoLimitINR: getPayoutDailyAutoLimit(),
         coinPacksCount: getRechargePackages().length,
       },
@@ -736,7 +804,9 @@ export const updatePlatformSettings = async (req, res, next) => {
           typeof saved?.screenProtectionEnabled === "boolean"
             ? saved.screenProtectionEnabled
             : parseEnvBool(process.env.SCREEN_PROTECTION_ENABLED, false),
-        payoutMinAmount: getPayoutMinAmount(),
+        payoutMinEnabled: payoutMinCfg.enabled,
+        payoutMinAmount: payoutMinCfg.minAmount,
+        configuredPayoutMinAmount: payoutMinCfg.configuredAmount,
         dailyAutoLimitINR: getPayoutDailyAutoLimit(),
         coinPackages: getRechargePackages(),
       },

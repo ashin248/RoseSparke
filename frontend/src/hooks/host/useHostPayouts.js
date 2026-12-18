@@ -59,9 +59,13 @@ export function useHostPayouts({
   const [isChangingAccount, setIsChangingAccount] = useState(false);
   const [activePayoutRequest, setActivePayoutRequest] = useState(null);
   const [payoutHistory, setPayoutHistory] = useState([]);
-  const [payoutMinAmount, setPayoutMinAmount] = useState(
-    () => Number(storeConfig?.payoutMinAmount) || 300
+  const [payoutMinEnabled, setPayoutMinEnabled] = useState(
+    () => Boolean(storeConfig?.payoutMinEnabled)
   );
+  const [payoutMinAmount, setPayoutMinAmount] = useState(() => {
+    const num = Number(storeConfig?.payoutMinAmount);
+    return Number.isFinite(num) && num >= 1 ? Math.floor(num) : 1;
+  });
   const [isLoadingPayouts, setIsLoadingPayouts] = useState(false);
 
   // Reverse Penny Drop (UPI Intent) Bank Linking State
@@ -111,10 +115,14 @@ export function useHostPayouts({
   }, [stopPolling]);
 
   useEffect(() => {
-    if (Number(storeConfig?.payoutMinAmount) > 0) {
-      setPayoutMinAmount(Number(storeConfig.payoutMinAmount));
+    setPayoutMinEnabled(Boolean(storeConfig?.payoutMinEnabled));
+    const num = Number(storeConfig?.payoutMinAmount);
+    if (Number.isFinite(num) && num >= 1) {
+      setPayoutMinAmount(Math.floor(num));
+    } else if (!storeConfig?.payoutMinEnabled) {
+      setPayoutMinAmount(1);
     }
-  }, [storeConfig?.payoutMinAmount]);
+  }, [storeConfig?.payoutMinEnabled, storeConfig?.payoutMinAmount]);
 
   // Apply verified payoutAccount onto currentHost cleanly
   const hydrateHostPayoutAccount = useCallback((hostId, payoutAccount) => {
@@ -159,8 +167,11 @@ export function useHostPayouts({
           if (typeof payoutsRes.walletBalance === "number") {
             syncHostBalanceRef.current?.(hostId, payoutsRes.walletBalance);
           }
-          if (Number.isFinite(Number(payoutsRes.payoutMinAmount))) {
-            setPayoutMinAmount(Number(payoutsRes.payoutMinAmount));
+          if (typeof payoutsRes.payoutMinEnabled === "boolean") {
+            setPayoutMinEnabled(payoutsRes.payoutMinEnabled);
+          }
+          if (Number.isFinite(Number(payoutsRes.payoutMinAmount)) && Number(payoutsRes.payoutMinAmount) >= 1) {
+            setPayoutMinAmount(Math.floor(Number(payoutsRes.payoutMinAmount)));
           }
           if (payoutsRes.payoutAccount) {
             hydrateHostPayoutAccount(hostId, payoutsRes.payoutAccount);
@@ -190,8 +201,11 @@ export function useHostPayouts({
                 }
               : prev
           );
-          if (Number.isFinite(Number(dashRes.payoutMinAmount))) {
-            setPayoutMinAmount(Number(dashRes.payoutMinAmount));
+          if (typeof dashRes.payoutMinEnabled === "boolean") {
+            setPayoutMinEnabled(dashRes.payoutMinEnabled);
+          }
+          if (Number.isFinite(Number(dashRes.payoutMinAmount)) && Number(dashRes.payoutMinAmount) >= 1) {
+            setPayoutMinAmount(Math.floor(Number(dashRes.payoutMinAmount)));
           }
         }
       } finally {
@@ -294,10 +308,21 @@ export function useHostPayouts({
       setLinkError(data.reason || "UPI ₹1 verification failed. Please try again.");
     });
 
+    const unsubPlatformConfig = hostSocket.subscribePlatformConfigUpdated((data) => {
+      if (!data) return;
+      if (typeof data.payoutMinEnabled === "boolean") {
+        setPayoutMinEnabled(data.payoutMinEnabled);
+      }
+      if (Number.isFinite(Number(data.payoutMinAmount)) && Number(data.payoutMinAmount) >= 1) {
+        setPayoutMinAmount(Math.floor(Number(data.payoutMinAmount)));
+      }
+    });
+
     return () => {
       unsubPayout();
       unsubBankLinked();
       unsubBankFailed();
+      unsubPlatformConfig();
     };
   }, [activeHost?.id, refreshHostPayouts, hydrateHostPayoutAccount, stopPolling]);
 
@@ -471,8 +496,16 @@ export function useHostPayouts({
     if (!host?.id || isWithdrawingRef.current) return;
 
     const fullWholeBalance = Math.floor(Math.max(0, Number(host.walletBalance ?? host.earningsPending ?? 0)));
-    if (fullWholeBalance < payoutMinAmount) {
-      setWithdrawError(`Minimum withdrawal amount is ₹${payoutMinAmount}.`);
+    const effectiveMin =
+      payoutMinEnabled && Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
+        ? Math.floor(Number(payoutMinAmount))
+        : 1;
+    if (fullWholeBalance < effectiveMin) {
+      setWithdrawError(
+        payoutMinEnabled && effectiveMin > 1
+          ? `Minimum withdrawal amount is ₹${effectiveMin}.`
+          : "You need at least ₹1 in available balance to withdraw."
+      );
       triggerHaptic(20);
       return;
     }
@@ -538,7 +571,7 @@ export function useHostPayouts({
       isWithdrawingRef.current = false;
       setIsWithdrawing(false);
     }
-  }, [payoutMinAmount, refreshHostPayouts]);
+  }, [payoutMinEnabled, payoutMinAmount, refreshHostPayouts]);
 
   const openWalletSheet = useCallback(
     ({ changeAccount = false } = {}) => {
@@ -592,6 +625,7 @@ export function useHostPayouts({
     handleWithdrawAll,
     activePayoutRequest,
     payoutHistory,
+    payoutMinEnabled,
     payoutMinAmount,
     isLoadingPayouts,
     refreshHostPayouts,

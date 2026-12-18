@@ -18,7 +18,7 @@ import {
 } from "../models/PlatformLedger.js";
 import { round2 } from "../config/pricing.js";
 import {
-  getPayoutMinAmount,
+  getHostPayoutMinConfig,
   getPayoutDailyAutoLimit,
   estimateCashfreePayoutFeeINR,
   computeMaxAdminWithdrawableAfterFee,
@@ -1109,14 +1109,18 @@ export async function initiateHostWithdrawal({
   io = null,
   req = null,
 }) {
-  const minAmount = getPayoutMinAmount();
+  const { enabled: minLimitEnabled, minAmount } = getHostPayoutMinConfig();
   const parsedAmt = parseStrictPayoutAmount(amount, minAmount);
   if (!parsedAmt.valid) {
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: `Withdrawal amount must be a whole rupee between ₹${minAmount} and ₹${parsedAmt.maxAmount || getMaxSinglePayoutINR()}.`,
+        payoutMinEnabled: minLimitEnabled,
+        payoutMinAmount: minAmount,
+        message: minLimitEnabled
+          ? `Minimum withdrawal amount is ₹${minAmount}. Enter a whole rupee between ₹${minAmount} and ₹${parsedAmt.maxAmount || getMaxSinglePayoutINR()}.`
+          : `Withdrawal amount must be a whole rupee of at least ₹1 (up to ₹${parsedAmt.maxAmount || getMaxSinglePayoutINR()}).`,
       },
     };
   }
@@ -2285,7 +2289,7 @@ export async function initiateHostWithdrawAll({ host, io = null, req = null } = 
     };
   }
 
-  const minAmount = getPayoutMinAmount();
+  const { enabled: minLimitEnabled, minAmount } = getHostPayoutMinConfig();
   const maxSingle = getMaxSinglePayoutINR();
   const availableBalance = round2(Math.max(0, Number(freshHost.earningsPending) || 0));
   const fullWithdrawableAmt = Math.min(Math.floor(availableBalance), maxSingle);
@@ -2295,7 +2299,10 @@ export async function initiateHostWithdrawAll({ host, io = null, req = null } = 
       statusCode: 400,
       body: {
         success: false,
-        message: `Minimum withdrawal amount is ₹${minAmount}. Your available balance is ₹${availableBalance.toFixed(2)}.`,
+        message: minLimitEnabled
+          ? `Minimum withdrawal amount is ₹${minAmount}. Your available balance is ₹${availableBalance.toFixed(2)}.`
+          : `You need at least ₹1 in available balance to withdraw. Your available balance is ₹${availableBalance.toFixed(2)}.`,
+        payoutMinEnabled: minLimitEnabled,
         payoutMinAmount: minAmount,
         availableBalance,
       },
@@ -2420,7 +2427,7 @@ export async function initiateAdminWithdrawal({
   io = null,
   req = null,
 }) {
-  const minAmount = getPayoutMinAmount();
+  const minAmount = 1;
   const parsedAmt = parseStrictPayoutAmount(amount, minAmount);
   if (!parsedAmt.valid) {
     return {

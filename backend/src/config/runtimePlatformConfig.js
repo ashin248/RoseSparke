@@ -10,6 +10,7 @@ const state = {
   videoCoinsPerMinute: null,
   mobileOnlyMode: null,
   screenProtectionEnabled: null,
+  payoutMinEnabled: null,
   payoutMinAmount: null,
   dailyAutoLimitINR: null,
   coinPackages: null,
@@ -26,6 +27,7 @@ export function getRuntimePlatformConfig() {
     videoCoinsPerMinute: state.videoCoinsPerMinute,
     mobileOnlyMode: state.mobileOnlyMode,
     screenProtectionEnabled: state.screenProtectionEnabled,
+    payoutMinEnabled: state.payoutMinEnabled,
     payoutMinAmount: state.payoutMinAmount,
     dailyAutoLimitINR: state.dailyAutoLimitINR,
     coinPackages: Array.isArray(state.coinPackages)
@@ -43,6 +45,7 @@ export function setRuntimePlatformConfig(doc = null) {
     state.videoCoinsPerMinute = null;
     state.mobileOnlyMode = null;
     state.screenProtectionEnabled = null;
+    state.payoutMinEnabled = null;
     state.payoutMinAmount = null;
     state.dailyAutoLimitINR = null;
     state.coinPackages = null;
@@ -64,12 +67,23 @@ export function setRuntimePlatformConfig(doc = null) {
       typeof doc.screenProtectionEnabled === "boolean"
         ? doc.screenProtectionEnabled
         : null;
+    state.payoutMinEnabled =
+      typeof doc.payoutMinEnabled === "boolean"
+        ? doc.payoutMinEnabled
+        : null;
     state.payoutMinAmount =
-      Number.isFinite(Number(doc.payoutMinAmount)) && Number(doc.payoutMinAmount) >= 1
+      doc.payoutMinAmount !== null &&
+      doc.payoutMinAmount !== undefined &&
+      Number.isFinite(Number(doc.payoutMinAmount)) &&
+      Number(doc.payoutMinAmount) >= 1
         ? Math.floor(Number(doc.payoutMinAmount))
         : null;
     state.dailyAutoLimitINR =
-      Number.isFinite(Number(doc.dailyAutoLimitINR)) && Number(doc.dailyAutoLimitINR) >= 0
+      doc.dailyAutoLimitINR !== null &&
+      doc.dailyAutoLimitINR !== undefined &&
+      doc.dailyAutoLimitINR !== "" &&
+      Number.isFinite(Number(doc.dailyAutoLimitINR)) &&
+      Number(doc.dailyAutoLimitINR) >= 0
         ? Number(Number(doc.dailyAutoLimitINR).toFixed(2))
         : null;
     state.coinPackages =

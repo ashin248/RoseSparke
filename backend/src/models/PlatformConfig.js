@@ -37,6 +37,10 @@ const platformConfigSchema = new mongoose.Schema(
       type: Boolean,
       default: null,
     },
+    payoutMinEnabled: {
+      type: Boolean,
+      default: null,
+    },
     payoutMinAmount: {
       type: Number,
       default: null,
@@ -78,6 +82,7 @@ export async function savePlatformConfig(updates = {}, adminIdentity = "admin") 
     "videoCoinsPerMinute",
     "mobileOnlyMode",
     "screenProtectionEnabled",
+    "payoutMinEnabled",
     "payoutMinAmount",
     "dailyAutoLimitINR",
   ];

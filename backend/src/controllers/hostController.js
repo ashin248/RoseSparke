@@ -13,6 +13,7 @@ import { sendOtpEmail } from "../services/emailService.js";
 import { getMainLedger } from "../models/PlatformLedger.js";
 import { getVideoCoinsPerMinute, round2 } from "../config/pricing.js";
 import {
+  getHostPayoutMinConfig,
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
   formatMaskedBankAccountX,
@@ -575,6 +576,7 @@ export const getHostDashboard = async (req, res, next) => {
     return res.json({
       success: true,
       message: "Host Workstation Dashboard",
+      payoutMinEnabled: getHostPayoutMinConfig().enabled,
       payoutMinAmount: getPayoutMinAmount(),
       hasProcessingPayout,
       recentPayouts,
@@ -1663,6 +1665,7 @@ export const getPayouts = async (req, res, next) => {
       payouts,
       payoutAccount: serializeHostVerifiedPayoutAccount(host),
       walletBalance: host.earningsPending || 0,
+      payoutMinEnabled: getHostPayoutMinConfig().enabled,
       payoutMinAmount: getPayoutMinAmount(),
       dailyAutoLimitINR: getPayoutDailyAutoLimit(),
       todayWithdrawnINR: round2(Number(todayAgg?.[0]?.totalToday) || 0),

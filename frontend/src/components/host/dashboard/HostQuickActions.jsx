@@ -69,17 +69,19 @@ export function HostQuickActions({
   activeHost,
   activePayoutRequest,
   payoutHistory = [],
-  payoutMinAmount = 300,
+  payoutMinEnabled = false,
+  payoutMinAmount = 1,
   onOpenWalletSheet,
   onOpenChangePinModal,
 }) {
   const balanceValue = Number(activeHost?.walletBalance ?? 0);
   const balance = Number.isFinite(balanceValue) ? Math.max(0, balanceValue) : 0;
   const withdrawableWhole = Math.floor(balance);
-  const minWithdraw =
-    Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
-      ? Math.floor(Number(payoutMinAmount))
-      : 300;
+  const hasMinLimit =
+    Boolean(payoutMinEnabled) &&
+    Number.isFinite(Number(payoutMinAmount)) &&
+    Number(payoutMinAmount) >= 1;
+  const minWithdraw = hasMinLimit ? Math.floor(Number(payoutMinAmount)) : 1;
 
   const formattedBalance = balance.toLocaleString("en-IN", {
     minimumFractionDigits: 2,
@@ -130,7 +132,9 @@ export function HostQuickActions({
             </div>
 
             <span className="text-xs text-purple-300 font-medium">
-              Min ₹{minWithdraw} · Instant Transfer
+              {hasMinLimit
+                ? `Min ₹${minWithdraw} · Instant Transfer`
+                : "Instant Transfer · 0% Fee"}
             </span>
           </div>
 

@@ -49,7 +49,8 @@ export function HostWalletBottomSheet({
   isOpen,
   onClose,
   activeHost,
-  payoutMinAmount = 300,
+  payoutMinEnabled = false,
+  payoutMinAmount = 1,
   // Linking (Reverse Penny Drop)
   isLinked = false,
   isChangingAccount = false,
@@ -87,10 +88,11 @@ export function HostWalletBottomSheet({
 
   if (!isOpen) return null;
 
-  const minWithdraw =
-    Number.isFinite(Number(payoutMinAmount)) && Number(payoutMinAmount) >= 1
-      ? Math.floor(Number(payoutMinAmount))
-      : 300;
+  const hasMinLimit =
+    Boolean(payoutMinEnabled) &&
+    Number.isFinite(Number(payoutMinAmount)) &&
+    Number(payoutMinAmount) >= 1;
+  const minWithdraw = hasMinLimit ? Math.floor(Number(payoutMinAmount)) : 1;
   const rawBalance = Number(activeHost?.walletBalance ?? activeHost?.earningsPending ?? 0);
   const balance = Number.isFinite(rawBalance) && rawBalance > 0 ? rawBalance : 0;
   const withdrawableWhole = Math.floor(balance);
@@ -331,7 +333,11 @@ export function HostWalletBottomSheet({
                 ) : (
                   <>
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                    <span>Minimum ₹{minWithdraw} to withdraw</span>
+                    <span>
+                      {hasMinLimit
+                        ? `Minimum ₹${minWithdraw} to withdraw`
+                        : "Earn ₹1+ to withdraw"}
+                    </span>
                   </>
                 )}
               </div>

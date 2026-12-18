@@ -27,6 +27,11 @@ import Reward from "../src/models/Reward.js";
 import PlatformLedger, {
   computeAdminWithdrawableINR,
 } from "../src/models/PlatformLedger.js";
+import PlatformConfig from "../src/models/PlatformConfig.js";
+import {
+  getRuntimePlatformConfig,
+  setRuntimePlatformConfig,
+} from "../src/config/runtimePlatformConfig.js";
 import Report from "../src/models/Report.js";
 
 import * as adminController from "../src/controllers/adminController.js";
@@ -912,7 +917,12 @@ async function runSuite() {
     // ----------------------------------------------------
     console.log("\n[TEST 5] Host Withdrawal Atomic Balance Protection");
     {
+      const savedEnvT5 = snapshotEnv();
       const savedLedgerT5 = await PlatformLedger.findOne({ key: "main" }).lean();
+      process.env.CASHFREE_PAYOUT_CLIENT_ID = "";
+      process.env.CASHFREE_PAYOUT_SECRET_KEY = "";
+      process.env.CASHFREE_PAYOUT_PUBLIC_KEY = "";
+      process.env.CASHFREE_PAYOUT_ENV = "sandbox";
       const testHost = await Host.create({
         name: "Withdrawal Host",
         email: `withdraw_${Date.now()}@example.com`,
@@ -970,6 +980,7 @@ async function runSuite() {
         hostInDb = await Host.findById(testHost._id);
         assert(hostInDb.earningsPending === 400, "Host balance preserved (not negative)");
       } finally {
+        restoreEnv(savedEnvT5);
         await Host.findByIdAndDelete(testHost._id);
         if (payout) {
           await Payout.findByIdAndDelete(payout._id);
@@ -3300,6 +3311,12 @@ async function runSuite() {
         process.env.CASHFREE_PAYOUT_SECRET_KEY = "";
         process.env.PAYOUT_MIN_AMOUNT = "300";
         process.env.PAYOUT_DAILY_AUTO_LIMIT_INR = "10000";
+        const savedRuntimeCfgT12 = getRuntimePlatformConfig();
+        setRuntimePlatformConfig({
+          ...savedRuntimeCfgT12,
+          payoutMinEnabled: true,
+          payoutMinAmount: 300,
+        });
 
         // 12b. Minimum ₹300 & destination validation
         const hostT12 = await Host.create({
@@ -3759,6 +3776,7 @@ async function runSuite() {
       } finally {
         global.fetch = originalFetch;
         restoreEnv(savedEnvT12);
+        setRuntimePlatformConfig(null);
         await new Promise((resolve) => httpServerT12.close(resolve));
         if (createdPayoutIdsT12.length > 0) {
           await Payout.deleteMany({ payoutId: { $in: createdPayoutIdsT12 } });
@@ -9250,6 +9268,8 @@ async function runSuite() {
       const createdHostIds24 = [];
       const createdSessionIds24 = [];
       const createdPayoutIds24 = [];
+      const savedPlatformDoc24 = await PlatformConfig.findOne({ key: "main" }).lean();
+      let admin24 = null;
       let server24 = null;
 
       try {
@@ -9545,18 +9565,76 @@ async function runSuite() {
           "Signed Reverse Penny Drop webhook verifies HMAC, persists host bank/UPI details, and is idempotent on replay"
         );
 
-        // 24.5 POST /api/host/payout/withdraw-all enforces minimum amount & withdraws full whole-rupee balance via UPI default
+        // 24.5 Admin-controlled optional Minimum Cash Limit on POST /api/host/payout/withdraw-all:
+        // (a) When Admin enables a ₹300 limit, Host A (₹250) is blocked cleanly
+        admin24 = await Admin.create({
+          username: `rpd_admin_${ts24}`,
+          password: await bcrypt.hash("AdminRpd#2026!", 10),
+          role: "admin",
+        });
+        const adminToken24 = generateToken({
+          id: admin24._id,
+          role: "admin",
+          username: admin24.username,
+          tokenVersion: 0,
+        });
+
+        const enableMinRes24 = await reqHttp24("/api/admin/platform-settings", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${adminToken24}` },
+          body: { payoutMinEnabled: true, payoutMinAmount: 300 },
+        });
+        assert(
+          enableMinRes24.status === 200 &&
+            enableMinRes24.json?.settings?.payoutMinEnabled === true &&
+            enableMinRes24.json?.settings?.payoutMinAmount === 300,
+          "Admin PUT /api/admin/platform-settings enables Host Minimum Cash limit (₹300)"
+        );
+
         const belowMinRes = await reqHttp24("/api/host/payout/withdraw-all", {
           method: "POST",
           headers: { Authorization: `Bearer ${tokenA24}` },
           body: {},
         });
         assert(
-          belowMinRes.status === 400 && /Minimum withdrawal amount/i.test(String(belowMinRes.json?.message || "")),
-          "POST /api/host/payout/withdraw-all enforces PAYOUT_MIN_AMOUNT cleanly"
+          belowMinRes.status === 400 &&
+            belowMinRes.json?.payoutMinEnabled === true &&
+            belowMinRes.json?.payoutMinAmount === 300 &&
+            /Minimum withdrawal amount/i.test(String(belowMinRes.json?.message || "")),
+          "POST /api/host/payout/withdraw-all enforces Admin-enabled Minimum Cash limit cleanly"
+        );
+
+        // (b) When Admin disables/removes the minimum limit, Host A (₹250) can withdraw any earned amount immediately
+        const disableMinRes24 = await reqHttp24("/api/admin/platform-settings", {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${adminToken24}` },
+          body: { payoutMinEnabled: false, payoutMinAmount: null },
+        });
+        assert(
+          disableMinRes24.status === 200 &&
+            disableMinRes24.json?.settings?.payoutMinEnabled === false &&
+            disableMinRes24.json?.settings?.payoutMinAmount === 1,
+          "Admin PUT /api/admin/platform-settings removes Minimum Cash limit (payoutMinEnabled=false)"
         );
 
         global.fetch = origFetch24;
+        const unrestrictedRes24 = await reqHttp24("/api/host/payout/withdraw-all", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenA24}` },
+          body: {},
+        });
+        if (unrestrictedRes24.json?.payout?.payoutId) {
+          createdPayoutIds24.push(unrestrictedRes24.json.payout.payoutId);
+        }
+        const hostAAfterUnrestricted = await Host.findById(hostA24._id);
+        assert(
+          unrestrictedRes24.status === 201 &&
+            unrestrictedRes24.json?.success === true &&
+            unrestrictedRes24.json?.payout?.amount === 250 &&
+            Number(hostAAfterUnrestricted?.earningsPending) === 0,
+          "When Admin has NOT set a minimum limit, Host withdraws ₹250 (< ₹300) immediately via Instant Transfer"
+        );
+
         const withdrawAllRes = await reqHttp24("/api/host/payout/withdraw-all", {
           method: "POST",
           headers: { Authorization: `Bearer ${tokenB24}` },
@@ -9676,6 +9754,22 @@ async function runSuite() {
         }
         if (createdHostIds24.length > 0) {
           await Host.deleteMany({ _id: { $in: createdHostIds24 } });
+        }
+        if (admin24?._id) {
+          await Admin.deleteOne({ _id: admin24._id }).catch(() => {});
+          await AuditLog.deleteMany({ userId: String(admin24._id) }).catch(() => {});
+        }
+        if (savedPlatformDoc24) {
+          const { _id, __v, ...restCfg24 } = savedPlatformDoc24;
+          await PlatformConfig.findOneAndUpdate(
+            { key: "main" },
+            { $set: restCfg24 },
+            { upsert: true }
+          );
+          setRuntimePlatformConfig(savedPlatformDoc24);
+        } else {
+          await PlatformConfig.deleteMany({ key: "main" });
+          setRuntimePlatformConfig(null);
         }
       }
     }

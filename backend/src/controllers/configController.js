@@ -10,6 +10,7 @@ import {
 } from "../config/pricing.js";
 import { getRuntimePlatformConfig } from "../config/runtimePlatformConfig.js";
 import {
+  getHostPayoutMinConfig,
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
 } from "../config/cashfreePayout.js";
@@ -204,6 +205,7 @@ export const buildPublicPricingConfig = ({ includeAdminInternal = false } = {}) 
     callPricing: includeAdminInternal
       ? fullCallPricing
       : buildPublicCallPricing(fullCallPricing),
+    payoutMinEnabled: getHostPayoutMinConfig().enabled,
     payoutMinAmount: getPayoutMinAmount(),
     mobileOnlyMode:
       typeof runtimeOverrides.mobileOnlyMode === "boolean"

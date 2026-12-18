@@ -19,7 +19,8 @@ export function HostOverview({
   activeHost,
   activePayoutRequest,
   payoutHistory = [],
-  payoutMinAmount = 300,
+  payoutMinEnabled = false,
+  payoutMinAmount = 1,
   onOpenWalletSheet,
   onOpenChangePinModal,
   callLedger = [],
@@ -62,6 +63,7 @@ export function HostOverview({
         activeHost={activeHost}
         activePayoutRequest={activePayoutRequest}
         payoutHistory={payoutHistory}
+        payoutMinEnabled={payoutMinEnabled}
         payoutMinAmount={payoutMinAmount}
         onOpenWalletSheet={onOpenWalletSheet}
         onOpenChangePinModal={onOpenChangePinModal}
