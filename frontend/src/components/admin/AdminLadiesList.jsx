@@ -11,15 +11,10 @@ import {
   Power,
   CheckCircle2,
   X,
-  Grid,
-  List,
   Clock,
-  Moon,
-  Smartphone,
   PhoneCall,
   Calendar,
   Video,
-  KeyRound,
   Lock,
   Eye,
   EyeOff,
@@ -28,6 +23,7 @@ import {
   AlertCircle,
   Ban,
   ShieldCheck,
+  RefreshCw,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import { triggerHaptic } from "../../utils/haptics";
@@ -88,14 +84,15 @@ const generateSecureHostPin = () => {
   return String(100000 + (value % range));
 };
 
-const CARD_BORDER_THEMES = [
-  "border-[#3b1d60] shadow-[0_0_25px_rgba(59,29,96,0.25)]",
-  "border-[#134e3d] shadow-[0_0_25px_rgba(19,78,61,0.25)]",
-  "border-[#4e3a13] shadow-[0_0_25px_rgba(78,58,19,0.25)]",
-];
+const formatServiceType = (serviceType) => {
+  const normalized = String(serviceType || "both").trim().toLowerCase();
+  if (normalized === "video") return "Video";
+  if (normalized === "audio") return "Audio";
+  return "Audio & Video";
+};
 
 const formatCurrency = (value) =>
-  `₹ ${Number(value || 0).toLocaleString("en-IN", {
+  `₹${Number(value || 0).toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -154,9 +151,9 @@ export default function AdminLadiesList() {
 
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [viewMode, setViewMode] = useState("grid");
   const [notice, setNotice] = useState(null);
   const [isLoadingHosts, setIsLoadingHosts] = useState(true);
+  const [isRefreshingHosts, setIsRefreshingHosts] = useState(false);
 
   const searchInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
@@ -584,6 +581,35 @@ export default function AdminLadiesList() {
     (host) => getHostStatus(host) === "suspended"
   ).length;
 
+  const filteredWalletTotal = useMemo(
+    () =>
+      filteredHosts.reduce(
+        (sum, host) => sum + (Number(host?.walletBalance) || 0),
+        0
+      ),
+    [filteredHosts]
+  );
+
+  const filteredEarnedTotal = useMemo(
+    () =>
+      filteredHosts.reduce(
+        (sum, host) => sum + getHostTotalEarned(host),
+        0
+      ),
+    [filteredHosts]
+  );
+
+  const handleRefreshHosts = async () => {
+    if (isRefreshingHosts || typeof syncAdminData !== "function") return;
+    triggerHaptic(10);
+    setIsRefreshingHosts(true);
+    try {
+      await syncAdminData();
+    } finally {
+      setIsRefreshingHosts(false);
+    }
+  };
+
   const dateWiseShifts = useMemo(() => {
     if (!selectedHistoryHost) return [];
 
@@ -689,10 +715,10 @@ export default function AdminLadiesList() {
 
     const statusStyles = {
       available:
-        "bg-[#072412] text-emerald-400 border-emerald-500/30",
-      busy: "bg-[#251706] text-amber-400 border-amber-500/30",
-      suspended: "bg-rose-950/60 text-rose-300 border-rose-500/40",
-      offline: "bg-[#181820] text-gray-400 border-gray-600",
+        "bg-emerald-500/10 text-emerald-300 border-emerald-500/25",
+      busy: "bg-amber-500/10 text-amber-300 border-amber-500/25",
+      suspended: "bg-rose-500/10 text-rose-300 border-rose-500/30",
+      offline: "bg-white/[0.04] text-gray-400 border-white/10",
     };
 
     const statusLabels = {
@@ -704,7 +730,7 @@ export default function AdminLadiesList() {
 
     return (
       <span
-        className={`px-2.5 py-1 rounded-full text-xs font-semibold border flex items-center gap-1.5 w-max ${statusStyles[status]}`}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${statusStyles[status]}`}
       >
         <span
           className={`w-1.5 h-1.5 rounded-full ${
@@ -722,45 +748,77 @@ export default function AdminLadiesList() {
     );
   };
 
+  const hasActiveFilter = Boolean(searchTerm.trim() || statusFilter !== "all");
+
   return (
-    <div className="min-h-screen w-full bg-[#030308] text-white flex flex-col justify-start selection:bg-purple-500 selection:text-white relative overflow-x-hidden font-sans p-4 sm:p-8">
-      <div className="fixed top-[-10%] left-[-10%] w-[500px] h-[500px] rounded-full bg-blue-600/10 blur-[150px] pointer-events-none" />
-      <div className="fixed bottom-[-10%] right-[-10%] w-[500px] h-[500px] rounded-full bg-pink-600/10 blur-[150px] pointer-events-none" />
+    <div className="min-h-screen w-full bg-[#05060d] text-white flex flex-col justify-start selection:bg-purple-500 selection:text-white relative overflow-x-hidden font-sans px-4 sm:px-6 lg:px-8 py-6">
+      <div className="max-w-7xl w-full mx-auto relative z-10 space-y-5">
+        {/* Clean Page Header */}
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link
+              to="/admin/dashboard"
+              aria-label="Back to Dashboard"
+              title="Back to Dashboard"
+              className="w-9 h-9 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-gray-300 hover:text-white transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">
+                  Hosts Directory
+                </h1>
+                <span className="px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.08] text-[11px] font-mono text-gray-300">
+                  {safeHosts.length}
+                </span>
+              </div>
+              <p className="text-xs text-gray-400 mt-0.5">
+                {availableCount + busyCount} online now · {availableCount} available · {suspendedCount} suspended
+              </p>
+            </div>
+          </div>
 
-      <div className="max-w-7xl w-full mx-auto relative z-10 space-y-6">
-        <div className="flex items-center justify-between gap-3">
-          <Link
-            to="/admin/dashboard"
-            className="flex items-center gap-2 text-sm font-semibold text-gray-300 hover:text-white transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4 text-pink-400" />
-            <span>Back to Dashboard</span>
-          </Link>
+          <div className="flex items-center gap-2.5 self-end sm:self-auto">
+            <button
+              type="button"
+              onClick={handleRefreshHosts}
+              disabled={isRefreshingHosts || isLoadingHosts}
+              className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-gray-300 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="Refresh host directory"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshingHosts ? "animate-spin text-purple-300" : ""}`}
+              />
+              <span>Refresh</span>
+            </button>
 
-          <Link
-            to="/admin/register-lady"
-            className="px-4 py-2.5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-bold text-xs sm:text-sm flex items-center gap-2 transition-all shadow-[0_2px_15px_rgba(37,99,235,0.4)] active:scale-95"
-          >
-            <UserPlus className="w-4 h-4 shrink-0" />
-            <span>Register New Host</span>
-          </Link>
-        </div>
+            <Link
+              to="/admin/register-lady"
+              className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors shadow-sm shadow-purple-950/50 active:scale-[0.98]"
+            >
+              <UserPlus className="w-4 h-4 shrink-0" />
+              <span>Register Host</span>
+            </Link>
+          </div>
+        </header>
 
+        {/* Feedback Notice */}
         {notice?.message && (
           <div
             role={notice.type === "error" ? "alert" : "status"}
             aria-live={notice.type === "error" ? "assertive" : "polite"}
-            className={`p-3.5 rounded-2xl text-xs sm:text-sm flex items-center justify-between gap-3 shadow-lg ${
+            className={`px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center justify-between gap-3 border ${
               notice.type === "error"
-                ? "bg-rose-950/85 border border-rose-500/40 text-rose-200 shadow-rose-950/50"
-                : "bg-cyan-950/80 border border-cyan-500/40 text-cyan-200 shadow-cyan-950/50"
+                ? "bg-rose-950/70 border-rose-500/35 text-rose-200"
+                : "bg-emerald-950/60 border-emerald-500/35 text-emerald-200"
             }`}
           >
             <div className="flex items-center gap-2">
               {notice.type === "error" ? (
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
               ) : (
-                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               )}
               <span>{notice.message}</span>
             </div>
@@ -774,514 +832,292 @@ export default function AdminLadiesList() {
                 }
               }}
               aria-label="Dismiss notification"
-              className={`text-xs font-bold cursor-pointer ${
-                notice.type === "error"
-                  ? "text-rose-300 hover:text-white"
-                  : "text-cyan-400 hover:text-white"
-              }`}
+              className="text-white/70 hover:text-white cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 py-1">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#090918] border border-[#232338] text-xs">
-            <Users className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-            <span className="text-gray-400 font-medium">Total Hosts:</span>
-            <span className="font-mono font-bold text-white text-sm">
-              {safeHosts.length}
-            </span>
-          </div>
+        {/* Unified Table Directory Card */}
+        <section className="rounded-2xl bg-[#0a0b16] border border-white/[0.08] overflow-hidden shadow-2xl shadow-black/40">
+          {/* Toolbar: Search + Status Filter Tabs */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.015] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-gray-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                placeholder="Search by name, phone, or language..."
+                value={searchTerm}
+                onChange={(event) => setSearchTerm(event.target.value)}
+                aria-label="Search hosts"
+                className="w-full bg-[#060710] border border-white/[0.09] focus:border-purple-500/70 rounded-xl pl-9 pr-14 py-2 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none transition-colors"
+              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[10px] font-mono text-gray-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                  Ctrl K
+                </kbd>
+              )}
+            </div>
 
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#081511] border border-emerald-500/30 text-xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
-            <span className="text-emerald-300 font-medium">Available:</span>
-            <span className="font-mono font-bold text-emerald-300 text-sm">
-              {availableCount}
-            </span>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#171108] border border-amber-500/30 text-xs">
-            <Smartphone className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span className="text-amber-300 font-medium">Line Busy:</span>
-            <span className="font-mono font-bold text-amber-300 text-sm">
-              {busyCount}
-            </span>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0f0f1c] border border-[#232338] text-xs">
-            <Moon className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-            <span className="text-gray-400 font-medium">Offline:</span>
-            <span className="font-mono font-bold text-gray-300 text-sm">
-              {offlineCount}
-            </span>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#1a0a12] border border-rose-500/35 text-xs">
-            <Ban className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-            <span className="text-rose-300 font-medium">Suspended:</span>
-            <span className="font-mono font-bold text-rose-300 text-sm">
-              {suspendedCount}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="relative flex-1 max-w-sm">
-            <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              placeholder="Search by name, phone, language..."
-              value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
-              aria-label="Search hosts"
-              className="w-full bg-[#0b0b17] border border-[#23233b] rounded-xl pl-9 pr-4 py-2.5 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
-            />
-          </div>
-
-          <div className="flex items-center justify-between lg:justify-end gap-3 flex-wrap">
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0">
               {[
                 {
                   value: "all",
-                  label: "All Hosts",
+                  label: "All",
                   count: safeHosts.length,
-                  active:
-                    "bg-purple-950/60 border-purple-500/40 text-purple-300",
-                  countStyle: "bg-purple-500/20 text-purple-300",
+                  active: "bg-white/10 border-white/20 text-white",
+                  dot: "bg-purple-400",
                 },
                 {
                   value: "available",
                   label: "Available",
                   count: availableCount,
-                  active:
-                    "bg-emerald-950/60 border-emerald-500/40 text-emerald-300",
-                  countStyle: "bg-emerald-500/20 text-emerald-300",
+                  active: "bg-emerald-500/15 border-emerald-500/35 text-emerald-300",
+                  dot: "bg-emerald-400",
                 },
                 {
                   value: "busy",
-                  label: "Line Busy",
+                  label: "Busy",
                   count: busyCount,
-                  active:
-                    "bg-amber-950/60 border-amber-500/40 text-amber-300",
-                  countStyle: "bg-amber-500/20 text-amber-300",
+                  active: "bg-amber-500/15 border-amber-500/35 text-amber-300",
+                  dot: "bg-amber-400",
                 },
                 {
                   value: "offline",
                   label: "Offline",
                   count: offlineCount,
-                  active: "bg-gray-800/60 border-white/20 text-gray-200",
-                  countStyle: "bg-white/10 text-gray-400",
+                  active: "bg-white/10 border-white/20 text-gray-200",
+                  dot: "bg-gray-500",
                 },
                 {
                   value: "suspended",
                   label: "Suspended",
                   count: suspendedCount,
-                  active: "bg-rose-950/60 border-rose-500/40 text-rose-300",
-                  countStyle: "bg-rose-500/20 text-rose-300",
+                  active: "bg-rose-500/15 border-rose-500/35 text-rose-300",
+                  dot: "bg-rose-400",
                 },
-              ].map((filter) => (
+              ].map((filter) => {
+                const isActive = statusFilter === filter.value;
+                return (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(10);
+                      setStatusFilter(filter.value);
+                    }}
+                    aria-pressed={isActive}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+                      isActive
+                        ? filter.active
+                        : "bg-transparent border-transparent text-gray-400 hover:text-white hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${filter.dot}`} />
+                    <span>{filter.label}</span>
+                    <span className="text-[11px] font-mono opacity-75">
+                      {filter.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Table Content / Loading / Empty State */}
+          {isLoadingHosts && safeHosts.length === 0 ? (
+            <div className="py-16 px-6 text-center text-gray-400 space-y-3">
+              <div className="w-7 h-7 mx-auto border-2 border-purple-500/25 border-t-purple-400 rounded-full animate-spin" />
+              <div className="text-xs sm:text-sm font-medium text-gray-300">
+                Loading host directory...
+              </div>
+            </div>
+          ) : filteredHosts.length === 0 ? (
+            <div className="py-16 px-6 text-center text-gray-400 space-y-3">
+              <div className="w-11 h-11 mx-auto rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-gray-500">
+                <Users className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-white">
+                  No hosts found
+                </div>
+                <p className="text-xs text-gray-500 max-w-sm mx-auto">
+                  {searchTerm.trim()
+                    ? `No hosts matched "${searchTerm.trim()}" with the current filter.`
+                    : statusFilter !== "all"
+                    ? "No hosts are currently in this status."
+                    : "No hosts have been registered yet."}
+                </p>
+              </div>
+              {hasActiveFilter && (
                 <button
-                  key={filter.value}
                   type="button"
                   onClick={() => {
-                    triggerHaptic(10);
-                    setStatusFilter(filter.value);
+                    setSearchTerm("");
+                    setStatusFilter("all");
                   }}
-                  aria-pressed={statusFilter === filter.value}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all border ${
-                    statusFilter === filter.value
-                      ? filter.active
-                      : "bg-[#0b0b17] border-[#23233b] text-gray-400 hover:text-white"
-                  }`}
+                  className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-purple-300 text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  <span>{filter.label}</span>
-                  <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${filter.countStyle}`}
-                  >
-                    {filter.count}
-                  </span>
+                  Reset Filters
                 </button>
-              ))}
+              )}
             </div>
-
-            <div className="flex items-center gap-1 bg-[#0b0b17] p-1 rounded-xl border border-[#23233b] shrink-0">
-              <button
-                type="button"
-                onClick={() => setViewMode("grid")}
-                aria-pressed={viewMode === "grid"}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                  viewMode === "grid"
-                    ? "bg-purple-600 text-white shadow-md shadow-purple-950/50"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                <Grid className="w-3.5 h-3.5" />
-                <span>Grid</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("table")}
-                aria-pressed={viewMode === "table"}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                  viewMode === "table"
-                    ? "bg-purple-600 text-white shadow-md shadow-purple-950/50"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Table</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {isLoadingHosts && safeHosts.length === 0 ? (
-          <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
-            <div className="w-8 h-8 mx-auto border-2 border-purple-500/30 border-t-purple-400 rounded-full animate-spin" />
-            <div className="text-sm font-semibold text-gray-300">
-              Loading host directory...
-            </div>
-          </div>
-        ) : filteredHosts.length === 0 ? (
-          <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
-            <Users className="w-10 h-10 mx-auto text-gray-600" />
-            <div className="text-base font-bold text-white">
-              No hosts found
-            </div>
-            <p className="text-xs text-gray-500 max-w-sm mx-auto">
-              {searchTerm.trim()
-                ? `No hosts matched your search query "${searchTerm.trim()}" or selected status filter.`
-                : statusFilter !== "all"
-                ? "No hosts matched the selected status filter."
-                : "No hosts have been registered yet."}
-            </p>
-            {(searchTerm.trim() || statusFilter !== "all") && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchTerm("");
-                  setStatusFilter("all");
-                }}
-                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-purple-300 text-xs font-semibold cursor-pointer"
-              >
-                Clear Filters
-              </button>
-            )}
-          </div>
-        ) : viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredHosts.map((host, index) => {
-              const status = getHostStatus(host);
-              const borderTheme =
-                CARD_BORDER_THEMES[index % CARD_BORDER_THEMES.length];
-              const languages = Array.isArray(host.languages)
-                ? host.languages
-                : [];
-
-              return (
-                <div
-                  key={host.id}
-                  className={`rounded-3xl bg-[#070714] border ${borderTheme} p-5 sm:p-6 relative flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5`}
-                >
-                  <div className="flex items-start gap-4">
-                    <div className="relative shrink-0">
-                      <div className="w-16 h-16 rounded-full p-0.5 bg-gradient-to-tr from-purple-500/40 via-transparent to-pink-500/40">
-                        <img
-                          src={resolveAvatarSrc(host.image || host.avatar)}
-                          onError={getAvatarFallback}
-                          alt={host.name || "Host"}
-                          className="w-full h-full rounded-full object-cover border border-white/10"
-                        />
-                      </div>
-                      <span
-                        className={`absolute bottom-0 right-0 w-4 h-4 rounded-full border-2 border-[#070714] ${
-                          status === "available"
-                            ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
-                            : status === "busy"
-                            ? "bg-amber-400 shadow-[0_0_8px_#fbbf24]"
-                            : status === "suspended"
-                            ? "bg-rose-500 shadow-[0_0_8px_#f43f5e]"
-                            : "bg-gray-500"
-                        }`}
-                        title={
-                          status === "available"
-                            ? "Available"
-                            : status === "busy"
-                            ? "Line Busy"
-                            : status === "suspended"
-                            ? "Suspended"
-                            : "Offline"
-                        }
-                      />
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-bold text-white text-base truncate">
-                          {host.name || "Unnamed Host"}
-                        </h3>
-                        {host.age != null && (
-                          <span className="text-gray-400 text-sm font-medium">
-                            {host.age}
-                          </span>
-                        )}
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#201035] border border-purple-500/30 text-purple-300 uppercase tracking-wider">
-                          {host.serviceType || "BOTH"}
-                        </span>
-                      </div>
-
-                      <div className="mt-1 flex items-center gap-1.5">
-                        <span
-                          className={`text-xs font-semibold ${
-                            status === "available"
-                              ? "text-emerald-400"
-                              : status === "busy"
-                              ? "text-amber-400"
-                              : status === "suspended"
-                              ? "text-rose-400"
-                              : "text-gray-400"
-                          }`}
-                        >
-                          {status === "available"
-                            ? "Available"
-                            : status === "busy"
-                            ? "Line Busy"
-                            : status === "suspended"
-                            ? "Suspended"
-                            : "Offline"}
-                        </span>
-                      </div>
-
-                      <div className="mt-1.5 flex items-center gap-2.5 text-xs text-white font-mono flex-wrap">
-                        <div className="flex items-center gap-1.5">
-                          <PhoneCall className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                          <span>{formatIndianPhone(host.phone)}</span>
-                        </div>
-                        <div className="flex items-center gap-1 text-[11px] text-amber-300 font-mono bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-md">
-                          <KeyRound className="w-3 h-3 text-amber-400 shrink-0" />
-                          <span>PIN protected</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs text-gray-400">Languages:</span>
-                    {languages.length > 0 ? (
-                      languages.map((language, languageIndex) => (
-                        <span
-                          key={`${language}-${languageIndex}`}
-                          className="px-2.5 py-0.5 rounded-lg bg-[#121222] border border-[#232338] text-gray-300 text-xs"
-                        >
-                          {language}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-xs text-gray-500">
-                        Not specified
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/5">
-                    <div>
-                      <span className="text-[11px] text-gray-400 block font-medium">
-                        Wallet Balance
-                      </span>
-                      <span className="font-mono font-bold text-emerald-400 text-base">
-                        {formatCurrency(host.walletBalance)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[11px] text-gray-400 block font-medium">
-                        Total Earned
-                      </span>
-                      <span className="font-mono font-bold text-purple-400 text-base">
-                        {formatCurrency(getTotalEarned(host))}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={togglingOnlineId === host.id}
-                      onClick={() => handleToggleOnline(host)}
-                      className={`py-1.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                        isHostOnline(host)
-                          ? "border border-amber-500/30 bg-amber-950/20 hover:bg-amber-950/40 text-amber-400"
-                          : "border border-emerald-500/30 bg-emerald-950/20 hover:bg-emerald-950/40 text-emerald-400"
-                      }`}
-                      title="Toggle availability"
-                    >
-                      <Power className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isHostOnline(host) ? "Offline" : "Online"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic(10);
-                        playAdminStepSound();
-                        setSelectedHistoryHostId(host.id);
-                      }}
-                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
-                      title="View Shift & Call History"
-                    >
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      <span>History</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(host)}
-                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                      title="Edit Profile"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Edit</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic(12);
-                        setSuspendingHost(host);
-                      }}
-                      className={`py-1.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                        status === "suspended"
-                          ? "border-emerald-500/35 bg-emerald-950/25 hover:bg-emerald-950/40 text-emerald-300"
-                          : "border-orange-500/30 bg-orange-950/20 hover:bg-orange-950/40 text-orange-300"
-                      }`}
-                      title={status === "suspended" ? "Unsuspend Host" : "Suspend Host"}
-                    >
-                      {status === "suspended" ? (
-                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <Ban className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span>{status === "suspended" ? "Unsuspend" : "Suspend"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic(15);
-                        setDeletingHost(host);
-                      }}
-                      className="py-1.5 px-3 rounded-xl border border-white/10 bg-[#121222] hover:bg-rose-950/30 hover:border-rose-500/30 text-gray-300 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                      title="Remove Host"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="rounded-3xl bg-[#070714] border border-[#232338] overflow-hidden shadow-xl">
+          ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-[#0b0b17] border-b border-[#23233b] text-gray-400 font-semibold uppercase tracking-wider text-[11px]">
-                  <tr>
-                    <th className="py-3.5 px-4">Provider</th>
-                    <th className="py-3.5 px-4">Languages</th>
-                    <th className="py-3.5 px-4">Service Type</th>
-                    <th className="py-3.5 px-4">Live Status</th>
-                    <th className="py-3.5 px-4">Wallet Balance</th>
-                    <th className="py-3.5 px-4">Total Earned</th>
-                    <th className="py-3.5 px-4 text-right">Quick Actions</th>
+              <table className="w-full text-left border-collapse min-w-[820px]">
+                <thead>
+                  <tr className="bg-[#0d0e1c] border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                    <th className="py-3 px-4 sm:px-5">Host</th>
+                    <th className="py-3 px-4">Languages</th>
+                    <th className="py-3 px-4">Service</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Wallet</th>
+                    <th className="py-3 px-4 text-right">Total Earned</th>
+                    <th className="py-3 px-4 sm:px-5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1e1e32]">
+                <tbody className="divide-y divide-white/[0.05] text-xs">
                   {filteredHosts.map((host) => {
+                    const status = getHostStatus(host);
+                    const isSuspended = status === "suspended";
                     const languages = Array.isArray(host.languages)
                       ? host.languages
                       : [];
+                    const visibleLanguages = languages.slice(0, 3);
+                    const extraLanguageCount = Math.max(0, languages.length - 3);
 
                     return (
                       <tr
                         key={host.id}
-                        className="hover:bg-white/[0.02] transition-colors"
+                        className={`transition-colors hover:bg-white/[0.025] ${
+                          isSuspended ? "bg-rose-950/[0.08]" : ""
+                        }`}
                       >
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-3">
-                            <img
-                              src={resolveAvatarSrc(host.image || host.avatar)}
-                              onError={getAvatarFallback}
-                              alt={host.name || "Host"}
-                              className="w-10 h-10 rounded-full object-cover border border-white/10 shrink-0"
-                            />
-                            <div>
-                              <div className="font-bold text-white text-sm">
-                                {host.name || "Unnamed Host"}
+                        {/* Host Identity */}
+                        <td className="py-3.5 px-4 sm:px-5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="relative shrink-0">
+                              <img
+                                src={resolveAvatarSrc(host.image || host.avatar)}
+                                onError={getAvatarFallback}
+                                alt={host.name || "Host"}
+                                className={`w-9 h-9 rounded-full object-cover border border-white/10 ${
+                                  isSuspended ? "opacity-60 grayscale-[35%]" : ""
+                                }`}
+                              />
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#0a0b16] ${
+                                  status === "available"
+                                    ? "bg-emerald-400"
+                                    : status === "busy"
+                                    ? "bg-amber-400"
+                                    : status === "suspended"
+                                    ? "bg-rose-500"
+                                    : "bg-gray-500"
+                                }`}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`font-semibold text-sm truncate ${
+                                    isSuspended ? "text-gray-300" : "text-white"
+                                  }`}
+                                >
+                                  {host.name || "Unnamed Host"}
+                                </span>
+                                {host.age != null && (
+                                  <span className="text-[11px] text-gray-500 font-medium shrink-0">
+                                    · {host.age}
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[11px] text-gray-400 font-mono">
+                              <div className="text-[11px] text-gray-400 font-mono mt-0.5">
                                 {formatIndianPhone(host.phone)}
                               </div>
                             </div>
                           </div>
                         </td>
 
+                        {/* Languages */}
                         <td className="py-3.5 px-4">
-                          <div className="flex flex-wrap gap-1 max-w-[180px]">
-                            {languages.length ? (
-                              languages.map((language, index) => (
-                                <span
-                                  key={`${language}-${index}`}
-                                  className="px-2 py-0.5 rounded bg-[#121222] border border-[#232338] text-[10px] text-gray-300"
-                                >
-                                  {language}
-                                </span>
-                              ))
+                          <div
+                            className="flex flex-wrap items-center gap-1 max-w-[200px]"
+                            title={languages.length ? languages.join(", ") : undefined}
+                          >
+                            {visibleLanguages.length > 0 ? (
+                              <>
+                                {visibleLanguages.map((language, index) => (
+                                  <span
+                                    key={`${language}-${index}`}
+                                    className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[11px] text-gray-300"
+                                  >
+                                    {language}
+                                  </span>
+                                ))}
+                                {extraLanguageCount > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-mono text-gray-400">
+                                    +{extraLanguageCount}
+                                  </span>
+                                )}
+                              </>
                             ) : (
-                              <span className="text-gray-500">
-                                Not specified
-                              </span>
+                              <span className="text-gray-500">—</span>
                             )}
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4">
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#201035] border border-purple-500/30 text-purple-300 uppercase tracking-wider">
-                            {host.serviceType || "BOTH"}
+                        {/* Service Type */}
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-purple-500/10 border border-purple-500/20 text-[11px] font-medium text-purple-200">
+                            {formatServiceType(host.serviceType)}
                           </span>
                         </td>
 
+                        {/* Live Status */}
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           {renderStatus(host)}
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono font-bold text-emerald-400">
+                        {/* Wallet Balance */}
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-semibold text-[13px] text-emerald-400">
                           {formatCurrency(host.walletBalance)}
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono font-bold text-purple-400">
+                        {/* Total Earned */}
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-medium text-[13px] text-gray-200">
                           {formatCurrency(getTotalEarned(host))}
                         </td>
 
-                        <td className="py-3.5 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                        {/* Quick Actions */}
+                        <td className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              disabled={togglingOnlineId === host.id}
+                              disabled={togglingOnlineId === host.id || isSuspended}
                               onClick={() => handleToggleOnline(host)}
-                              className={`p-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                              className={`p-1.5 rounded-lg border transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
                                 isHostOnline(host)
-                                  ? "bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30"
-                                  : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
+                                  ? "bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/25"
+                                  : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/25"
                               }`}
-                              title="Toggle Online"
+                              title={isHostOnline(host) ? "Set Offline" : "Set Online"}
                               aria-label={`Set ${host.name || "host"} ${
                                 isHostOnline(host) ? "offline" : "online"
                               }`}
                             >
-                              <Power className="w-4 h-4" />
+                              <Power className="w-3.5 h-3.5" />
                             </button>
 
                             <button
@@ -1291,22 +1127,27 @@ export default function AdminLadiesList() {
                                 playAdminStepSound();
                                 setSelectedHistoryHostId(host.id);
                               }}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white border border-white/10 transition-colors"
+                              className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-gray-300 hover:text-white border border-white/[0.08] transition-colors cursor-pointer"
                               title="Shift & Call History"
                               aria-label={`View ${host.name || "host"} history`}
                             >
-                              <Clock className="w-4 h-4" />
+                              <Clock className="w-3.5 h-3.5" />
                             </button>
 
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(host)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-gray-300 hover:text-white border border-white/10 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-gray-300 hover:text-white border border-white/[0.08] transition-colors cursor-pointer"
                               title="Edit Host"
                               aria-label={`Edit ${host.name || "host"}`}
                             >
-                              <Edit3 className="w-4 h-4" />
+                              <Edit3 className="w-3.5 h-3.5" />
                             </button>
+
+                            <span
+                              className="w-px h-4 bg-white/10 mx-1"
+                              aria-hidden="true"
+                            />
 
                             <button
                               type="button"
@@ -1315,23 +1156,21 @@ export default function AdminLadiesList() {
                                 setSuspendingHost(host);
                               }}
                               className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                                getHostStatus(host) === "suspended"
-                                  ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35"
-                                  : "bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border-orange-500/30"
+                                isSuspended
+                                  ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                                  : "bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border-orange-500/25"
                               }`}
                               title={
-                                getHostStatus(host) === "suspended"
-                                  ? "Unsuspend Host"
-                                  : "Suspend Host"
+                                isSuspended ? "Unsuspend Host" : "Suspend Host"
                               }
                               aria-label={`${
-                                getHostStatus(host) === "suspended" ? "Unsuspend" : "Suspend"
+                                isSuspended ? "Unsuspend" : "Suspend"
                               } ${host.name || "host"}`}
                             >
-                              {getHostStatus(host) === "suspended" ? (
-                                <ShieldCheck className="w-4 h-4" />
+                              {isSuspended ? (
+                                <ShieldCheck className="w-3.5 h-3.5" />
                               ) : (
-                                <Ban className="w-4 h-4" />
+                                <Ban className="w-3.5 h-3.5" />
                               )}
                             </button>
 
@@ -1341,11 +1180,11 @@ export default function AdminLadiesList() {
                                 triggerHaptic(15);
                                 setDeletingHost(host);
                               }}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-rose-950/30 text-gray-300 hover:text-rose-400 border border-white/10 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/15 hover:border-rose-500/30 text-gray-400 hover:text-rose-300 border border-white/[0.08] transition-colors cursor-pointer"
                               title="Delete Host"
                               aria-label={`Delete ${host.name || "host"}`}
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
@@ -1355,8 +1194,54 @@ export default function AdminLadiesList() {
                 </tbody>
               </table>
             </div>
-          </div>
-        )}
+          )}
+
+          {/* Clean Footer Summary Bar */}
+          {!isLoadingHosts && filteredHosts.length > 0 && (
+            <div className="px-4 sm:px-5 py-3 border-t border-white/[0.07] bg-white/[0.015] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-gray-400">
+              <div className="flex items-center gap-3">
+                <span>
+                  Showing{" "}
+                  <span className="font-mono font-semibold text-white">
+                    {filteredHosts.length}
+                  </span>{" "}
+                  of{" "}
+                  <span className="font-mono font-semibold text-gray-200">
+                    {safeHosts.length}
+                  </span>{" "}
+                  hosts
+                </span>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm("");
+                      setStatusFilter("all");
+                    }}
+                    className="text-purple-300 hover:text-purple-200 font-medium underline underline-offset-2 cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                <span>
+                  Wallet:{" "}
+                  <span className="text-emerald-400 font-semibold">
+                    {formatCurrency(filteredWalletTotal)}
+                  </span>
+                </span>
+                <span>
+                  Earned:{" "}
+                  <span className="text-gray-200 font-semibold">
+                    {formatCurrency(filteredEarnedTotal)}
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
 
       {selectedHistoryHost && (

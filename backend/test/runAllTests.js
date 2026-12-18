@@ -9579,7 +9579,7 @@ async function runSuite() {
           tokenVersion: 0,
         });
 
-        const enableMinRes24 = await reqHttp24("/api/admin/platform-settings", {
+        const enableMinRes24 = await reqHttp24("/api/admin/settings", {
           method: "PUT",
           headers: { Authorization: `Bearer ${adminToken24}` },
           body: { payoutMinEnabled: true, payoutMinAmount: 300 },
@@ -9588,7 +9588,7 @@ async function runSuite() {
           enableMinRes24.status === 200 &&
             enableMinRes24.json?.settings?.payoutMinEnabled === true &&
             enableMinRes24.json?.settings?.payoutMinAmount === 300,
-          "Admin PUT /api/admin/platform-settings enables Host Minimum Cash limit (₹300)"
+          "Admin PUT /api/admin/settings enables Host Minimum Cash limit (₹300)"
         );
 
         const belowMinRes = await reqHttp24("/api/host/payout/withdraw-all", {
@@ -9605,7 +9605,7 @@ async function runSuite() {
         );
 
         // (b) When Admin disables/removes the minimum limit, Host A (₹250) can withdraw any earned amount immediately
-        const disableMinRes24 = await reqHttp24("/api/admin/platform-settings", {
+        const disableMinRes24 = await reqHttp24("/api/admin/settings", {
           method: "PUT",
           headers: { Authorization: `Bearer ${adminToken24}` },
           body: { payoutMinEnabled: false, payoutMinAmount: null },
@@ -9614,7 +9614,7 @@ async function runSuite() {
           disableMinRes24.status === 200 &&
             disableMinRes24.json?.settings?.payoutMinEnabled === false &&
             disableMinRes24.json?.settings?.payoutMinAmount === 1,
-          "Admin PUT /api/admin/platform-settings removes Minimum Cash limit (payoutMinEnabled=false)"
+          "Admin PUT /api/admin/settings removes Minimum Cash limit (payoutMinEnabled=false)"
         );
 
         global.fetch = origFetch24;
