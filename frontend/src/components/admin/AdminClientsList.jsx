@@ -4,16 +4,12 @@ import { Link } from "react-router-dom";
 import {
   ArrowLeft,
   Users,
-  User,
   Search,
   Coins,
   Ban,
   CheckCircle2,
   X,
-  Grid,
-  List,
   Mail,
-  Phone,
   Video,
   PhoneCall,
   Clock,
@@ -29,6 +25,7 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
 } from "lucide-react";
 import { useRoseSparkeStore } from "../../context/RoseSparkeStore";
 import adminApi from "../../services/adminApi";
@@ -108,9 +105,9 @@ export default function AdminClientsList() {
     hasMore: false,
   });
   const [serverStats, setServerStats] = useState(null);
-  const [viewMode, setViewMode] = useState("grid");
   const [notice, setNotice] = useState(null);
   const [isLoadingClients, setIsLoadingClients] = useState(true);
+  const [isRefreshingClients, setIsRefreshingClients] = useState(false);
 
   const [adjustingClientId, setAdjustingClientId] = useState(null);
   const [coinInput, setCoinInput] = useState("500");
@@ -132,9 +129,27 @@ export default function AdminClientsList() {
   const [userIdError, setUserIdError] = useState("");
   const [copiedField, setCopiedField] = useState("");
 
+  const searchInputRef = useRef(null);
   const noticeTimerRef = useRef(null);
   const copiedTimerRef = useRef(null);
   const fetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k"
+      ) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -608,7 +623,7 @@ export default function AdminClientsList() {
   const processedClients = useMemo(() => {
     const clientList = Array.isArray(serverClients) ? serverClients : EMPTY_CLIENTS;
 
-    return clientList.map((client, index) => {
+    return clientList.map((client) => {
       const rawId =
         typeof client?.id === "string" ? client.id : "";
       const userCode =
@@ -658,10 +673,6 @@ export default function AdminClientsList() {
         totalCalls: Number(client?.totalCalls) || 0,
         totalSpentCoins,
         joinedDateFormatted,
-        borderTheme:
-          index % 2 === 0
-            ? "border-teal-500/35 shadow-[0_0_25px_rgba(20,184,166,0.15)]"
-            : "border-purple-500/35 shadow-[0_0_25px_rgba(168,85,247,0.15)]",
       };
     });
   }, [serverClients]);
@@ -729,61 +740,97 @@ export default function AdminClientsList() {
     setHistoryClientId(null);
   };
 
+  const handleRefreshClients = async () => {
+    if (isRefreshingClients) return;
+    triggerHaptic(10);
+    setIsRefreshingClients(true);
+    try {
+      await fetchClientsPage();
+    } finally {
+      setIsRefreshingClients(false);
+    }
+  };
+
+  const hasActiveFilter = Boolean(searchTerm.trim() || statusFilter !== "all");
+
   return (
-    <div className="min-h-screen w-full bg-[#030308] text-white flex flex-col justify-start selection:bg-teal-500 selection:text-white relative overflow-x-hidden font-sans p-4 sm:p-8">
-      <div className="fixed top-[-10%] left-[-10%] w-[500px] h-[500px] rounded-full bg-teal-600/10 blur-[150px] pointer-events-none" />
-      <div className="fixed bottom-[-10%] right-[-10%] w-[500px] h-[500px] rounded-full bg-blue-600/10 blur-[150px] pointer-events-none" />
+    <div className="min-h-screen w-full bg-[#05060d] text-white flex flex-col justify-start selection:bg-teal-500 selection:text-white relative overflow-x-hidden font-sans px-4 sm:px-6 lg:px-8 py-6">
+      <div className="max-w-7xl w-full mx-auto relative z-10 space-y-5">
+        {/* Clean Page Header */}
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link
+              to="/admin/dashboard"
+              aria-label="Back to Dashboard"
+              title="Back to Dashboard"
+              className="w-9 h-9 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] flex items-center justify-center text-gray-300 hover:text-white transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">
+                  Clients Directory
+                </h1>
+                <span className="px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.08] text-[11px] font-mono text-gray-300">
+                  {formatNumber(totalClientsCount)}
+                </span>
+              </div>
+              <p className="text-xs text-gray-400 mt-0.5">
+                {formatNumber(activeClientsCount)} active · {formatNumber(frozenClientsCount)} frozen · {formatNumber(bannedClientsCount)} banned · {formatNumber(totalLifetimePurchasedSum)} coins purchased
+              </p>
+            </div>
+          </div>
 
-      <div className="max-w-7xl w-full mx-auto relative z-10 space-y-6">
-        <div className="flex items-center justify-between gap-3">
-          <Link
-            to="/admin/dashboard"
-            className="flex items-center gap-2 text-sm font-semibold text-gray-300 hover:text-white transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4 text-pink-400" />
-            <span>Back to Dashboard</span>
-          </Link>
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={handleRefreshClients}
+              disabled={isRefreshingClients || isLoadingClients}
+              className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-gray-300 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="Refresh clients list"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshingClients ? "animate-spin text-teal-300" : ""}`}
+              />
+              <span>Refresh</span>
+            </button>
 
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
             <button
               type="button"
               onClick={() => handleOpenUserIdSection()}
-              className="px-4 py-1.5 rounded-full border border-violet-500/40 bg-violet-950/30 hover:bg-violet-950/50 text-violet-200 text-xs font-bold flex items-center gap-2 transition-all shadow-sm cursor-pointer"
+              className="px-3.5 py-2 rounded-xl border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+              <KeyRound className="w-3.5 h-3.5 text-violet-300" />
               <span>User ID Lookup</span>
             </button>
 
             <Link
               to="/admin/reports"
-              className="px-4 py-1.5 rounded-full border border-pink-500/40 bg-pink-950/20 hover:bg-pink-950/40 text-pink-300 text-xs font-bold flex items-center gap-2 transition-all shadow-sm"
+              className="px-3.5 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
-              <Flag className="w-3.5 h-3.5 text-pink-400" />
+              <Flag className="w-3.5 h-3.5 text-rose-300" />
               <span>Abuse Reports</span>
             </Link>
-
-            <div className="px-4 py-1.5 rounded-full border border-teal-500/40 bg-teal-950/20 text-teal-300 text-xs font-bold flex items-center gap-2">
-              <Users className="w-3.5 h-3.5 text-teal-400" />
-              <span>Clients &amp; Callers Registry</span>
-            </div>
           </div>
-        </div>
+        </header>
 
+        {/* Feedback Notice */}
         {notice?.message && (
           <div
             role={notice.type === "error" ? "alert" : "status"}
             aria-live={notice.type === "error" ? "assertive" : "polite"}
-            className={`p-3.5 rounded-2xl text-xs sm:text-sm flex items-center justify-between gap-3 shadow-lg ${
+            className={`px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center justify-between gap-3 border ${
               notice.type === "error"
-                ? "bg-rose-950/85 border border-rose-500/40 text-rose-200 shadow-rose-950/50"
-                : "bg-cyan-950/80 border border-cyan-500/40 text-cyan-200 shadow-cyan-950/50"
+                ? "bg-rose-950/70 border-rose-500/35 text-rose-200"
+                : "bg-emerald-950/60 border-emerald-500/35 text-emerald-200"
             }`}
           >
             <div className="flex items-center gap-2">
               {notice.type === "error" ? (
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
               ) : (
-                <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               )}
               <span>{notice.message}</span>
             </div>
@@ -792,550 +839,325 @@ export default function AdminClientsList() {
               type="button"
               onClick={closeNotice}
               aria-label="Dismiss notification"
-              className={`text-xs font-bold cursor-pointer ${
-                notice.type === "error"
-                  ? "text-rose-300 hover:text-white"
-                  : "text-cyan-400 hover:text-white"
-              }`}
+              className="text-white/70 hover:text-white cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 py-1">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#090918] border border-[#202035] text-xs">
-            <User className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-            <span className="text-gray-400 font-medium">Total Clients:</span>
-            <span className="font-mono font-bold text-white text-sm">
-              {totalClientsCount}
-            </span>
-          </div>
+        {/* Unified Table Directory Card */}
+        <section className="rounded-2xl bg-[#0a0b16] border border-white/[0.08] overflow-hidden shadow-2xl shadow-black/40">
+          {/* Toolbar: Search + Status Filter Tabs */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.015] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-gray-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                placeholder="Search by nickname or User ID (RSU-...)..."
+                value={searchTerm}
+                onChange={(event) => setSearchTerm(event.target.value)}
+                aria-label="Search clients"
+                className="w-full bg-[#060710] border border-white/[0.09] focus:border-teal-500/70 rounded-xl pl-9 pr-14 py-2 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none transition-colors"
+              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[10px] font-mono text-gray-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                  Ctrl K
+                </kbd>
+              )}
+            </div>
 
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#061510] border border-emerald-500/30 text-xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
-            <span className="text-emerald-300 font-medium">Active:</span>
-            <span className="font-mono font-bold text-emerald-300 text-sm">
-              {activeClientsCount}
-            </span>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#071620] border border-cyan-500/30 text-xs">
-            <Snowflake className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="text-cyan-300 font-medium">Frozen:</span>
-            <span className="font-mono font-bold text-cyan-300 text-sm">
-              {frozenClientsCount}
-            </span>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#180a12] border border-pink-500/30 text-xs">
-            <Ban className="w-3.5 h-3.5 text-pink-400" />
-            <span className="text-pink-300 font-medium">Banned:</span>
-            <span className="font-mono font-bold text-rose-400 text-sm">
-              {bannedClientsCount}
-            </span>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#06121c] border border-cyan-500/30 text-xs">
-            <Coins className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="text-cyan-300 font-medium">Total Purchased:</span>
-            <span className="font-mono font-bold text-cyan-300 text-sm">
-              {formatNumber(totalLifetimePurchasedSum)}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="relative flex-1 max-w-sm">
-            <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-
-            <input
-              type="search"
-              placeholder="Search clients by nickname or User ID (RSU-...)..."
-              value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
-              aria-label="Search clients"
-              className="w-full bg-[#0b0b17] border border-[#23233b] rounded-xl pl-9 pr-4 py-2.5 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-teal-500 transition-colors"
-            />
-          </div>
-
-          <div className="flex items-center justify-between lg:justify-end gap-3 flex-wrap">
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0">
               {[
                 {
                   value: "all",
-                  label: "All Clients",
+                  label: "All",
                   count: totalClientsCount,
-                  activeClass:
-                    "bg-teal-950/60 border-teal-500/40 text-teal-300",
-                  countClass: "bg-teal-500/20 text-teal-300",
+                  active: "bg-white/10 border-white/20 text-white",
+                  dot: "bg-teal-400",
                 },
                 {
                   value: "active",
                   label: "Active",
                   count: activeClientsCount,
-                  activeClass:
-                    "bg-emerald-950/60 border-emerald-500/40 text-emerald-300",
-                  countClass: "bg-emerald-500/20 text-emerald-300",
+                  active: "bg-emerald-500/15 border-emerald-500/35 text-emerald-300",
+                  dot: "bg-emerald-400",
                 },
                 {
                   value: "frozen",
                   label: "Frozen",
                   count: frozenClientsCount,
-                  activeClass:
-                    "bg-cyan-950/60 border-cyan-500/40 text-cyan-300",
-                  countClass: "bg-cyan-500/20 text-cyan-300",
+                  active: "bg-cyan-500/15 border-cyan-500/35 text-cyan-300",
+                  dot: "bg-cyan-400",
                 },
                 {
                   value: "banned",
                   label: "Banned",
                   count: bannedClientsCount,
-                  activeClass:
-                    "bg-pink-950/60 border-pink-500/40 text-pink-300",
-                  countClass: "bg-pink-500/20 text-pink-300",
+                  active: "bg-rose-500/15 border-rose-500/35 text-rose-300",
+                  dot: "bg-rose-400",
                 },
-              ].map((filter) => (
-                <button
-                  key={filter.value}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic(10);
-                    setStatusFilter(filter.value);
-                    setPage(1);
-                  }}
-                  aria-pressed={statusFilter === filter.value}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                    statusFilter === filter.value
-                      ? `${filter.activeClass} border shadow-sm`
-                      : "bg-[#0b0b17] border border-[#23233b] text-gray-400 hover:text-white"
-                  }`}
-                >
-                  <span>{filter.label}</span>
-                  <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${filter.countClass}`}
+              ].map((filter) => {
+                const isActive = statusFilter === filter.value;
+                return (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(10);
+                      setStatusFilter(filter.value);
+                      setPage(1);
+                    }}
+                    aria-pressed={isActive}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 cursor-pointer ${
+                      isActive
+                        ? filter.active
+                        : "bg-transparent border-transparent text-gray-400 hover:text-white hover:bg-white/[0.04]"
+                    }`}
                   >
-                    {filter.count}
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1 bg-[#0b0b17] p-1 rounded-xl border border-[#23233b] shrink-0">
-              <button
-                type="button"
-                onClick={() => setViewMode("grid")}
-                aria-label="Grid view"
-                aria-pressed={viewMode === "grid"}
-                className={`p-1.5 px-2.5 rounded-lg transition-all ${
-                  viewMode === "grid"
-                    ? "bg-teal-950/80 border border-teal-500/40 text-teal-300 shadow-sm"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                <Grid className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setViewMode("table")}
-                aria-label="Table view"
-                aria-pressed={viewMode === "table"}
-                className={`p-1.5 px-2.5 rounded-lg transition-all ${
-                  viewMode === "table"
-                    ? "bg-teal-950/80 border border-teal-500/40 text-teal-300 shadow-sm"
-                    : "text-gray-400 hover:text-white"
-                }`}
-              >
-                <List className="w-4 h-4" />
-              </button>
+                    <span className={`w-1.5 h-1.5 rounded-full ${filter.dot}`} />
+                    <span>{filter.label}</span>
+                    <span className="text-[11px] font-mono opacity-75">
+                      {formatNumber(filter.count)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
-        </div>
 
-        {isLoadingClients && processedClients.length === 0 ? (
-          <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
-            <div className="w-8 h-8 mx-auto border-2 border-teal-500/30 border-t-teal-400 rounded-full animate-spin" />
-            <div className="text-sm font-semibold text-gray-300">
-              Loading client accounts...
+          {/* Table Content / Loading / Empty State */}
+          {isLoadingClients && processedClients.length === 0 ? (
+            <div className="py-16 px-6 text-center text-gray-400 space-y-3">
+              <div className="w-7 h-7 mx-auto border-2 border-teal-500/25 border-t-teal-400 rounded-full animate-spin" />
+              <div className="text-xs sm:text-sm font-medium text-gray-300">
+                Loading client accounts...
+              </div>
             </div>
-          </div>
-        ) : filteredClients.length === 0 ? (
-          <div className="p-12 text-center rounded-3xl bg-[#090918] border border-[#232338] text-gray-400 space-y-3">
-            <Users className="w-10 h-10 mx-auto text-gray-600" />
-
-            <div className="text-base font-bold text-white">
-              No clients found
-            </div>
-
-            <p className="text-xs text-gray-500 max-w-sm mx-auto">
-              {searchTerm.trim()
-                ? `No clients matched your search query "${searchTerm.trim()}" or selected status filter.`
-                : statusFilter !== "all"
-                ? "No clients matched the selected status filter."
-                : "No client accounts have been registered yet."}
-            </p>
-
-            {(searchTerm.trim() || statusFilter !== "all") && (
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-teal-300 text-xs font-semibold cursor-pointer"
-              >
-                Clear Filters
-              </button>
-            )}
-          </div>
-        ) : viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredClients.map((client) => {
-              const isBanned = Boolean(client.isBanned);
-
-              return (
-                <div
-                  key={client.id || client.displayId}
-                  className={`rounded-3xl bg-[#070714] border ${client.borderTheme} p-5 sm:p-6 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5`}
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="relative shrink-0">
-                      <ClientAvatar
-                        name={client.nickname}
-                        sizeClass="w-14 h-14"
-                        borderClass="border-2 border-teal-500/40 shadow-sm"
-                        textClass="text-lg"
-                      />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <h3 className="font-bold text-white text-base truncate">
-                          {client.nickname}
-                        </h3>
-
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 shrink-0 ${
-                            isBanned
-                              ? "bg-[#240712] text-rose-400 border-rose-500/30"
-                              : client.isWalletFrozen
-                              ? "bg-[#071b24] text-cyan-300 border-cyan-500/30"
-                              : "bg-[#072412] text-emerald-400 border-emerald-500/30"
-                          }`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              isBanned
-                                ? "bg-rose-400"
-                                : client.isWalletFrozen
-                                ? "bg-cyan-400"
-                                : "bg-emerald-400"
-                            }`}
-                          />
-                          {isBanned
-                            ? "Banned"
-                            : client.isWalletFrozen
-                            ? "Frozen"
-                            : "Active"}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenUserIdSection(client)}
-                        title="Open User ID section (audit-logged email lookup)"
-                        className="text-teal-400 hover:text-teal-300 text-xs font-mono font-semibold mt-0.5 inline-flex items-center gap-1 underline decoration-teal-500/40 underline-offset-2 cursor-pointer"
-                      >
-                        <KeyRound className="w-3 h-3 shrink-0" />
-                        <span>ID: {client.displayId}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="space-y-3">
-                      <div>
-                        <div className="flex items-center gap-1.5 text-gray-400 font-medium">
-                          <KeyRound className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                          <span>User ID Section</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenUserIdSection(client)}
-                          className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-950/40 hover:bg-violet-900/50 border border-violet-500/30 text-[11px] font-semibold text-violet-200 transition-colors cursor-pointer"
-                        >
-                          <ShieldCheck className="w-3 h-3 text-violet-400 shrink-0" />
-                          <span>Inspect User ID</span>
-                        </button>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-1.5 text-gray-400 font-medium">
-                          <Phone className="w-3.5 h-3.5 shrink-0" />
-                          <span>Phone</span>
-                        </div>
-                        <div className="font-mono text-gray-300 mt-0.5">
-                          {client.phone}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div>
-                        <div className="flex items-center gap-1.5 text-gray-400 font-medium">
-                          <Coins className="w-3.5 h-3.5 text-teal-400" />
-                          <span>Coin Balance</span>
-                        </div>
-                        <div className="font-mono font-bold text-teal-400 text-lg mt-0.5">
-                          {formatNumber(client.coinBalance)}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-gray-400 font-medium">
-                          Total Purchased Coins
-                        </div>
-                        <div className="font-mono font-bold text-teal-400 text-lg mt-0.5">
-                          {formatNumber(client.totalPurchasedCoins)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/5">
-                    <div>
-                      <span className="text-xs text-gray-400 font-medium block">
-                        Total Calls
-                      </span>
-                      <span className="font-bold text-white text-base mt-0.5 block font-mono">
-                        {formatNumber(client.totalCalls)}
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-xs text-gray-400 font-medium block">
-                        Total Spent
-                      </span>
-                      <span className="font-bold text-gray-200 text-base mt-0.5 block font-mono">
-                        {formatNumber(client.totalSpentCoins)} coins
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 text-xs text-gray-400 font-mono">
-                    <Calendar className="w-3.5 h-3.5 shrink-0" />
-                    <span>Joined: {client.joinedDateFormatted}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-1 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenCoinModal(client)}
-                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-amber-500/40 text-gray-200 hover:text-amber-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <Coins className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Coins</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleOpenHistory(client)}
-                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-teal-500/40 text-gray-200 hover:text-teal-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <Clock className="w-3.5 h-3.5 text-teal-400" />
-                      <span>History</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={Boolean(client.id) && busyActionClientId === client.id}
-                      onClick={() => requestToggleFreeze(client)}
-                      className={`py-1.5 px-3 rounded-xl bg-[#121222] border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer ${
-                        client.isWalletFrozen
-                          ? "border-emerald-500/30 text-emerald-300 hover:border-emerald-400"
-                          : "border-white/10 hover:border-cyan-500/40 text-gray-200 hover:text-cyan-300"
-                      }`}
-                    >
-                      {client.isWalletFrozen ? (
-                        <Unlock className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Snowflake className="w-3.5 h-3.5 text-cyan-400" />
-                      )}
-                      <span>{client.isWalletFrozen ? "Unfreeze" : "Freeze"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={Boolean(client.id) && togglingBanId === client.id}
-                      onClick={() => requestToggleBan(client)}
-                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-rose-500/40 text-gray-200 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <Ban className="w-3.5 h-3.5 text-rose-400" />
-                      <span>{isBanned ? "Unban" : "Ban"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={Boolean(client.id) && busyActionClientId === client.id}
-                      onClick={() => requestDeleteClient(client)}
-                      className="py-1.5 px-3 rounded-xl bg-[#121222] border border-white/10 hover:border-red-500/50 text-gray-300 hover:text-red-400 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                      title="Delete Client Account"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-red-400" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
+          ) : filteredClients.length === 0 ? (
+            <div className="py-16 px-6 text-center text-gray-400 space-y-3">
+              <div className="w-11 h-11 mx-auto rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-gray-500">
+                <Users className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-white">
+                  No clients found
                 </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="rounded-3xl bg-[#070714] border border-[#232338] overflow-hidden shadow-xl">
+                <p className="text-xs text-gray-500 max-w-sm mx-auto">
+                  {searchTerm.trim()
+                    ? `No clients matched "${searchTerm.trim()}" with the current filter.`
+                    : statusFilter !== "all"
+                    ? "No clients are currently in this status."
+                    : "No client accounts have been registered yet."}
+                </p>
+              </div>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-teal-300 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-[#0b0b17] border-b border-[#23233b] text-gray-400 font-semibold uppercase tracking-wider text-[11px]">
-                  <tr>
-                    <th className="py-3.5 px-4">Client User</th>
-                    <th className="py-3.5 px-4">User ID / Phone</th>
-                    <th className="py-3.5 px-4">Coin Balance</th>
-                    <th className="py-3.5 px-4">Total Purchased Coins</th>
-                    <th className="py-3.5 px-4">Total Calls &amp; Spent</th>
-                    <th className="py-3.5 px-4">Member Since</th>
-                    <th className="py-3.5 px-4">Status</th>
-                    <th className="py-3.5 px-4 text-right">Quick Actions</th>
+              <table className="w-full text-left border-collapse min-w-[900px]">
+                <thead>
+                  <tr className="bg-[#0d0e1c] border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                    <th className="py-3 px-4 sm:px-5">Client</th>
+                    <th className="py-3 px-4">Contact</th>
+                    <th className="py-3 px-4 text-right">Coins</th>
+                    <th className="py-3 px-4 text-right">Purchased</th>
+                    <th className="py-3 px-4 text-right">Activity</th>
+                    <th className="py-3 px-4">Joined</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 sm:px-5 text-right">Actions</th>
                   </tr>
                 </thead>
 
-                <tbody className="divide-y divide-[#1e1e32]">
+                <tbody className="divide-y divide-white/[0.05] text-xs">
                   {filteredClients.map((client) => {
                     const isBanned = Boolean(client.isBanned);
+                    const isFrozen = Boolean(client.isWalletFrozen);
 
                     return (
                       <tr
                         key={client.id || client.displayId}
-                        className="hover:bg-white/[0.02] transition-colors"
+                        className={`transition-colors hover:bg-white/[0.025] ${
+                          isBanned ? "bg-rose-950/[0.08]" : ""
+                        }`}
                       >
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-3">
-                            <ClientAvatar
-                              name={client.nickname}
-                              sizeClass="w-10 h-10"
-                              borderClass="border border-white/10"
-                              textClass="text-sm"
-                            />
+                        {/* Client Identity */}
+                        <td className="py-3.5 px-4 sm:px-5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="relative shrink-0">
+                              <ClientAvatar
+                                name={client.nickname}
+                                sizeClass="w-9 h-9"
+                                borderClass={`border border-white/10 ${
+                                  isBanned ? "opacity-60 grayscale-[35%]" : ""
+                                }`}
+                                textClass="text-xs"
+                              />
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#0a0b16] ${
+                                  isBanned
+                                    ? "bg-rose-500"
+                                    : isFrozen
+                                    ? "bg-cyan-400"
+                                    : "bg-emerald-400"
+                                }`}
+                              />
+                            </div>
 
-                            <div>
-                              <div className="font-bold text-white text-sm">
+                            <div className="min-w-0">
+                              <div
+                                className={`font-semibold text-sm truncate ${
+                                  isBanned ? "text-gray-300" : "text-white"
+                                }`}
+                              >
                                 {client.nickname}
                               </div>
                               <button
                                 type="button"
                                 onClick={() => handleOpenUserIdSection(client)}
-                                title="Open User ID section (audit-logged email lookup)"
-                                className="text-[11px] text-teal-400 hover:text-teal-300 font-mono font-semibold inline-flex items-center gap-1 underline decoration-teal-500/40 underline-offset-2 cursor-pointer"
+                                title="Inspect User ID & audit-logged email"
+                                className="text-[11px] text-teal-400 hover:text-teal-300 font-mono inline-flex items-center gap-1 mt-0.5 cursor-pointer transition-colors"
                               >
-                                <KeyRound className="w-3 h-3 shrink-0" />
-                                <span>ID: {client.displayId}</span>
+                                <KeyRound className="w-3 h-3 shrink-0 opacity-80" />
+                                <span>{client.displayId}</span>
                               </button>
                             </div>
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono text-gray-300">
+                        {/* Contact / Identity Lookup */}
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="text-xs font-mono text-gray-300">
+                            {client.rawPhone ? client.phone : "—"}
+                          </div>
                           <button
                             type="button"
                             onClick={() => handleOpenUserIdSection(client)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-violet-950/40 hover:bg-violet-900/50 border border-violet-500/30 text-[11px] font-sans font-semibold text-violet-200 transition-colors cursor-pointer"
+                            className="text-[11px] text-violet-300 hover:text-violet-200 font-medium inline-flex items-center gap-1 mt-0.5 transition-colors cursor-pointer"
                           >
-                            <KeyRound className="w-3 h-3 text-violet-400" />
-                            <span>Inspect User ID</span>
+                            <Mail className="w-3 h-3 shrink-0 opacity-80" />
+                            <span>Inspect email</span>
                           </button>
-                          <div className="text-gray-500 text-[11px] mt-1">
-                            {client.phone}
-                          </div>
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono font-bold text-teal-400 text-sm">
+                        {/* Coin Balance */}
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-semibold text-[13px] text-teal-400">
                           {formatNumber(client.coinBalance)}
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono font-bold text-teal-300 text-sm">
+                        {/* Total Purchased Coins */}
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums font-medium text-[13px] text-gray-200">
                           {formatNumber(client.totalPurchasedCoins)}
                         </td>
 
-                        <td className="py-3.5 px-4 text-gray-300 font-mono">
-                          <div>{formatNumber(client.totalCalls)} calls</div>
-                          <div className="text-[11px] text-gray-500">
-                            {formatNumber(client.totalSpentCoins)} coins
+                        {/* Calls & Spent */}
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono tabular-nums">
+                          <div className="text-gray-200 font-medium">
+                            {formatNumber(client.totalCalls)}{" "}
+                            <span className="text-gray-500 font-sans text-[11px]">
+                              {client.totalCalls === 1 ? "call" : "calls"}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-gray-500 mt-0.5">
+                            {formatNumber(client.totalSpentCoins)} spent
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono text-gray-400 whitespace-nowrap">
+                        {/* Joined Date */}
+                        <td className="py-3.5 px-4 font-mono text-[11px] text-gray-400 whitespace-nowrap">
                           {client.joinedDateFormatted}
                         </td>
 
+                        {/* Status */}
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <span
-                            className={`px-2.5 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 ${
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                               isBanned
-                                ? "bg-[#240712] text-rose-400 border-rose-500/30"
-                                : client.isWalletFrozen
-                                ? "bg-[#071b24] text-cyan-300 border-cyan-500/30"
-                                : "bg-[#072412] text-emerald-400 border-emerald-500/30"
+                                ? "bg-rose-500/10 text-rose-300 border-rose-500/30"
+                                : isFrozen
+                                ? "bg-cyan-500/10 text-cyan-300 border-cyan-500/25"
+                                : "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
                             }`}
                           >
                             <span
                               className={`w-1.5 h-1.5 rounded-full ${
                                 isBanned
                                   ? "bg-rose-400"
-                                  : client.isWalletFrozen
+                                  : isFrozen
                                   ? "bg-cyan-400"
                                   : "bg-emerald-400"
                               }`}
                             />
                             {isBanned
                               ? "Banned"
-                              : client.isWalletFrozen
+                              : isFrozen
                               ? "Frozen"
                               : "Active"}
                           </span>
                         </td>
 
-                        <td className="py-3.5 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                        {/* Actions */}
+                        <td className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               onClick={() => handleOpenCoinModal(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-amber-400 border border-white/10 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/25 transition-colors cursor-pointer"
                               title="Adjust Coins"
                               aria-label={`Adjust coins for ${client.nickname}`}
                             >
-                              <Coins className="w-4 h-4" />
+                              <Coins className="w-3.5 h-3.5" />
                             </button>
 
                             <button
                               type="button"
                               onClick={() => handleOpenHistory(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-white/10 text-teal-400 border border-white/10 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-gray-300 hover:text-white border border-white/[0.08] transition-colors cursor-pointer"
                               title="Activity History"
                               aria-label={`View history for ${client.nickname}`}
                             >
-                              <Clock className="w-4 h-4" />
+                              <Clock className="w-3.5 h-3.5" />
                             </button>
+
+                            <span
+                              className="w-px h-4 bg-white/10 mx-1"
+                              aria-hidden="true"
+                            />
 
                             <button
                               type="button"
                               disabled={Boolean(client.id) && busyActionClientId === client.id}
                               onClick={() => requestToggleFreeze(client)}
-                              className={`p-1.5 rounded-lg bg-[#121222] border border-white/10 transition-colors disabled:opacity-50 cursor-pointer ${
-                                client.isWalletFrozen
-                                  ? "hover:bg-emerald-950/30 text-emerald-400"
-                                  : "hover:bg-cyan-950/30 text-cyan-400"
+                              className={`p-1.5 rounded-lg border transition-colors disabled:opacity-40 cursor-pointer ${
+                                isFrozen
+                                  ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                                  : "bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border-cyan-500/25"
                               }`}
-                              title={client.isWalletFrozen ? "Unfreeze Wallet" : "Freeze Wallet"}
-                              aria-label={`${client.isWalletFrozen ? "Unfreeze" : "Freeze"} wallet for ${client.nickname}`}
+                              title={isFrozen ? "Unfreeze Wallet" : "Freeze Wallet"}
+                              aria-label={`${isFrozen ? "Unfreeze" : "Freeze"} wallet for ${client.nickname}`}
                             >
-                              {client.isWalletFrozen ? (
-                                <Unlock className="w-4 h-4" />
+                              {isFrozen ? (
+                                <Unlock className="w-3.5 h-3.5" />
                               ) : (
-                                <Snowflake className="w-4 h-4" />
+                                <Snowflake className="w-3.5 h-3.5" />
                               )}
                             </button>
 
@@ -1343,22 +1165,30 @@ export default function AdminClientsList() {
                               type="button"
                               disabled={Boolean(client.id) && togglingBanId === client.id}
                               onClick={() => requestToggleBan(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-rose-950/30 text-rose-400 border border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                              title={isBanned ? "Unban" : "Ban"}
+                              className={`p-1.5 rounded-lg border transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+                                isBanned
+                                  ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                                  : "bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border-orange-500/25"
+                              }`}
+                              title={isBanned ? "Unban Client" : "Ban Client"}
                               aria-label={`${isBanned ? "Unban" : "Ban"} ${client.nickname}`}
                             >
-                              <Ban className="w-4 h-4" />
+                              {isBanned ? (
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                              ) : (
+                                <Ban className="w-3.5 h-3.5" />
+                              )}
                             </button>
 
                             <button
                               type="button"
                               disabled={Boolean(client.id) && busyActionClientId === client.id}
                               onClick={() => requestDeleteClient(client)}
-                              className="p-1.5 rounded-lg bg-[#121222] hover:bg-red-950/40 text-red-400 border border-white/10 transition-colors disabled:opacity-50 cursor-pointer"
+                              className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/15 hover:border-rose-500/30 text-gray-400 hover:text-rose-300 border border-white/[0.08] transition-colors disabled:opacity-40 cursor-pointer"
                               title="Delete Client"
                               aria-label={`Delete ${client.nickname}`}
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
@@ -1368,36 +1198,69 @@ export default function AdminClientsList() {
                 </tbody>
               </table>
             </div>
-          </div>
-        )}
+          )}
 
-        {pagination.totalPages > 1 && (
-          <div className="p-4 rounded-2xl bg-[#090918] border border-[#232338] flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-gray-300">
-            <span>
-              Page {pagination.page} of {pagination.totalPages} ({pagination.total.toLocaleString()} matching clients)
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1 || isLoadingClients}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Previous</span>
-              </button>
-              <button
-                type="button"
-                disabled={!pagination.hasMore || isLoadingClients}
-                onClick={() => setPage((p) => p + 1)}
-                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-              >
-                <span>Next</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+          {/* Unified Footer Summary & Pagination Bar */}
+          {!isLoadingClients && filteredClients.length > 0 && (
+            <div className="px-4 sm:px-5 py-3 border-t border-white/[0.07] bg-white/[0.015] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-gray-400">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span>
+                  Showing{" "}
+                  <span className="font-mono font-semibold text-white">
+                    {filteredClients.length}
+                  </span>{" "}
+                  of{" "}
+                  <span className="font-mono font-semibold text-gray-200">
+                    {formatNumber(pagination.total || totalClientsCount)}
+                  </span>{" "}
+                  clients
+                </span>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="text-teal-300 hover:text-teal-200 font-medium underline underline-offset-2 cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+
+              {pagination.totalPages > 1 ? (
+                <div className="flex items-center gap-2 font-mono">
+                  <span className="text-gray-400 mr-1">
+                    Page {pagination.page} / {pagination.totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={page <= 1 || isLoadingClients}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-gray-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Prev</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pagination.hasMore || isLoadingClients}
+                    onClick={() => setPage((p) => p + 1)}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-gray-200 inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="font-mono tabular-nums text-gray-400">
+                  Total Purchased:{" "}
+                  <span className="text-teal-400 font-semibold">
+                    {formatNumber(totalLifetimePurchasedSum)} coins
+                  </span>
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          )}
+        </section>
       </div>
 
       {adjustingClient && (
