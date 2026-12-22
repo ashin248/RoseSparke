@@ -1400,7 +1400,7 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
               }
             ).catch((upErr) => console.warn("[Heartbeat Mongo Update Error]:", upErr.message));
 
-            if (active.billedSeconds % 5 === 0) {
+            if (active.billedSeconds % 3 === 0) {
               io.to("admin").emit("admin:income-updated", {
                 type: "call_tick",
                 callId: normalizedCallId,
@@ -1451,6 +1451,13 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
 
   io.on("connection", (socket) => {
     connectedSockets.set(socket.id, socket);
+
+    // Immediately join verified admin sockets to the "admin" room so live call & payout
+    // updates stream right away without waiting for a separate register event.
+    const initialAuth = getSocketAuth(socket);
+    if (initialAuth.authenticated && initialAuth.role === "admin") {
+      socket.join("admin");
+    }
 
     // Register user presence (identity strictly locked to DB-verified JWT)
     socket.on("register", async (userData) => {

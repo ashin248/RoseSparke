@@ -383,6 +383,7 @@ export default function AdminIncomePage() {
   const availableBalance = Number(incomeData?.adminWithdrawableINR ?? 0);
   const withdrawnEarnings = Number(incomeData?.totalAdminWithdrawnINR ?? 0);
   const totalEarnings = Number(incomeData?.totalAdminEarnedINR ?? 0);
+  const periodAdminEarnings = Number(incomeData?.ownerTotalIncome ?? 0);
   const hostEarnings = Number(incomeData?.hostTotalIncome ?? 0);
   const userInvest = Number(
     incomeData?.clientDepositGross ?? incomeData?.clientDepositIncome ?? 0
@@ -910,11 +911,22 @@ export default function AdminIncomePage() {
               </div>
 
               {/* Sub-box 2: Total Earnings */}
-              <div className="rounded-xl bg-[#040911] border border-white/[0.08] p-3.5 flex flex-col justify-start">
-                <span className="text-xs text-gray-400 block">Total Earnings</span>
-                <span className="text-xl font-black text-white font-mono tabular-nums tracking-tight mt-1 block">
-                  {loading && !incomeData ? "—" : formatINR(totalEarnings)}
-                </span>
+              <div className="rounded-xl bg-[#040911] border border-white/[0.08] p-3.5 flex flex-col justify-between gap-3">
+                <div>
+                  <span className="text-xs text-gray-400 block">Total Earnings</span>
+                  <span className="text-xl font-black text-white font-mono tabular-nums tracking-tight mt-1 block">
+                    {loading && !incomeData ? "—" : formatINR(totalEarnings)}
+                  </span>
+                </div>
+
+                <div className="border-t border-white/[0.08] pt-3">
+                  <span className="text-[11px] text-gray-400 block">
+                    {filterPeriodLabel} Calls
+                  </span>
+                  <span className="text-sm font-bold text-cyan-300 font-mono tabular-nums mt-0.5 block">
+                    {loading && !incomeData ? "—" : formatINR(periodAdminEarnings)}
+                  </span>
+                </div>
               </div>
             </div>
           </div>

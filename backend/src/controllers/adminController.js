@@ -671,6 +671,7 @@ export const getIncome = async (req, res, next) => {
 
     const liveCallActivityFilter = {
       $or: [
+        { settledAt: createdAtFilter },
         { startTime: createdAtFilter },
         { startTime: null, createdAt: createdAtFilter },
       ],
