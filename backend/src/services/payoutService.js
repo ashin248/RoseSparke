@@ -20,6 +20,7 @@ import { round2 } from "../config/pricing.js";
 import {
   getHostPayoutMinConfig,
   getPayoutDailyAutoLimit,
+  getCashfreePayoutDefaultMode,
   estimateCashfreePayoutFeeINR,
   computeMaxAdminWithdrawableAfterFee,
   maskBankAccount,
@@ -50,6 +51,71 @@ import {
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const NOT_FOUND_REFUND_GRACE_MS = 5 * 60 * 1000;
+
+const isCashfreeFundSourceError = (statusCode = "", reason = "") => {
+  const code = String(statusCode || "").trim().toUpperCase();
+  const msg = String(reason || "").trim().toLowerCase();
+  return (
+    code === "ERROR_SELECTING_FUND_SOURCE" ||
+    code === "INVALID_PAYMENT_INSTRUMENT" ||
+    code.includes("FUND_SOURCE") ||
+    msg.includes("selecting fund source") ||
+    msg.includes("account configuration")
+  );
+};
+
+const formatCashfreeRejectionReason = (statusCode = "", rawReason = "") => {
+  const cleanReason = String(rawReason || "").trim();
+  if (isCashfreeFundSourceError(statusCode, cleanReason)) {
+    const codeTag = String(statusCode || "ERROR_SELECTING_FUND_SOURCE").trim();
+    return `Payout gateway account fund source is not configured or inactive for this transfer mode (${codeTag}). Amount has been safely refunded to wallet — Admin must verify Fund Sources in Cashfree Payouts Dashboard.`;
+  }
+  return cleanReason;
+};
+
+async function recordFundSourceAlertIfNeeded({
+  payout,
+  statusCode = null,
+  reason = "",
+  source = "Cashfree Payouts",
+  io = null,
+} = {}) {
+  if (!payout || !isCashfreeFundSourceError(statusCode, reason)) return;
+  const formattedMsg = formatCashfreeRejectionReason(statusCode, reason);
+  await setPayoutLiquidityAlert({
+    active: true,
+    message: `Cashfree Payouts Fund Source Error on ₹${payout.amount} ${payout.recipientType} payout (${payout.payoutId}): ${formattedMsg}`,
+    payoutId: payout.payoutId,
+    amountINR: payout.amount,
+  }).catch(() => {});
+
+  io?.to("admin")?.emit("payout:liquidity-alert", {
+    active: true,
+    payoutId: payout.payoutId,
+    recipientType: payout.recipientType,
+    amount: payout.amount,
+    code: String(statusCode || "ERROR_SELECTING_FUND_SOURCE"),
+    message: formattedMsg,
+    timestamp: new Date().toISOString(),
+  });
+
+  await AuditLog.create({
+    userId: String(payout.hostId || payout.adminId || "system"),
+    userRole: payout.recipientType === "admin" ? "admin" : "host",
+    action: "PAYOUT_FUNDSOURCE_CONFIG_ERROR",
+    ipAddress: "unknown",
+    userAgent: source,
+    details: {
+      payoutId: payout.payoutId,
+      transferId: payout.transferId,
+      recipientType: payout.recipientType,
+      transferMode: payout.transferMode || null,
+      amount: payout.amount,
+      gatewayStatusCode: statusCode || null,
+      reason: formattedMsg,
+    },
+  }).catch(() => {});
+}
 
 const getMaxSinglePayoutINR = () => {
   const raw = Number(process.env.PAYOUT_MAX_SINGLE_AMOUNT_INR);
@@ -909,6 +975,7 @@ export async function dispatchCashfreeTransfer({
       beneficiary_details: {
         beneficiary_id: registeredBeneficiaryId,
       },
+      ...(cfConfig.fundsourceId ? { fundsource_id: cfConfig.fundsourceId } : {}),
       ...(rawDestination.remarks
         ? { transfer_remarks: String(rawDestination.remarks).slice(0, 70) }
         : {}),
@@ -962,9 +1029,21 @@ export async function dispatchCashfreeTransfer({
     }
 
     if (gwStatus === "FAILED" || gwStatus === "REJECTED" || gwStatus === "REVERSED") {
+      const formattedReason =
+        formatCashfreeRejectionReason(
+          statusCode,
+          cfResp?.status_description || cfResp?.message || `Cashfree transfer ${gwStatus}`
+        ) || `Cashfree transfer ${gwStatus}`;
+      await recordFundSourceAlertIfNeeded({
+        payout,
+        statusCode,
+        reason: formattedReason,
+        source: "Cashfree Payouts Transfer",
+        io,
+      });
       const refundRes = await refundPayoutAtomically(payout._id, {
         terminalStatus: gwStatus.toLowerCase(),
-        reason: cfResp?.status_description || cfResp?.message || `Cashfree transfer ${gwStatus}`,
+        reason: formattedReason,
         gatewayStatus: gwStatus,
         gatewayStatusCode: statusCode,
         io,
@@ -2328,8 +2407,16 @@ export async function initiateHostWithdrawAll({ host, io = null, req = null } = 
     };
   }
 
-  // Always default to UPI when linked; use IMPS directly only if no UPI is saved
-  const primaryMethod = hasValidUpi ? "upi" : "bank";
+  // Use configured default transfer mode (UPI by default, or IMPS if CASHFREE_PAYOUT_DEFAULT_MODE=imps)
+  const preferredDefaultMode = getCashfreePayoutDefaultMode();
+  const primaryMethod =
+    preferredDefaultMode === "imps"
+      ? hasValidBank
+        ? "bank"
+        : "upi"
+      : hasValidUpi
+      ? "upi"
+      : "bank";
   const primaryRes = await initiateHostWithdrawal({
     host: freshHost,
     amount: fullWithdrawableAmt,
@@ -2424,9 +2511,45 @@ export async function initiateHostWithdrawAll({ host, io = null, req = null } = 
 export async function initiateAdminWithdrawal({
   amount,
   adminIdentity = "admin",
+  idempotencyKey = null,
   io = null,
   req = null,
 }) {
+  const rawIdempotencyKey =
+    typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+  const cleanIdempotencyKey =
+    rawIdempotencyKey.length >= 8 && rawIdempotencyKey.length <= 128
+      ? rawIdempotencyKey
+      : "";
+
+  if (cleanIdempotencyKey) {
+    const existingIdempotent = await Payout.findOne({
+      recipientType: "admin",
+      idempotencyKey: cleanIdempotencyKey,
+    }).lean();
+    if (existingIdempotent) {
+      const currentLedger = await getMainLedger();
+      const replayStatus = String(existingIdempotent.status || "").toLowerCase();
+      const isFailure = ["failed", "rejected", "reversed"].includes(replayStatus);
+      return {
+        statusCode: isFailure ? 502 : 200,
+        body: {
+          success: !isFailure,
+          idempotentReplay: true,
+          message:
+            replayStatus === "completed"
+              ? `₹${existingIdempotent.amount} already transferred.`
+              : replayStatus === "processing"
+              ? `₹${existingIdempotent.amount} Admin transfer is already processing.`
+              : existingIdempotent.failureReason ||
+                `Previous withdrawal request (${existingIdempotent.payoutId}) failed.`,
+          payout: existingIdempotent,
+          adminWithdrawableINR: computeAdminWithdrawableINR(currentLedger),
+        },
+      };
+    }
+  }
+
   const minAmount = 1;
   const parsedAmt = parseStrictPayoutAmount(amount, minAmount);
   if (!parsedAmt.valid) {
@@ -2509,6 +2632,7 @@ export async function initiateAdminWithdrawal({
   try {
     payout = await Payout.create({
       payoutId,
+      ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
       recipientType: "admin",
       hostId: null,
       adminId: String(adminIdentity),
@@ -2528,6 +2652,32 @@ export async function initiateAdminWithdrawal({
   } catch (createErr) {
     const refundedLedger = await refundAdminWithdrawalINR(withdrawAmt, estimatedFee);
     if (createErr?.code === 11000) {
+      if (cleanIdempotencyKey) {
+        const existingIdempotent = await Payout.findOne({
+          recipientType: "admin",
+          idempotencyKey: cleanIdempotencyKey,
+        }).lean();
+        if (existingIdempotent) {
+          const replayStatus = String(existingIdempotent.status || "").toLowerCase();
+          const isFailure = ["failed", "rejected", "reversed"].includes(replayStatus);
+          return {
+            statusCode: isFailure ? 502 : 200,
+            body: {
+              success: !isFailure,
+              idempotentReplay: true,
+              message:
+                replayStatus === "completed"
+                  ? `₹${existingIdempotent.amount} already transferred.`
+                  : replayStatus === "processing"
+                  ? `₹${existingIdempotent.amount} Admin transfer is already processing.`
+                  : existingIdempotent.failureReason ||
+                    `Previous withdrawal request (${existingIdempotent.payoutId}) failed.`,
+              payout: existingIdempotent,
+              adminWithdrawableINR: computeAdminWithdrawableINR(refundedLedger),
+            },
+          };
+        }
+      }
       return {
         statusCode: 409,
         body: {
@@ -2602,6 +2752,13 @@ export async function initiateAdminWithdrawal({
         adminWithdrawableINR: latestWithdrawable,
       },
     };
+  }
+
+  if (transferResult.ok && transferResult.payout?.status === "processing") {
+    emitPayoutUpdated(io, transferResult.payout, {
+      refunded: false,
+      adminWithdrawableINR: latestWithdrawable,
+    });
   }
 
   return {
@@ -3358,9 +3515,21 @@ export async function processCashfreePayoutWebhook({
         ? "rejected"
         : "failed";
 
+    const formattedReason =
+      formatCashfreeRejectionReason(statusCode, reason) ||
+      `Webhook event: ${eventType || gwStatus}`;
+
+    await recordFundSourceAlertIfNeeded({
+      payout,
+      statusCode,
+      reason: formattedReason,
+      source: "Cashfree Payout Webhook",
+      io,
+    });
+
     const res = await refundPayoutAtomically(payout._id, {
       terminalStatus,
-      reason,
+      reason: formattedReason,
       gatewayStatus: gwStatus || terminalStatus.toUpperCase(),
       gatewayStatusCode: statusCode,
       io,
@@ -3549,12 +3718,25 @@ export async function syncSinglePayoutStatusWithCashfree(
 
   if (gwStatus === "FAILED" || gwStatus === "REJECTED" || gwStatus === "REVERSED") {
     const terminalStatus = gwStatus.toLowerCase();
+    const formattedReason =
+      formatCashfreeRejectionReason(
+        statusCode,
+        cfResp?.status_description ||
+          cfResp?.message ||
+          `Cashfree status poll returned ${gwStatus}`
+      ) || `Cashfree status poll returned ${gwStatus}`;
+
+    await recordFundSourceAlertIfNeeded({
+      payout,
+      statusCode,
+      reason: formattedReason,
+      source: "Cashfree Payout Status Sync",
+      io,
+    });
+
     const res = await refundPayoutAtomically(payout._id, {
       terminalStatus,
-      reason:
-        cfResp?.status_description ||
-        cfResp?.message ||
-        `Cashfree status poll returned ${gwStatus}`,
+      reason: formattedReason,
       gatewayStatus: gwStatus,
       gatewayStatusCode: statusCode,
       io,

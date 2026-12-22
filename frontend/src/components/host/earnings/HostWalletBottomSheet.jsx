@@ -6,7 +6,7 @@
  * - State B (Linked): Hero balance, compact verified bank card, and 1-tap full-balance withdrawal
  */
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   X,
@@ -20,6 +20,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { triggerHaptic } from "../../../utils/haptics";
+import { useMobileFrameContainer } from "../../common/MobileFrame";
 
 function formatInrWhole(value) {
   const num = Math.floor(Math.max(0, Number(value) || 0));
@@ -49,6 +50,7 @@ export function HostWalletBottomSheet({
   isOpen,
   onClose,
   activeHost,
+  activePayoutRequest = null,
   payoutMinEnabled = false,
   payoutMinAmount = 1,
   // Linking (Reverse Penny Drop)
@@ -68,6 +70,9 @@ export function HostWalletBottomSheet({
   onWithdrawAll,
   onClearFeedback,
 }) {
+  const [dismissedPayoutNoticeId, setDismissedPayoutNoticeId] = useState("");
+  const mobileFrameContainer = useMobileFrameContainer();
+
   useEffect(() => {
     if (!isOpen) return undefined;
 
@@ -96,7 +101,47 @@ export function HostWalletBottomSheet({
   const rawBalance = Number(activeHost?.walletBalance ?? activeHost?.earningsPending ?? 0);
   const balance = Number.isFinite(rawBalance) && rawBalance > 0 ? rawBalance : 0;
   const withdrawableWhole = Math.floor(balance);
-  const canWithdraw = withdrawableWhole >= minWithdraw && !isWithdrawing;
+  const latestPayoutStatus = String(activePayoutRequest?.status || "").toLowerCase();
+  const hasProcessingPayout = latestPayoutStatus === "processing";
+  const isRecentRefundedFailure =
+    ["failed", "rejected", "reversed"].includes(latestPayoutStatus) &&
+    Boolean(activePayoutRequest?.payoutId) &&
+    dismissedPayoutNoticeId !== activePayoutRequest.payoutId &&
+    (!activePayoutRequest?.createdAt ||
+      Date.now() - new Date(activePayoutRequest.createdAt).getTime() <= 24 * 60 * 60 * 1000);
+  const persistedPayoutNotice =
+    !withdrawFeedback && activePayoutRequest
+      ? hasProcessingPayout
+        ? {
+            status: "processing",
+            amount: activePayoutRequest.amount,
+            utr: activePayoutRequest.utr || null,
+            message: "Transfer in flight with Cashfree — updating automatically...",
+          }
+        : latestPayoutStatus === "pending"
+        ? {
+            status: "pending",
+            amount: activePayoutRequest.amount,
+            message:
+              activePayoutRequest.reviewReason ||
+              "Your withdrawal is queued for Admin review.",
+          }
+        : isRecentRefundedFailure
+        ? {
+            status: "failed",
+            amount: activePayoutRequest.amount,
+            dismissId: activePayoutRequest.payoutId,
+            message:
+              activePayoutRequest.gatewayStatusCode === "ERROR_SELECTING_FUND_SOURCE" ||
+              /fund source|account configuration/i.test(String(activePayoutRequest.failureReason || ""))
+                ? `Last ₹${formatInrWhole(activePayoutRequest.amount)} transfer was rejected by the payout gateway (fund source not configured) and safely refunded to your wallet. Please contact Admin.`
+                : activePayoutRequest.failureReason ||
+                  `Last ₹${formatInrWhole(activePayoutRequest.amount)} transfer could not be completed and was safely refunded to your wallet.`,
+          }
+        : null
+      : null;
+  const displayedFeedback = withdrawFeedback || persistedPayoutNotice;
+  const canWithdraw = withdrawableWhole >= minWithdraw && !isWithdrawing && !hasProcessingPayout;
 
   const holderName = String(
     activeHost?.accountHolderName || activeHost?.bankAccountName || activeHost?.name || "Verified Account"
@@ -147,7 +192,7 @@ export function HostWalletBottomSheet({
 
   const sheetContent = (
     <div
-      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-md font-sans text-white animate-fade-in sm:p-4"
+      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/75 backdrop-blur-md font-sans text-white animate-fade-in"
       role="presentation"
       onClick={handleBackdropClick}
     >
@@ -156,7 +201,7 @@ export function HostWalletBottomSheet({
         aria-modal="true"
         aria-labelledby="host-wallet-sheet-title"
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full sm:max-w-[390px] max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-[30px] sm:rounded-[28px] bg-gradient-to-b from-[#13142b] via-[#0c0d1f] to-[#080916] border-t sm:border border-white/15 px-5 pt-3 pb-[max(1.75rem,env(safe-area-inset-bottom,0px))] sm:p-6 shadow-[0_-20px_60px_rgba(0,0,0,0.92)] animate-sheet-up"
+        className="relative w-full max-h-[88%] overflow-y-auto overscroll-contain rounded-t-[30px] bg-gradient-to-b from-[#13142b] via-[#0c0d1f] to-[#080916] border-t border-white/15 px-5 pt-3 pb-[max(1.75rem,env(safe-area-inset-bottom,0px))] shadow-[0_-20px_60px_rgba(0,0,0,0.92)] animate-sheet-up"
       >
         {/* Subtle Top Ambient Accent */}
         <div
@@ -165,7 +210,7 @@ export function HostWalletBottomSheet({
         />
 
         {/* Mobile Grab Handle */}
-        <div className="w-11 h-1.5 rounded-full bg-white/20 mx-auto mb-3.5 sm:hidden" />
+        <div className="w-11 h-1.5 rounded-full bg-white/20 mx-auto mb-3.5" />
 
         {/* Sheet Header */}
         <div className="flex items-center justify-between gap-3 mb-5">
@@ -377,51 +422,64 @@ export function HostWalletBottomSheet({
               </button>
             </div>
 
-            {/* Instant Status Feedback */}
-            {withdrawFeedback && (
+            {/* Instant Status Feedback (Live or Persisted Latest Transfer) */}
+            {displayedFeedback && (
               <div
                 role="status"
-                className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2.5 ${
-                  withdrawFeedback.status === "completed"
+                className={`p-3.5 rounded-2xl border text-xs flex items-start justify-between gap-2.5 ${
+                  displayedFeedback.status === "completed"
                     ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
-                    : withdrawFeedback.status === "processing"
+                    : displayedFeedback.status === "processing"
                     ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-200"
-                    : withdrawFeedback.status === "pending"
+                    : displayedFeedback.status === "pending"
                     ? "bg-amber-500/15 border-amber-500/35 text-amber-200"
                     : "bg-rose-500/10 border-rose-500/35 text-rose-200"
                 }`}
               >
-                {withdrawFeedback.status === "completed" ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                ) : withdrawFeedback.status === "processing" ? (
-                  <span className="w-4 h-4 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin shrink-0 mt-0.5" />
-                ) : withdrawFeedback.status === "pending" ? (
-                  <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                )}
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {displayedFeedback.status === "completed" ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : displayedFeedback.status === "processing" ? (
+                    <span className="w-4 h-4 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin shrink-0 mt-0.5" />
+                  ) : displayedFeedback.status === "pending" ? (
+                    <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  )}
 
-                <div className="min-w-0 space-y-0.5">
-                  <p className="font-bold">
-                    {withdrawFeedback.status === "completed"
-                      ? `₹${formatInrWhole(withdrawFeedback.amount)} Credited!`
-                      : withdrawFeedback.status === "processing"
-                      ? `Processing ₹${formatInrWhole(withdrawFeedback.amount)}...`
-                      : withdrawFeedback.status === "pending"
-                      ? "Queued for Review"
-                      : "Transfer Failed"}
-                  </p>
-                  {withdrawFeedback.message && (
-                    <p className="text-[11px] opacity-85 leading-snug">
-                      {withdrawFeedback.message}
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-bold">
+                      {displayedFeedback.status === "completed"
+                        ? `₹${formatInrWhole(displayedFeedback.amount)} Credited!`
+                        : displayedFeedback.status === "processing"
+                        ? `Processing ₹${formatInrWhole(displayedFeedback.amount)}...`
+                        : displayedFeedback.status === "pending"
+                        ? "Queued for Review"
+                        : "Last Transfer Refunded"}
                     </p>
-                  )}
-                  {withdrawFeedback.utr && (
-                    <p className="text-[10px] font-mono opacity-80">
-                      UTR: {withdrawFeedback.utr}
-                    </p>
-                  )}
+                    {displayedFeedback.message && (
+                      <p className="text-[11px] opacity-90 leading-snug">
+                        {displayedFeedback.message}
+                      </p>
+                    )}
+                    {displayedFeedback.utr && (
+                      <p className="text-[10px] font-mono opacity-80">
+                        UTR: {displayedFeedback.utr}
+                      </p>
+                    )}
+                  </div>
                 </div>
+
+                {displayedFeedback.dismissId && (
+                  <button
+                    type="button"
+                    onClick={() => setDismissedPayoutNoticeId(displayedFeedback.dismissId)}
+                    aria-label="Dismiss transfer notice"
+                    className="text-rose-300/80 hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             )}
 
@@ -446,10 +504,10 @@ export function HostWalletBottomSheet({
                   : "bg-white/[0.06] border border-white/10 text-gray-400 cursor-not-allowed"
               }`}
             >
-              {isWithdrawing ? (
+              {isWithdrawing || hasProcessingPayout ? (
                 <>
                   <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Processing...</span>
+                  <span>{hasProcessingPayout ? "Transfer in Progress..." : "Processing..."}</span>
                 </>
               ) : (
                 <>
@@ -468,7 +526,9 @@ export function HostWalletBottomSheet({
     </div>
   );
 
-  return typeof document !== "undefined" ? createPortal(sheetContent, document.body) : sheetContent;
+  const portalTarget =
+    mobileFrameContainer || (typeof document !== "undefined" ? document.body : null);
+  return portalTarget ? createPortal(sheetContent, portalTarget) : sheetContent;
 }
 
 export default HostWalletBottomSheet;

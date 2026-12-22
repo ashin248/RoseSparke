@@ -84,6 +84,12 @@ services:
         sync: false
       - key: CASHFREE_PAYOUT_REQUIRE_SIGNATURE
         value: "false"
+      # Optional explicit Fund Source ID from Cashfree Payouts -> Fund Sources -> All (e.g. CASHFREE_1)
+      - key: CASHFREE_PAYOUT_FUNDSOURCE_ID
+        sync: false
+      # Optional default transfer mode for verified hosts: "upi" (default) or "imps"
+      - key: CASHFREE_PAYOUT_DEFAULT_MODE
+        value: "upi"
       - key: PAYOUT_MIN_AMOUNT
         value: "300"
       - key: PAYOUT_DAILY_AUTO_LIMIT_INR

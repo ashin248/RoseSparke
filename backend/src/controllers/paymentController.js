@@ -831,6 +831,13 @@ const finalizeAndCreditOrder = async ({
         orderId: lockedPaidOrder.orderId,
         source: "payment",
       });
+      io.to("admin").emit("admin:income-updated", {
+        type: "deposit_credited",
+        orderId: lockedPaidOrder.orderId,
+        grossAmountINR: breakdown.grossAmountINR,
+        netAmountINR: breakdown.netAmountINR,
+        timestamp: now.toISOString(),
+      });
     }
 
     await AuditLog.create({

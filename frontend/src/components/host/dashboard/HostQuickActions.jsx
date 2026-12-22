@@ -258,6 +258,18 @@ export function HostQuickActions({
               {activePayoutRequest.time || ""}
             </span>
           </div>
+
+          {activePayoutRequest.failureReason &&
+            ["failed", "rejected", "reversed"].includes(
+              String(activePayoutRequest.status || "").toLowerCase()
+            ) && (
+              <p className="text-[10px] text-rose-300/90 leading-snug pt-0.5">
+                {activePayoutRequest.gatewayStatusCode === "ERROR_SELECTING_FUND_SOURCE" ||
+                /fund source|account configuration/i.test(String(activePayoutRequest.failureReason))
+                  ? "Rejected by payout gateway (fund source not configured) — safely refunded to wallet."
+                  : activePayoutRequest.failureReason}
+              </p>
+            )}
         </div>
       )}
 

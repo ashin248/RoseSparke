@@ -192,7 +192,7 @@ export default function HistoryDetailModal({
         role="dialog"
         aria-modal="true"
         aria-label="Call Details"
-        className="relative flex w-full max-w-[calc(100vw-20px)] flex-col justify-between rounded-3xl border border-white/10 bg-[#0F0F22] p-5 text-center shadow-2xl sm:max-w-md"
+        className="relative flex w-full max-w-full max-h-[92%] overflow-y-auto flex-col justify-between rounded-3xl border border-white/10 bg-[#0F0F22] p-5 text-center shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Header */}

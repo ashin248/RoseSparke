@@ -866,7 +866,7 @@ export default function AuthPage() {
 
         const width = Math.max(
           240,
-          Math.min(372, googleBtnRef.current.offsetWidth || 360)
+          Math.min(350, googleBtnRef.current.offsetWidth || 320)
         );
 
         window.google.accounts.id.renderButton(googleBtnRef.current, {
@@ -1147,23 +1147,25 @@ export default function AuthPage() {
   );
 
   return (
-    <div className="min-h-screen w-full bg-[#030308] flex items-center justify-center p-3 sm:p-6 text-white selection:bg-purple-500/30">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#070712] text-white selection:bg-purple-500/30">
       {/* Background */}
-      <div className="fixed inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/10 rounded-full blur-[130px]" />
-        <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-pink-600/10 rounded-full blur-[130px]" />
+      <div className="absolute inset-0 overflow-hidden pointer-events-none">
+        <div className="absolute -top-24 -left-24 w-72 h-72 bg-blue-600/12 rounded-full blur-[100px]" />
+        <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-pink-600/12 rounded-full blur-[100px]" />
       </div>
 
-      {/* Auth Card */}
-      <div className="w-full max-w-[420px] rounded-3xl bg-[#090914] border border-white/10 shadow-[0_10px_40px_rgba(0,0,0,0.8)] backdrop-blur-2xl p-6 sm:p-7 relative z-10 flex flex-col transition-all">
-        {/* Brand */}
-        <div className="flex items-center justify-center mb-5">
-          <img
-            src="/rosesparke.logoText.png"
-            alt="RoseSparke"
-            className="h-10 sm:h-11 w-auto object-contain drop-shadow-[0_0_20px_rgba(244,63,94,0.35)]"
-          />
-        </div>
+      {/* Scrollable Mobile Container */}
+      <div className="relative z-10 flex min-h-0 flex-1 w-full flex-col overflow-y-auto overscroll-y-contain px-3.5 py-5 pt-safe pb-safe">
+        {/* Auth Card */}
+        <div className="my-auto w-full rounded-3xl bg-[#0a0a18]/95 border border-white/10 shadow-[0_12px_40px_rgba(0,0,0,0.65)] backdrop-blur-2xl p-5 relative flex flex-col transition-all">
+          {/* Brand */}
+          <div className="flex items-center justify-center mb-4">
+            <img
+              src="/rosesparke.logoText.png"
+              alt="RoseSparke"
+              className="h-9 w-auto object-contain drop-shadow-[0_0_20px_rgba(244,63,94,0.35)]"
+            />
+          </div>
 
         {/* Suspended User Notice */}
         {authUser?.isBanned === true && (
@@ -1653,6 +1655,7 @@ export default function AuthPage() {
               Host Login &rarr;
             </Link>
           </div>
+        </div>
         </div>
       </div>
 

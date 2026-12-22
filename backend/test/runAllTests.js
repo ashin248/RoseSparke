@@ -126,6 +126,8 @@ const ENV_KEYS = [
   "CASHFREE_PAYOUT_SECRET_KEY",
   "CASHFREE_PAYOUT_ENV",
   "CASHFREE_PAYOUT_API_VERSION",
+  "CASHFREE_PAYOUT_FUNDSOURCE_ID",
+  "CASHFREE_PAYOUT_DEFAULT_MODE",
   "CASHFREE_VERIFICATION_CLIENT_ID",
   "CASHFREE_VERIFICATION_CLIENT_SECRET",
   "CASHFREE_VERIFICATION_ENV",
@@ -9269,6 +9271,7 @@ async function runSuite() {
       const createdSessionIds24 = [];
       const createdPayoutIds24 = [];
       const savedPlatformDoc24 = await PlatformConfig.findOne({ key: "main" }).lean();
+      const savedLedgerDoc24 = await PlatformLedger.findOne({ key: "main" }).lean();
       let admin24 = null;
       let server24 = null;
 
@@ -9738,6 +9741,81 @@ async function runSuite() {
             cappedRes.json?.payout?.amount === 800,
           "POST /api/host/payout/withdraw-all respects PAYOUT_DAILY_AUTO_LIMIT_INR and queues excess for Admin Review"
         );
+
+        // 24.8 CASHFREE_PAYOUT_FUNDSOURCE_ID + CASHFREE_PAYOUT_DEFAULT_MODE=imps + ERROR_SELECTING_FUND_SOURCE alert & refund
+        process.env.PAYOUT_DAILY_AUTO_LIMIT_INR = "50000";
+        process.env.CASHFREE_PAYOUT_FUNDSOURCE_ID = "CASHFREE_TEST_FS_1";
+        process.env.CASHFREE_PAYOUT_DEFAULT_MODE = "imps";
+        await Host.findByIdAndUpdate(hostB24._id, {
+          $set: { earningsPending: 400, cashfreeBeneficiaryId: "", cashfreeBeneficiaryHash: "" },
+        });
+        let capturedTransferPayload248 = null;
+        global.fetch = async (url, opts = {}) => {
+          if (String(url).includes("/payout/beneficiary") && opts.method === "POST") {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ status: "VERIFIED" }) };
+          }
+          if (String(url).includes("/payout/transfers") && opts.method === "POST") {
+            capturedTransferPayload248 = JSON.parse(opts.body || "{}");
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  status: "RECEIVED",
+                  cf_transfer_id: "cf_fs_err_248",
+                }),
+            };
+          }
+          if (String(url).includes("/payout/transfers?transfer_id=") && opts.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  status: "REJECTED",
+                  status_code: "ERROR_SELECTING_FUND_SOURCE",
+                  status_description:
+                    "The transfer has been rejected because their is some issue with your account configuration.",
+                  cf_transfer_id: "cf_fs_err_248",
+                }),
+            };
+          }
+          return origFetch24(url, opts);
+        };
+
+        const fsInitRes = await reqHttp24("/api/host/payout/withdraw-all", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenB24}` },
+          body: {},
+        });
+        if (fsInitRes.json?.payout?.payoutId) {
+          createdPayoutIds24.push(fsInitRes.json.payout.payoutId);
+        }
+        assert(
+          fsInitRes.status === 201 &&
+            capturedTransferPayload248?.fundsource_id === "CASHFREE_TEST_FS_1" &&
+            capturedTransferPayload248?.transfer_mode === "imps",
+          "CASHFREE_PAYOUT_FUNDSOURCE_ID and CASHFREE_PAYOUT_DEFAULT_MODE=imps are forwarded in Cashfree V2 /transfers payload"
+        );
+
+        const syncFsRes = await reqHttp24(`/api/hosts/${hostB24._id}/payouts?sync=true`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${tokenB24}` },
+        });
+        const syncedPayout248 = (syncFsRes.json?.payouts || []).find(
+          (p) => p.payoutId === fsInitRes.json?.payout?.payoutId
+        );
+        const ledgerAfterFsErr = await PlatformLedger.findOne({ key: "main" }).lean();
+        const hostBAfterFsErr = await Host.findById(hostB24._id).lean();
+        assert(
+          syncFsRes.status === 200 &&
+            syncedPayout248?.status === "rejected" &&
+            syncedPayout248?.gatewayStatusCode === "ERROR_SELECTING_FUND_SOURCE" &&
+            /fund source is not configured/i.test(String(syncedPayout248?.failureReason || "")) &&
+            Number(hostBAfterFsErr?.earningsPending) === 400 &&
+            ledgerAfterFsErr?.payoutLiquidityAlert?.active === true,
+          "GET /payouts?sync=true reconciles ERROR_SELECTING_FUND_SOURCE cleanly, refunds balance atomically, formats clear failureReason, and triggers Admin alert"
+        );
       } finally {
         global.fetch = origFetch24;
         restoreEnv(envSnap24);
@@ -9770,6 +9848,14 @@ async function runSuite() {
         } else {
           await PlatformConfig.deleteMany({ key: "main" });
           setRuntimePlatformConfig(null);
+        }
+        if (savedLedgerDoc24) {
+          const { _id, __v, createdAt, updatedAt, ...restLedger24 } = savedLedgerDoc24;
+          await PlatformLedger.findOneAndUpdate(
+            { key: "main" },
+            { $set: restLedger24 },
+            { upsert: true }
+          );
         }
       }
     }

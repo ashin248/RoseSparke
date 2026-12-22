@@ -169,7 +169,7 @@ export function HostProfile() {
   };
 
   return (
-    <div className="w-full space-y-4 p-2 sm:p-4">
+    <div className="w-full space-y-3.5 py-1">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -238,7 +238,7 @@ export function HostProfile() {
       {/* Edit Profile Form */}
       <form
         onSubmit={handleSubmitProfile}
-        className="rounded-3xl border border-white/10 bg-[#090b1c] p-4 sm:p-5 space-y-4 shadow-xl"
+        className="rounded-3xl border border-white/10 bg-[#090b1c] p-4 space-y-4 shadow-xl"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -271,8 +271,8 @@ export function HostProfile() {
         )}
 
         {/* Display Name & Age */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="sm:col-span-2">
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="col-span-2">
             <label
               htmlFor="host-profile-name"
               className="block text-[11px] font-bold text-gray-300 mb-1.5"

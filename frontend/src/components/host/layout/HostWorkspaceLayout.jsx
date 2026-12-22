@@ -82,7 +82,7 @@ export function HostWorkspaceLayout() {
   // Unauthenticated / No Host Session Guard
   if (!activeHost || !activeHost.id) {
     return (
-      <div className="min-h-[100dvh] h-[100dvh] w-full bg-[#070712] text-white flex flex-col items-center justify-center p-4">
+      <div className="flex h-full flex-1 w-full bg-[#070712] text-white flex-col items-center justify-center p-4">
         <div className="p-6 rounded-3xl bg-[#0F0F22] border border-white/10 text-center max-w-xs space-y-3 shadow-2xl">
           <ShieldAlert className="w-10 h-10 text-pink-500 mx-auto" />
           <h2 className="text-base font-bold">No Host Session Found</h2>
@@ -153,6 +153,7 @@ export function HostWorkspaceLayout() {
         isOpen={hostPayouts.showWalletSheet}
         onClose={hostPayouts.closeWalletSheet}
         activeHost={activeHost}
+        activePayoutRequest={hostPayouts.activePayoutRequest}
         payoutMinEnabled={hostPayouts.payoutMinEnabled}
         payoutMinAmount={hostPayouts.payoutMinAmount}
         isLinked={hostPayouts.isLinked}

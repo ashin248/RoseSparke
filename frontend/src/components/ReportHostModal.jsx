@@ -72,12 +72,12 @@ export default function ReportHostModal({
       aria-modal="true"
       aria-label={`Report ${hostName}`}
       onClick={onClose}
-      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/85 p-4 backdrop-blur-xl"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/85 p-3 backdrop-blur-xl"
     >
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm space-y-3.5 rounded-3xl border border-white/15 bg-[#0f0e1a] p-5 text-white shadow-2xl max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-full space-y-3.5 rounded-3xl border border-white/15 bg-[#0f0e1a] p-5 text-white shadow-2xl max-h-[90%] overflow-y-auto"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
           <div className="flex items-center gap-2">

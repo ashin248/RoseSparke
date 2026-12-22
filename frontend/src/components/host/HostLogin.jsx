@@ -323,23 +323,23 @@ export default function HostLogin() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#050608] text-white flex flex-col justify-between selection:bg-cyan-500 selection:text-white relative overflow-x-hidden font-sans">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#070712] text-white selection:bg-cyan-500 selection:text-white font-sans">
       {/* Background Glows */}
-      <div className="fixed top-[-10%] left-[20%] w-[450px] h-[450px] rounded-full bg-purple-900/15 blur-[160px] pointer-events-none" />
-      <div className="fixed bottom-[-10%] right-[20%] w-[450px] h-[450px] rounded-full bg-cyan-900/15 blur-[160px] pointer-events-none" />
+      <div className="pointer-events-none absolute -top-20 left-8 w-64 h-64 rounded-full bg-purple-900/20 blur-[110px]" />
+      <div className="pointer-events-none absolute -bottom-20 right-8 w-64 h-64 rounded-full bg-cyan-900/20 blur-[110px]" />
 
       {/* Header */}
-      <header className="w-full px-6 py-4 flex items-center justify-between relative z-20">
+      <header className="shrink-0 w-full px-4 py-3 pt-safe border-b border-white/10 bg-[#070712]/90 backdrop-blur-xl flex items-center justify-between relative z-20">
         <Link
           to="/"
-          className="flex items-center gap-2 text-xs sm:text-sm font-medium text-zinc-400 hover:text-white transition-colors group"
+          className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors group"
         >
           <ArrowLeft className="w-4 h-4 text-cyan-400 group-hover:-translate-x-0.5 transition-transform" />
           <span>User App</span>
         </Link>
 
-        <div className="flex items-center gap-3">
-          <div className="text-[11px] font-mono text-cyan-400 bg-cyan-950/40 px-3 py-1 rounded-full border border-cyan-500/20 flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
+          <div className="text-[11px] font-mono text-cyan-400 bg-cyan-950/40 px-2.5 py-1 rounded-full border border-cyan-500/20 flex items-center gap-1.5">
             <Monitor className="w-3.5 h-3.5 text-cyan-400" />
             <span>Workstation</span>
           </div>
@@ -347,20 +347,20 @@ export default function HostLogin() {
       </header>
 
       {/* Main */}
-      <main className="flex-1 w-full max-w-[440px] mx-auto px-4 py-8 flex flex-col justify-center relative z-10">
-        <div className="relative p-[1.5px] rounded-[30px] bg-gradient-to-r from-[#c084fc] via-[#818cf8] to-[#00C2FF] shadow-[0_0_35px_rgba(192,132,252,0.25),0_0_35px_rgba(0,194,255,0.25)]">
-          <div className="rounded-[28.5px] bg-[#0c0e14] p-7 sm:p-9 relative overflow-hidden">
+      <main className="relative z-10 flex min-h-0 flex-1 w-full flex-col overflow-y-auto overscroll-y-contain px-3.5 py-5">
+        <div className="my-auto w-full relative p-[1.5px] rounded-[28px] bg-gradient-to-r from-[#c084fc] via-[#818cf8] to-[#00C2FF] shadow-[0_0_30px_rgba(192,132,252,0.22),0_0_30px_rgba(0,194,255,0.22)]">
+          <div className="rounded-[26.5px] bg-[#0c0e14] p-5 relative overflow-hidden">
             {/* Badge */}
-            <div className="flex justify-center mb-6">
-              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#0d222e]/90 border border-cyan-500/30 text-cyan-400 text-xs font-semibold tracking-wider uppercase shadow-sm">
+            <div className="flex justify-center mb-5">
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0d222e]/90 border border-cyan-500/30 text-cyan-400 text-[11px] font-semibold tracking-wider uppercase shadow-sm">
                 {viewMode === "login" ? (
                   <>
-                    <Monitor className="w-4 h-4 text-cyan-400" />
+                    <Monitor className="w-3.5 h-3.5 text-cyan-400" />
                     <span>HOST WORKSTATION PORTAL</span>
                   </>
                 ) : (
                   <>
-                    <KeyRound className="w-4 h-4 text-amber-400" />
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
                     <span>HOST PIN RECOVERY</span>
                   </>
                 )}
@@ -369,11 +369,11 @@ export default function HostLogin() {
 
             {viewMode === "login" && (
               <>
-                <div className="text-center mb-6">
-                  <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight leading-tight">
+                <div className="text-center mb-5">
+                  <h1 className="text-2xl font-bold text-white tracking-tight leading-tight">
                     Host Sign In
                   </h1>
-                  <p className="text-xs sm:text-sm text-zinc-400 mt-2.5 leading-relaxed max-w-[340px] mx-auto">
+                  <p className="text-xs text-zinc-400 mt-2 leading-relaxed max-w-[320px] mx-auto">
                     Enter your mobile number and security PIN to access your live workstation
                     dashboard and receive incoming calls.
                   </p>
@@ -499,7 +499,7 @@ export default function HostLogin() {
                   <button
                     type="submit"
                     disabled={isLoading || cooldownSeconds > 0}
-                    className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-[#00C2FF] via-[#7c3aed] to-[#EC4899] hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2.5 font-semibold text-white text-base shadow-[0_10px_30px_rgba(0,194,255,0.3)] cursor-pointer mt-6 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#00C2FF] via-[#7c3aed] to-[#EC4899] hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2 font-semibold text-white text-sm shadow-[0_10px_30px_rgba(0,194,255,0.3)] cursor-pointer mt-5 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isLoading ? (
                       <div className="flex items-center gap-2">
@@ -507,14 +507,14 @@ export default function HostLogin() {
                         <span>Entering Workstation...</span>
                       </div>
                     ) : cooldownSeconds > 0 ? (
-                      <span className="font-semibold text-base">
+                      <span className="font-semibold text-sm">
                         Try again in {cooldownSeconds}s
                       </span>
                     ) : (
                       <>
-                        <User className="w-5 h-5 shrink-0" />
-                        <span className="font-semibold text-base">Enter Host Workstation</span>
-                        <ArrowRight className="w-5 h-5 shrink-0 ml-0.5" />
+                        <User className="w-4 h-4 shrink-0" />
+                        <span className="font-semibold text-sm">Enter Host Workstation</span>
+                        <ArrowRight className="w-4 h-4 shrink-0 ml-0.5" />
                       </>
                     )}
                   </button>
@@ -849,7 +849,7 @@ export default function HostLogin() {
       </main>
 
       {/* Footer */}
-      <footer className="w-full py-4 text-center text-xs text-zinc-600">
+      <footer className="shrink-0 relative z-10 w-full border-t border-white/5 bg-[#070712]/90 px-4 py-3 pb-safe text-center text-[11px] text-zinc-500">
         RoseSparke Host Network • Live Workstation Gateway
       </footer>
     </div>

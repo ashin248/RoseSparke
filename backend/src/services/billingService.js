@@ -750,6 +750,18 @@ export async function settleCallAtomically({
     if (resolvedHostId && resolvedHostId !== "host") {
       io.to(`user:${resolvedHostId}`).emit("call:settled", settledPayload);
     }
+    io.to("admin").emit("admin:income-updated", {
+      type: "call_settled",
+      callId,
+      status,
+      durationSeconds: finalDuration,
+      billedSeconds: finalBilledSeconds,
+      netBilledRupees: split.netSpentINR,
+      hostEarningsRupees: split.hostEarningsRupees,
+      adminCommissionRupees: split.adminCommissionRupees,
+      rewardsRupees: split.rewardsRupees,
+      timestamp: now.toISOString(),
+    });
   }
 
   return {

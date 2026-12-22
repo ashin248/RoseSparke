@@ -504,27 +504,71 @@ const istStartOfDay = (year, month, day) =>
 const istEndOfDay = (year, month, day) =>
   new Date(Date.UTC(year, month, day, 23, 59, 59, 999) - IST_OFFSET_MS);
 
-export const getIstDateRange = ({ filter = "today", date = null, now = new Date() } = {}) => {
+const parseIsoDateOnlyParts = (rawInput) => {
+  const rawDate = String(rawInput || "").trim();
+  const dateOnlyMatch = ISO_DATE_ONLY_REGEX.exec(rawDate);
+  if (!dateOnlyMatch) return null;
+  const year = Number(dateOnlyMatch[1]);
+  const month = Number(dateOnlyMatch[2]) - 1;
+  const day = Number(dateOnlyMatch[3]);
+  const check = new Date(Date.UTC(year, month, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+};
+
+export const getIstDateRange = ({
+  filter = "today",
+  date = null,
+  from = null,
+  to = null,
+  now = new Date(),
+} = {}) => {
+  const hasFrom = from !== null && from !== undefined && String(from).trim() !== "";
+  const hasTo = to !== null && to !== undefined && String(to).trim() !== "";
+
+  if (hasFrom || hasTo) {
+    const parseBound = (rawVal) => {
+      const isoParts = parseIsoDateOnlyParts(rawVal);
+      if (isoParts) return isoParts;
+      const parsed = new Date(String(rawVal).trim());
+      if (Number.isNaN(parsed.getTime())) return null;
+      return getIstDateParts(parsed);
+    };
+
+    const fromParts = hasFrom ? parseBound(from) : null;
+    const toParts = hasTo ? parseBound(to) : null;
+    if ((hasFrom && !fromParts) || (hasTo && !toParts)) {
+      return { valid: false, startDate: null, endDate: null };
+    }
+
+    const startParts = fromParts || toParts;
+    const endParts = toParts || fromParts;
+    const startDate = istStartOfDay(startParts.year, startParts.month, startParts.day);
+    const endDate = istEndOfDay(endParts.year, endParts.month, endParts.day);
+    if (startDate.getTime() > endDate.getTime()) {
+      return { valid: false, startDate: null, endDate: null };
+    }
+    return { valid: true, startDate, endDate };
+  }
+
   if (date) {
     const rawDate = String(date).trim();
-    const dateOnlyMatch = ISO_DATE_ONLY_REGEX.exec(rawDate);
-    if (dateOnlyMatch) {
-      const year = Number(dateOnlyMatch[1]);
-      const month = Number(dateOnlyMatch[2]) - 1;
-      const day = Number(dateOnlyMatch[3]);
-      const check = new Date(Date.UTC(year, month, day));
-      if (
-        check.getUTCFullYear() !== year ||
-        check.getUTCMonth() !== month ||
-        check.getUTCDate() !== day
-      ) {
-        return { valid: false, startDate: null, endDate: null };
-      }
+    const isoParts = parseIsoDateOnlyParts(rawDate);
+    if (isoParts) {
       return {
         valid: true,
-        startDate: istStartOfDay(year, month, day),
-        endDate: istEndOfDay(year, month, day),
+        startDate: istStartOfDay(isoParts.year, isoParts.month, isoParts.day),
+        endDate: istEndOfDay(isoParts.year, isoParts.month, isoParts.day),
       };
+    }
+    if (ISO_DATE_ONLY_REGEX.test(rawDate)) {
+      return { valid: false, startDate: null, endDate: null };
     }
     const parsed = new Date(rawDate);
     if (Number.isNaN(parsed.getTime())) {
@@ -567,7 +611,7 @@ export const getIstDateRange = ({ filter = "today", date = null, now = new Date(
       endDate: null,
     };
   }
-  // Default: "today" in IST
+  // Default ("today" / "day") in IST
   return {
     valid: true,
     startDate: istStartOfDay(year, month, day),
@@ -577,8 +621,8 @@ export const getIstDateRange = ({ filter = "today", date = null, now = new Date(
 
 export const getIncome = async (req, res, next) => {
   try {
-    const { filter = "today", date } = req.query;
-    const { valid, startDate, endDate } = getIstDateRange({ filter, date });
+    const { filter = "today", date, from, to } = req.query;
+    const { valid, startDate, endDate } = getIstDateRange({ filter, date, from, to });
     if (!valid) {
       return res.status(400).json({
         success: false,
@@ -625,8 +669,16 @@ export const getIncome = async (req, res, next) => {
       ],
     };
 
+    const liveCallActivityFilter = {
+      $or: [
+        { startTime: createdAtFilter },
+        { startTime: null, createdAt: createdAtFilter },
+      ],
+    };
+
     const [
       calls,
+      liveCallDocs,
       payments,
       activeHosts,
       mainLedger,
@@ -634,8 +686,13 @@ export const getIncome = async (req, res, next) => {
       pendingReviewPayoutsCount,
       periodPayouts,
       unreconciledOrdersCount,
+      activeAdminPayout,
     ] = await Promise.all([
       CallTransaction.find(queryFilter).sort({ createdAt: -1 }).lean(),
+      CallTransaction.find(liveCallActivityFilter)
+        .sort({ startTime: -1, createdAt: -1 })
+        .limit(100)
+        .lean(),
       PaymentOrder.find(paymentFilter).sort({ paidAt: -1, createdAt: -1 }).lean(),
       Host.find({ status: "active", isDeleted: { $ne: true } })
         .select("_id name image avatar isOnline online isBusy status ratePerMinute")
@@ -659,6 +716,10 @@ export const getIncome = async (req, res, next) => {
         feeReconciled: { $ne: true },
         orderId: { $not: /^order_dev_/ },
       }),
+      Payout.findOne({ recipientType: "admin", status: "processing" })
+        .sort({ createdAt: -1 })
+        .select("payoutId amount status utr paymentMethod transferMode failureReason createdAt")
+        .lean(),
     ]);
 
     const periodPayoutFeesINR = round2(
@@ -924,8 +985,107 @@ export const getIncome = async (req, res, next) => {
         }
       : null;
 
+    // Resolve unique user codes & host names for Live Activity & Call Transactions table
+    const liveCallerObjectIds = Array.from(
+      new Set(
+        liveCallDocs
+          .map((c) => String(c.callerId || "").trim())
+          .filter((id) => mongoose.isValidObjectId(id) && !depositUserMap.has(id))
+      )
+    );
+    const extraCallUsers = liveCallerObjectIds.length
+      ? await User.find({ _id: { $in: liveCallerObjectIds } })
+          .select("_id userCode nickname")
+          .lean()
+      : [];
+    const liveCallUserMap = new Map(depositUserMap);
+    for (const u of extraCallUsers) {
+      liveCallUserMap.set(String(u._id), u);
+    }
+
+    const liveCallHostMap = new Map(allHostsForIncome.map((h) => [String(h._id), h]));
+    const missingLiveHostIds = Array.from(
+      new Set(
+        liveCallDocs
+          .map((c) => String(c.hostId || "").trim())
+          .filter((id) => mongoose.isValidObjectId(id) && !liveCallHostMap.has(id))
+      )
+    );
+    if (missingLiveHostIds.length) {
+      const extraLiveHosts = await Host.find({ _id: { $in: missingLiveHostIds } })
+        .select("_id name")
+        .lean();
+      for (const h of extraLiveHosts) {
+        liveCallHostMap.set(String(h._id), h);
+      }
+    }
+
+    const callTransactions = liveCallDocs.map((c) => {
+      const rawCallerId = String(c.callerId || "").trim();
+      const matchedCaller = liveCallUserMap.get(rawCallerId);
+      const rawHostId = String(c.hostId || "").trim();
+      const matchedHost = liveCallHostMap.get(rawHostId);
+
+      const userSpentINR = round2(
+        Math.max(0, Number(c.netBilledRupees ?? c.totalBilledRupees ?? 0) || 0)
+      );
+      const hostShareINR = round2(Math.max(0, Number(c.hostEarningsRupees) || 0));
+      const adminShareINR = round2(Math.max(0, Number(c.adminCommissionRupees) || 0));
+      const rewardINR = round2(Math.max(0, Number(c.rewardsRupees) || 0));
+
+      const rawStatus = String(c.status || "").toLowerCase();
+      let status = "Failed";
+      if (rawStatus === "in-progress") {
+        status = "Processing";
+      } else if (rawStatus === "completed" || (rawStatus === "interrupted" && c.isSettled)) {
+        status = "Completed";
+      }
+
+      const hostSharePct =
+        userSpentINR > 0
+          ? Math.round((hostShareINR / userSpentINR) * 100)
+          : activeSplitCfg.hostPercent;
+      const adminSharePct =
+        userSpentINR > 0
+          ? Math.round((adminShareINR / userSpentINR) * 100)
+          : activeSplitCfg.adminPercent;
+      const rewardSharePct =
+        userSpentINR > 0
+          ? rewardINR > 0
+            ? Math.max(0, 100 - hostSharePct - adminSharePct)
+            : 0
+          : 0;
+
+      return {
+        id: c.callId || String(c._id),
+        callId: c.callId || String(c._id),
+        callType: c.callType === "video" ? "video" : "audio",
+        startTime: c.startTime || c.createdAt,
+        endTime: c.endTime || c.settledAt || null,
+        durationSeconds: Math.max(0, Math.round(Number(c.billedSeconds ?? c.durationSeconds) || 0)),
+        userId:
+          matchedCaller?.userCode ||
+          (rawCallerId ? `#${rawCallerId.slice(-6).toUpperCase()}` : "Unknown"),
+        rawUserId: rawCallerId,
+        userNickname: matchedCaller?.nickname || c.callerName || "Client",
+        hostId: rawHostId ? `Host #${rawHostId.slice(-6).toUpperCase()}` : "Unknown",
+        rawHostId,
+        hostName: matchedHost?.name || c.hostName || "Host",
+        userSpentINR,
+        hostShareINR,
+        adminShareINR,
+        rewardINR,
+        hostSharePct,
+        adminSharePct,
+        rewardSharePct,
+        status,
+        rawStatus,
+      };
+    });
+
     return res.json({
       success: true,
+      serverTimestamp: new Date().toISOString(),
       ownerTotalIncome: round2(adminCommission),
       hostTotalIncome: round2(hostShare),
       clientDepositIncome: clientDepositGross,
@@ -944,6 +1104,7 @@ export const getIncome = async (req, res, next) => {
       settlementVarianceINR,
       unrecoveredRefundsINR,
       payoutLiquidityAlert,
+      activeAdminPayout: activeAdminPayout || null,
       totalAdminEarnedINR: round2(Number(mainLedger?.totalAdminEarnedINR) || 0),
       totalAdminWithdrawnINR: round2(Number(mainLedger?.totalAdminWithdrawnINR) || 0),
       totalAdminPendingWithdrawINR: round2(Number(mainLedger?.totalAdminPendingWithdrawINR) || 0),
@@ -968,6 +1129,7 @@ export const getIncome = async (req, res, next) => {
       activeHostsToday,
       inactiveHostsToday,
       depositTransactions,
+      callTransactions,
       income: {
         totalBilled: round2(totalBilled),
         hostShare: round2(hostShare),
@@ -2948,9 +3110,12 @@ export const adminWithdraw = async (req, res, next) => {
     const adminIdentity = String(
       req.admin?._id || req.admin?.id || req.admin?.username || req.user?.id || "admin"
     );
+    const idempotencyKey =
+      req.body?.idempotencyKey || req.headers?.["idempotency-key"] || null;
     const result = await initiateAdminWithdrawal({
       amount: req.body?.amount,
       adminIdentity,
+      idempotencyKey,
       io: req.app?.get?.("io"),
       req,
     });

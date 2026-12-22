@@ -68,7 +68,7 @@ export function HostPayouts() {
   };
 
   return (
-    <div className="w-full space-y-4 p-2 sm:p-4">
+    <div className="w-full space-y-3.5 py-1">
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">

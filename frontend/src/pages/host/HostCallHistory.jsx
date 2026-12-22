@@ -144,7 +144,7 @@ export function HostCallHistory() {
   };
 
   return (
-    <div className="w-full space-y-4 p-2 sm:p-4">
+    <div className="w-full space-y-3.5 py-1">
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -274,7 +274,7 @@ export function HostCallHistory() {
         )}
 
         {/* Search & Audio/Video Toggle */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <div className="flex flex-col items-stretch gap-2">
           <div className="relative flex-1">
             <Search
               className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2"
@@ -291,7 +291,7 @@ export function HostCallHistory() {
           </div>
 
           <div
-            className="flex items-center gap-1 p-1 rounded-full bg-[#121124] border border-white/10 text-xs self-start sm:self-auto"
+            className="flex items-center gap-1 p-1 rounded-full bg-[#121124] border border-white/10 text-xs self-start"
             role="group"
             aria-label="Filter call type"
           >

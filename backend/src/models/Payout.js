@@ -13,6 +13,10 @@ const payoutSchema = new mongoose.Schema(
       unique: true,
       index: true,
     },
+    idempotencyKey: {
+      type: String,
+      default: undefined,
+    },
     recipientType: {
       type: String,
       enum: ["host", "admin"],
@@ -174,6 +178,15 @@ payoutSchema.index(
     unique: true,
     partialFilterExpression: { recipientType: "admin", status: "processing" },
     name: "uniq_admin_active_processing_payout",
+  }
+);
+payoutSchema.index(
+  { recipientType: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    sparse: true,
+    partialFilterExpression: { idempotencyKey: { $type: "string" } },
+    name: "uniq_payout_idempotency_key",
   }
 );
 

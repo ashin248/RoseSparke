@@ -107,23 +107,23 @@ export default function FaqPage() {
 
   return (
     <PublicLayout>
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+      <div className="w-full px-3.5 py-5 space-y-5">
         {/* Header */}
-        <div className="text-center space-y-3 max-w-2xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-xs font-semibold text-purple-300">
+        <div className="text-center space-y-2.5">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-[11px] font-semibold text-purple-300">
             <HelpCircle className="w-3.5 h-3.5" />
-            <span>Help Center &amp; Frequently Asked Questions</span>
+            <span>Help Center &amp; FAQ</span>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white">
+          <h1 className="text-2xl font-black tracking-tight text-white leading-tight">
             How Can We Help You?
           </h1>
-          <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
+          <p className="text-xs text-gray-400 leading-relaxed">
             Everything you need to know about coin packs, per-second billing, UPI payments, scratch card rewards, and call quality on RoseSparke.
           </p>
         </div>
 
         {/* FAQ Sections */}
-        <div className="space-y-6">
+        <div className="space-y-4">
           {faqSections.map((section, sIdx) => {
             const SectionIcon = section.icon;
             return (
@@ -131,9 +131,9 @@ export default function FaqPage() {
                 key={section.title}
                 className="rounded-3xl bg-[#0a0b1a] border border-white/10 overflow-hidden"
               >
-                <div className="px-5 py-4 border-b border-white/10 bg-white/[0.02] flex items-center gap-2.5">
-                  <SectionIcon className={`w-4 h-4 ${section.color}`} />
-                  <h2 className="text-sm sm:text-base font-bold text-white">
+                <div className="px-4 py-3 border-b border-white/10 bg-white/[0.02] flex items-center gap-2">
+                  <SectionIcon className={`w-4 h-4 shrink-0 ${section.color}`} />
+                  <h2 className="text-xs font-bold text-white">
                     {section.title}
                   </h2>
                 </div>
@@ -148,9 +148,9 @@ export default function FaqPage() {
                           type="button"
                           onClick={() => setOpenKey(isOpen ? "" : key)}
                           aria-expanded={isOpen}
-                          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+                          className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
                         >
-                          <span className="text-xs sm:text-sm font-semibold text-white">
+                          <span className="text-xs font-semibold text-white leading-snug">
                             {item.q}
                           </span>
                           <ChevronDown
@@ -160,7 +160,7 @@ export default function FaqPage() {
                           />
                         </button>
                         {isOpen && (
-                          <div className="px-5 pb-4 text-xs sm:text-sm text-gray-300 leading-relaxed">
+                          <div className="px-4 pb-3.5 text-xs text-gray-300 leading-relaxed">
                             {item.a}
                           </div>
                         )}
@@ -174,7 +174,7 @@ export default function FaqPage() {
         </div>
 
         {/* Bottom CTA */}
-        <div className="p-6 rounded-3xl bg-white/[0.03] border border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4 text-center sm:text-left">
+        <div className="p-4 rounded-3xl bg-white/[0.03] border border-white/10 flex flex-col items-center gap-3 text-center">
           <div>
             <h3 className="text-sm font-bold text-white">Still need assistance?</h3>
             <p className="text-xs text-gray-400 mt-0.5">

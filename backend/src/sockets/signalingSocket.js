@@ -1068,6 +1068,11 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
           startTime: new Date(startMs),
           endTime: null,
         });
+        io.to("admin").emit("admin:income-updated", {
+          type: "call_started",
+          callId: normalizedCallId,
+          timestamp: new Date().toISOString(),
+        });
       } catch (sessPersistErr) {
         console.error("[Session Persistence Error]:", sessPersistErr.message);
         // Settle the deducted 1s call cleanly or release busy state; never run an untracked session
@@ -1394,6 +1399,19 @@ export const initSignalingSocket = (io, { deferRecovery = false } = {}) => {
                 },
               }
             ).catch((upErr) => console.warn("[Heartbeat Mongo Update Error]:", upErr.message));
+
+            if (active.billedSeconds % 5 === 0) {
+              io.to("admin").emit("admin:income-updated", {
+                type: "call_tick",
+                callId: normalizedCallId,
+                billedSeconds: active.billedSeconds,
+                netBilledRupees: liveSplit.netSpentINR,
+                hostEarningsRupees: liveSplit.hostEarningsRupees,
+                adminCommissionRupees: liveSplit.adminCommissionRupees,
+                rewardsRupees: liveSplit.rewardsRupees,
+                timestamp: new Date().toISOString(),
+              });
+            }
           } catch (err) {
             console.error("[Server Per-Second Heartbeat Error]", err);
           } finally {

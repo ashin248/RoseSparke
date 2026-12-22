@@ -77,29 +77,29 @@ export default function ContactPage() {
 
   return (
     <PublicLayout>
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+      <div className="w-full px-3.5 py-5 space-y-5">
         {/* Header */}
-        <div className="text-center space-y-3 max-w-2xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-xs font-semibold text-cyan-300">
+        <div className="text-center space-y-2.5">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-[11px] font-semibold text-cyan-300">
             <Mail className="w-3.5 h-3.5" />
             <span>Contact &amp; Customer Support</span>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white">
+          <h1 className="text-2xl font-black tracking-tight text-white leading-tight">
             Get in Touch with RoseSparke
           </h1>
-          <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
+          <p className="text-xs text-gray-400 leading-relaxed">
             Have a question about coin recharges, payments, refunds, or account safety? Reach out to our Indian customer care team below.
           </p>
         </div>
 
         {/* Customer Support Card */}
-        <div className="p-6 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-4">
-          <div className="flex items-center gap-2.5 text-cyan-300 font-bold text-sm">
-            <Building2 className="w-5 h-5" />
+        <div className="p-4 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-3.5">
+          <div className="flex items-center gap-2 text-cyan-300 font-bold text-sm">
+            <Building2 className="w-4 h-4" />
             <span>Customer Care &amp; Business Details</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-gray-300">
+          <div className="grid grid-cols-1 gap-3 text-xs text-gray-300">
             <div className="flex items-start gap-2.5">
               <Mail className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
               <div>
@@ -151,16 +151,16 @@ export default function ContactPage() {
 
         {/* Contact Form */}
         {sentInfo ? (
-          <div className="p-8 rounded-3xl bg-emerald-950/30 border border-emerald-500/40 text-center space-y-4">
-            <div className="w-14 h-14 rounded-full bg-emerald-500/20 border border-emerald-500/40 mx-auto flex items-center justify-center text-emerald-400">
-              <CheckCircle2 className="w-7 h-7" />
+          <div className="p-6 rounded-3xl bg-emerald-950/30 border border-emerald-500/40 text-center space-y-3.5">
+            <div className="w-12 h-12 rounded-full bg-emerald-500/20 border border-emerald-500/40 mx-auto flex items-center justify-center text-emerald-400">
+              <CheckCircle2 className="w-6 h-6" />
             </div>
-            <h2 className="text-xl font-bold text-white">Email Draft Ready</h2>
-            <p className="text-xs sm:text-sm text-gray-300 max-w-lg mx-auto leading-relaxed">
+            <h2 className="text-lg font-bold text-white">Email Draft Ready</h2>
+            <p className="text-xs text-gray-300 mx-auto leading-relaxed">
               Your email client should open with a prefilled support message to{" "}
               <a
                 href={sentInfo.mailtoHref}
-                className="font-mono text-cyan-300 underline"
+                className="font-mono text-cyan-300 underline break-all"
               >
                 {COMPLIANCE_INFO.supportEmail}
               </a>
@@ -172,7 +172,7 @@ export default function ContactPage() {
                 setSentInfo(null);
                 setFormData((prev) => ({ ...prev, message: "" }));
               }}
-              className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+              className="w-full px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
             >
               Send Another Message
             </button>
@@ -180,23 +180,23 @@ export default function ContactPage() {
         ) : (
           <form
             onSubmit={handleSubmit}
-            className="p-6 sm:p-8 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-5 shadow-2xl"
+            className="p-4 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-4 shadow-2xl"
           >
-            <div className="border-b border-white/10 pb-4">
-              <h2 className="text-lg font-bold text-white">Send Us a Message</h2>
-              <p className="text-xs text-gray-400 mt-1">
+            <div className="border-b border-white/10 pb-3">
+              <h2 className="text-base font-bold text-white">Send Us a Message</h2>
+              <p className="text-[11px] text-gray-400 mt-1">
                 For payment or refund inquiries, please include your Cashfree Order ID or payment date in your message.
               </p>
             </div>
 
             {errorMsg && (
-              <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-3.5">
               <div className="space-y-1.5">
                 <label htmlFor="contact-name" className="text-xs font-medium text-gray-300">
                   Full Name
@@ -262,7 +262,7 @@ export default function ContactPage() {
 
             <button
               type="submit"
-              className="w-full sm:w-auto px-7 py-3 rounded-2xl bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] hover:opacity-95 text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+              className="w-full px-6 py-3 rounded-2xl bg-gradient-to-r from-[#00C2FF] via-[#6366F1] to-[#EC4899] hover:opacity-95 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-lg"
             >
               <Send className="w-4 h-4" />
               <span>Compose Support Email</span>

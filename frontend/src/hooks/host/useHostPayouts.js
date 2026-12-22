@@ -24,6 +24,7 @@ const formatPayoutForCard = (p) => {
     method: p.paymentMethod || "UPI",
     transferMode: p.transferMode || "upi",
     status: p.status || "pending",
+    gatewayStatusCode: p.gatewayStatusCode || null,
     utr: p.utr || null,
     failureReason: p.failureReason || null,
     requiresAdminReview: Boolean(p.requiresAdminReview),
@@ -82,6 +83,8 @@ export function useHostPayouts({
   const isCreatingIntentRef = useRef(false);
   const isCheckingStatusRef = useRef(false);
   const pollTimerRef = useRef(null);
+  const payoutPollTimerRef = useRef(null);
+  const payoutPollCountRef = useRef(0);
   const pollStartedAtRef = useRef(0);
   const pollErrorCountRef = useRef(0);
   const activeRefIdRef = useRef("");
@@ -108,11 +111,20 @@ export function useHostPayouts({
     }
   }, []);
 
+  const stopPayoutPolling = useCallback(() => {
+    if (payoutPollTimerRef.current) {
+      clearInterval(payoutPollTimerRef.current);
+      payoutPollTimerRef.current = null;
+    }
+    payoutPollCountRef.current = 0;
+  }, []);
+
   useEffect(() => {
     return () => {
       stopPolling();
+      stopPayoutPolling();
     };
-  }, [stopPolling]);
+  }, [stopPolling, stopPayoutPolling]);
 
   useEffect(() => {
     setPayoutMinEnabled(Boolean(storeConfig?.payoutMinEnabled));
@@ -163,9 +175,36 @@ export function useHostPayouts({
         if (payoutsRes?.success && Array.isArray(payoutsRes.payouts)) {
           const formatted = payoutsRes.payouts.map(formatPayoutForCard).filter(Boolean);
           setPayoutHistory(formatted);
-          setActivePayoutRequest(formatted.length > 0 ? formatted[0] : null);
+          const latest = formatted.length > 0 ? formatted[0] : null;
+          setActivePayoutRequest(latest);
           if (typeof payoutsRes.walletBalance === "number") {
             syncHostBalanceRef.current?.(hostId, payoutsRes.walletBalance);
+          }
+          if (
+            latest &&
+            activePayoutIdRef.current &&
+            latest.payoutId === activePayoutIdRef.current
+          ) {
+            const latestSt = String(latest.status || "").toLowerCase();
+            if (latestSt === "completed") {
+              playCoinPurchaseSound();
+              setWithdrawFeedback({
+                status: "completed",
+                amount: latest.amount,
+                utr: latest.utr,
+                message: "Money credited directly to your bank account.",
+              });
+              setWithdrawError("");
+            } else if (["failed", "rejected", "reversed"].includes(latestSt)) {
+              setWithdrawFeedback({
+                status: "failed",
+                amount: latest.amount,
+                gatewayStatusCode: latest.gatewayStatusCode || null,
+                message:
+                  latest.failureReason ||
+                  "Transfer was rejected and the full amount was safely refunded to your wallet.",
+              });
+            }
           }
           if (typeof payoutsRes.payoutMinEnabled === "boolean") {
             setPayoutMinEnabled(payoutsRes.payoutMinEnabled);
@@ -224,7 +263,7 @@ export function useHostPayouts({
       return undefined;
     }
 
-    refreshHostPayouts(hostId);
+    refreshHostPayouts(hostId, { sync: true });
 
     const unsubPayout = hostSocket.subscribePayoutUpdated((data) => {
       if (!data) return;
@@ -325,6 +364,32 @@ export function useHostPayouts({
       unsubPlatformConfig();
     };
   }, [activeHost?.id, refreshHostPayouts, hydrateHostPayoutAccount, stopPolling]);
+
+  // Live Cashfree status poller while a transfer is in 'processing' state
+  const activePayoutStatus = String(activePayoutRequest?.status || "").toLowerCase();
+  const activePayoutId = activePayoutRequest?.payoutId || "";
+
+  useEffect(() => {
+    const hostId = activeHost?.id;
+    if (!hostId || activePayoutStatus !== "processing") {
+      stopPayoutPolling();
+      return undefined;
+    }
+
+    payoutPollCountRef.current = 0;
+    payoutPollTimerRef.current = setInterval(() => {
+      payoutPollCountRef.current += 1;
+      if (payoutPollCountRef.current > 20) {
+        stopPayoutPolling();
+        return;
+      }
+      refreshHostPayouts(hostId, { includeDashboard: true, sync: true });
+    }, 3000);
+
+    return () => {
+      stopPayoutPolling();
+    };
+  }, [activeHost?.id, activePayoutStatus, activePayoutId, refreshHostPayouts, stopPayoutPolling]);
 
   // Poll Reverse Penny Drop Status
   const checkLinkStatusNow = useCallback(
@@ -581,7 +646,7 @@ export function useHostPayouts({
       setIsChangingAccount(Boolean(changeAccount));
       setShowWalletSheet(true);
       if (activeHostRef.current?.id) {
-        refreshHostPayouts(activeHostRef.current.id, { includeDashboard: true });
+        refreshHostPayouts(activeHostRef.current.id, { includeDashboard: true, sync: true });
       }
     },
     [refreshHostPayouts]

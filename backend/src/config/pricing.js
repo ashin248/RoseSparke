@@ -73,6 +73,17 @@ export const SPLIT_HOST_PERCENT = initialSplitConfig.hostPercent;
 export const SPLIT_ADMIN_PERCENT = initialSplitConfig.adminPercent;
 export const SPLIT_REWARDS_PERCENT = initialSplitConfig.rewardsPercent;
 
+// Configurable decimal revenue-split rate constants (verified sum === 1.00)
+export const HOST_SHARE_RATE = Number((SPLIT_HOST_PERCENT / 100).toFixed(4));
+export const ADMIN_SHARE_RATE = Number((SPLIT_ADMIN_PERCENT / 100).toFixed(4));
+export const REWARD_SHARE_RATE = Number((SPLIT_REWARDS_PERCENT / 100).toFixed(4));
+
+if (Math.abs(HOST_SHARE_RATE + ADMIN_SHARE_RATE + REWARD_SHARE_RATE - 1) >= 0.0001) {
+  throw new Error(
+    `Invalid revenue share rates: HOST_SHARE_RATE (${HOST_SHARE_RATE}) + ADMIN_SHARE_RATE (${ADMIN_SHARE_RATE}) + REWARD_SHARE_RATE (${REWARD_SHARE_RATE}) must equal 1.00.`
+  );
+}
+
 export const COIN_TO_INR_RATIO = 840 / 5400; // ~0.15555555555555556 INR per coin
 export const INR_TO_COIN_RATIO = 5400 / 840; // ~6.428571428571429 coins per INR
 
@@ -232,43 +243,49 @@ export function calculatePaymentNetBreakdown(
 }
 
 /**
- * Splits PAID net INR spent during a call strictly according to configured Host/Admin/Rewards percentages
- * (default 70% Host / 25% Admin / 5% Rewards).
- * Assigns any rounding remainder to Admin share so host + admin + rewards === netSpentINR to the exact paisa.
+ * Splits PAID net INR spent during a call strictly according to configured Host/Admin/Rewards rates
+ * (default 70% Host / 25% Admin / 5% Rewards) using exact integer paise math to eliminate float drift.
+ * Assigns any 1-paisa rounding remainder cleanly so host + admin + rewards === netSpentINR strictly.
  */
 export function calculateNetAmountSplit(netSpentINR, { gatewayFeeShareINR = 0 } = {}) {
-  const net = round2(Math.max(0, Number(netSpentINR) || 0));
+  const netPaise = Math.round(Math.max(0, Number(netSpentINR) || 0) * 100);
+  const net = round2(netPaise / 100);
   const gatewayRupees = round2(Math.max(0, Number(gatewayFeeShareINR) || 0));
   const { hostPercent, rewardsPercent } = getSplitConfig();
 
-  const hostEarningsRupees = round2(Math.min(net, net * (hostPercent / 100)));
-  const remainingAfterHost = round2(Math.max(0, net - hostEarningsRupees));
-  const rewardsRupees = round2(Math.min(remainingAfterHost, net * (rewardsPercent / 100)));
-  const adminCommissionRupees = round2(Math.max(0, net - hostEarningsRupees - rewardsRupees));
+  const hostPaise = Math.min(netPaise, Math.round((netPaise * hostPercent) / 100));
+  const remainingAfterHost = Math.max(0, netPaise - hostPaise);
+  const rewardPaise =
+    rewardsPercent <= 0
+      ? 0
+      : Math.min(remainingAfterHost, Math.round((netPaise * rewardsPercent) / 100));
+  const adminPaise = Math.max(0, netPaise - hostPaise - rewardPaise);
 
   return {
     netSpentINR: net,
-    hostEarningsRupees,
-    adminCommissionRupees,
-    rewardsRupees,
+    hostEarningsRupees: round2(hostPaise / 100),
+    adminCommissionRupees: round2(adminPaise / 100),
+    rewardsRupees: round2(rewardPaise / 100),
     gatewayRupees,
   };
 }
 
 /**
  * Splits REWARD-COIN net INR spent during a call directly in a 3:2 ratio
- * (60% Host / 40% Admin / 0% Rewards) — preventing any infinite loop back into the Rewards pool.
+ * (60% Host / 40% Admin / 0% Rewards) using exact integer paise math —
+ * preventing any infinite loop back into the Rewards pool.
  * For every ₹5 spent from rewards: ₹3 goes to Host and ₹2 goes to Admin.
  */
 export function calculateRewardAmountSplit(rewardNetSpentINR) {
-  const net = round2(Math.max(0, Number(rewardNetSpentINR) || 0));
-  const hostEarningsRupees = round2(net * (REWARD_SPLIT_HOST_PERCENT / 100));
-  const adminCommissionRupees = round2(net - hostEarningsRupees);
+  const netPaise = Math.round(Math.max(0, Number(rewardNetSpentINR) || 0) * 100);
+  const net = round2(netPaise / 100);
+  const hostPaise = Math.min(netPaise, Math.round((netPaise * REWARD_SPLIT_HOST_PERCENT) / 100));
+  const adminPaise = Math.max(0, netPaise - hostPaise);
 
   return {
     rewardNetSpentINR: net,
-    hostEarningsRupees,
-    adminCommissionRupees,
+    hostEarningsRupees: round2(hostPaise / 100),
+    adminCommissionRupees: round2(adminPaise / 100),
     rewardsRupees: 0,
   };
 }
@@ -600,6 +617,9 @@ export default {
   SPLIT_HOST_PERCENT,
   SPLIT_ADMIN_PERCENT,
   SPLIT_REWARDS_PERCENT,
+  HOST_SHARE_RATE,
+  ADMIN_SHARE_RATE,
+  REWARD_SHARE_RATE,
   REWARD_SPLIT_HOST_PERCENT,
   REWARD_SPLIT_ADMIN_PERCENT,
   AUDIO_COINS_PER_MINUTE,

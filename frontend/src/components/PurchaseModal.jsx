@@ -286,12 +286,12 @@ export default function PurchaseModal({
       : Number(currentBalance);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-xl select-none">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 backdrop-blur-xl select-none">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Purchase Coins"
-        className="relative w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-[#0F0F22] border-t sm:border border-white/10 shadow-2xl p-5 text-white max-h-[92vh] overflow-y-auto"
+        className="relative w-full rounded-t-3xl bg-[#0F0F22] border-t border-white/10 shadow-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] text-white max-h-[92%] overflow-y-auto"
       >
         {/* Header */}
         <div className="flex items-center justify-end pb-3 border-b border-white/10">

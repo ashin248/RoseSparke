@@ -148,10 +148,13 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async getIncome(filter = "today", date = null) {
-    let url = `/income?filter=${encodeURIComponent(filter)}`;
-    if (date) url += `&date=${encodeURIComponent(date)}`;
-    const res = await apiFetch(url);
+  async getIncome(filter = "today", date = null, range = null) {
+    const params = new URLSearchParams();
+    params.set("filter", filter || "today");
+    if (date) params.set("date", date);
+    if (range?.from) params.set("from", range.from);
+    if (range?.to) params.set("to", range.to);
+    const res = await apiFetch(`/income?${params.toString()}`);
     return parseAdminResponse(res);
   },
 
@@ -406,11 +409,18 @@ export const adminApi = {
     return parseAdminResponse(res);
   },
 
-  async withdraw(amount) {
+  async withdraw(amount, idempotencyKey = null) {
+    const headers = { "Content-Type": "application/json" };
+    if (idempotencyKey) {
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
     const res = await apiFetch("/withdraw", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount }),
+      headers,
+      body: JSON.stringify({
+        amount,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      }),
     });
     return parseAdminResponse(res);
   },

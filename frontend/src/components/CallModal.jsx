@@ -25,6 +25,7 @@ import socketService from "../services/socketService";
 import { WebRTCManager } from "../services/webrtcService";
 import { DEFAULT_APP_AVATAR, resolveAvatarSrc } from "../utils/imageUpload";
 import { GoldCoin } from "./CoinIcon";
+import { useMobileFrameContainer } from "./common/MobileFrame";
 
 export default function CallModal({
   callData,
@@ -38,6 +39,7 @@ export default function CallModal({
   // Safe access to central store methods
 
   const store = useRoseSparkeStore();
+  const mobileFrameContainer = useMobileFrameContainer();
 
   const notify = showToast;
 
@@ -1384,7 +1386,7 @@ export default function CallModal({
   const hostAvatarSrc = resolveAvatarSrc(callData?.user?.image || callData?.user?.avatar);
 
   const modalContent = (
-    <div className="fixed inset-0 w-screen h-[100dvh] z-[99999999] bg-[#070710] m-0 p-0 overflow-hidden flex flex-col justify-between select-none">
+    <div className="fixed inset-0 w-full h-full z-[99999999] bg-[#070710] m-0 p-0 overflow-hidden flex flex-col justify-between select-none">
       {/* Hidden audio element for audio call streams */}
       <audio ref={remoteAudioRef} autoPlay playsInline />
       {/* ========================================================*
@@ -1864,9 +1866,9 @@ export default function CallModal({
           role="dialog"
           aria-modal="true"
           aria-label="Safety and Incident Report"
-          className="fixed inset-0 z-[100000000] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-[100000000] bg-black/80 backdrop-blur-md flex items-end justify-center p-3"
         >
-          <div className="w-full max-w-sm rounded-2xl bg-[#0f0e1a] border border-white/15 p-5 shadow-2xl space-y-4">
+          <div className="w-full max-w-full max-h-[90%] overflow-y-auto rounded-2xl bg-[#0f0e1a] border border-white/15 p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-full bg-rose-950/80 border border-rose-500/40 flex items-center justify-center">
@@ -1964,9 +1966,11 @@ export default function CallModal({
     </div>
   );
 
-  // Render directly into document.body to ensure 100% full screen coverage
-  if (typeof document !== "undefined") {
-    return createPortal(modalContent, document.body);
+  // Render into MobileFrame container (or document.body fallback) so calls stay strictly inside the mobile frame
+  const portalTarget =
+    mobileFrameContainer || (typeof document !== "undefined" ? document.body : null);
+  if (portalTarget) {
+    return createPortal(modalContent, portalTarget);
   }
 
   return modalContent;

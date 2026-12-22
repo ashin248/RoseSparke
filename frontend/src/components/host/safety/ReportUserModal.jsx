@@ -58,7 +58,7 @@ export function ReportUserModal({
       onClick={handleClose}
     >
       <div
-        className="max-w-sm w-full bg-[#0a0a14] border border-rose-500/50 rounded-3xl p-5 space-y-3.5 shadow-2xl shadow-rose-950/60 max-h-[90vh] overflow-y-auto"
+        className="max-w-sm w-full bg-[#0a0a14] border border-rose-500/50 rounded-3xl p-5 space-y-3.5 shadow-2xl shadow-rose-950/60 max-h-[90%] overflow-y-auto"
         role="dialog"
         aria-modal="true"
         aria-labelledby="report-user-modal-title"

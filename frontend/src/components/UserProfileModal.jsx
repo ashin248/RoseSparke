@@ -106,7 +106,7 @@ export default function UserProfileModal({
         role="dialog"
         aria-modal="true"
         aria-label={`${user.name || "Host"} profile`}
-        className="relative w-full max-w-sm rounded-3xl bg-[#0F0F22] border border-white/10 shadow-2xl overflow-hidden flex flex-col"
+        className="relative w-full max-w-sm max-h-[92%] overflow-y-auto rounded-3xl bg-[#0F0F22] border border-white/10 shadow-2xl flex flex-col"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Close Button */}

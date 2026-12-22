@@ -105,7 +105,7 @@ export function HostSafety() {
   };
 
   return (
-    <div className="w-full space-y-4 p-2 sm:p-4">
+    <div className="w-full space-y-3.5 py-1">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -220,7 +220,7 @@ export function HostSafety() {
               return (
                 <div
                   key={caller.callerId}
-                  className="p-3 rounded-2xl bg-[#0c0d1c] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  className="p-3 rounded-2xl bg-[#0c0d1c] border border-white/10 flex flex-col gap-2.5"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <img

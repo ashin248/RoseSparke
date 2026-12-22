@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, Outlet } from "react-router-dom";
 
 import { RoseSparkeProvider } from "./context/RoseSparkeStore";
 
@@ -11,6 +11,7 @@ import ProtectedRoute, {
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import SecurityShield from "./components/common/SecurityShield";
 import MobileOnlyGuard from "./components/common/MobileOnlyGuard";
+import MobileFrame from "./components/common/MobileFrame";
 
 const RoseSparkeFrontend = lazy(() => import("./RoseSparkeFrontend"));
 const WalletPage = lazy(() => import("./pages/WalletPage"));
@@ -51,18 +52,35 @@ const FaqPage = lazy(() => import("./pages/FaqPage"));
 const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
 const TermsPage = lazy(() => import("./pages/TermsPage"));
 
-const PageLoader = () => (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#030308]">
+const isAdminPath = () => {
+  if (typeof window === "undefined") return false;
+  const path = String(window.location?.pathname || "").toLowerCase();
+  return path === "/admin" || path.startsWith("/admin/");
+};
+
+const FrameLoader = () => (
+  <div className="flex h-full w-full flex-1 items-center justify-center bg-[#070712]">
     <div className="h-8 w-8 animate-spin rounded-full border-2 border-violet-500/20 border-t-violet-500" />
   </div>
 );
 
-const AppLayout = ({ children }) => (
-  <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#030308] sm:static sm:min-h-screen sm:items-center sm:justify-center sm:p-4">
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#070712] sm:h-[880px] sm:max-h-[95vh] sm:max-w-[430px] sm:rounded-3xl sm:border sm:border-white/10 sm:shadow-2xl">
-      {children}
+const PageLoader = () =>
+  isAdminPath() ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#030308]">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-violet-500/20 border-t-violet-500" />
     </div>
-  </div>
+  ) : (
+    <MobileFrame>
+      <FrameLoader />
+    </MobileFrame>
+  );
+
+const MobileFrameOutlet = () => (
+  <MobileFrame>
+    <Suspense fallback={<FrameLoader />}>
+      <Outlet />
+    </Suspense>
+  </MobileFrame>
 );
 
 export default function App() {
@@ -74,88 +92,7 @@ export default function App() {
             <MobileOnlyGuard>
               <Suspense fallback={<PageLoader />}>
                 <Routes>
-                  <Route path="/auth" element={<AuthPage />} />
-                  <Route path="/login" element={<Navigate to="/auth" replace />} />
-                  <Route path="/register" element={<AuthPage />} />
-
-                  {/* Public Informational, Support & Statutory Legal Pages */}
-                  <Route path="/about" element={<AboutPage />} />
-                  <Route path="/contact" element={<ContactPage />} />
-                  <Route path="/refund-policy" element={<RefundPolicyPage />} />
-                  <Route path="/faq" element={<FaqPage />} />
-                  <Route path="/help" element={<Navigate to="/faq" replace />} />
-                  <Route path="/terms" element={<TermsPage />} />
-                  <Route path="/privacy" element={<TermsPage />} />
-
-                  {/* Root Entry: Client App for signed-in users; redirects guests to Sign In */}
-                  <Route
-                    path="/"
-                    element={
-                      <ProtectedRoute>
-                        <AppLayout>
-                          <RoseSparkeFrontend />
-                        </AppLayout>
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/app"
-                    element={
-                      <ProtectedRoute>
-                        <AppLayout>
-                          <RoseSparkeFrontend />
-                        </AppLayout>
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/wallet"
-                    element={
-                      <ProtectedRoute>
-                        <AppLayout>
-                          <WalletPage />
-                        </AppLayout>
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/profile"
-                    element={
-                      <ProtectedRoute>
-                        <AppLayout>
-                          <ProfilePage />
-                        </AppLayout>
-                      </ProtectedRoute>
-                    }
-                  />
-
-                  <Route path="/host/login" element={<HostLogin />} />
-                  <Route path="/host/join" element={<HostJoin />} />
-
-                  <Route
-                    path="/host"
-                    element={
-                      <HostRoute>
-                        <AppLayout>
-                          <div className="flex h-full flex-col select-none">
-                            <HostWorkspaceLayout />
-                          </div>
-                        </AppLayout>
-                      </HostRoute>
-                    }
-                  >
-                    <Route
-                      index
-                      element={<Navigate to="/host/dashboard" replace />}
-                    />
-                    <Route path="dashboard" element={<HostDashboard />} />
-                    <Route path="history" element={<HostCallHistory />} />
-                    <Route path="payouts" element={<HostPayouts />} />
-                    <Route path="profile" element={<HostProfile />} />
-                    <Route path="settings" element={<HostSettings />} />
-                    <Route path="safety" element={<HostSafety />} />
-                  </Route>
-
+                  {/* Admin Control Panel Routes (Full Desktop/Responsive Layout — Excluded from Mobile Frame) */}
                   <Route
                     path="/admin"
                     element={<Navigate to="/admin/dashboard" replace />}
@@ -253,7 +190,83 @@ export default function App() {
                     }
                   />
 
-                  <Route path="*" element={<NotFoundPage />} />
+                  {/* All Non-Admin Routes: User Section, Host Section, Auth, Public & Legal Pages in Canonical Mobile Frame */}
+                  <Route element={<MobileFrameOutlet />}>
+                    <Route path="/auth" element={<AuthPage />} />
+                    <Route path="/login" element={<Navigate to="/auth" replace />} />
+                    <Route path="/register" element={<AuthPage />} />
+
+                    {/* Public Informational, Support & Statutory Legal Pages */}
+                    <Route path="/about" element={<AboutPage />} />
+                    <Route path="/contact" element={<ContactPage />} />
+                    <Route path="/refund-policy" element={<RefundPolicyPage />} />
+                    <Route path="/faq" element={<FaqPage />} />
+                    <Route path="/help" element={<Navigate to="/faq" replace />} />
+                    <Route path="/terms" element={<TermsPage />} />
+                    <Route path="/privacy" element={<TermsPage />} />
+
+                    {/* User Section */}
+                    <Route
+                      path="/"
+                      element={
+                        <ProtectedRoute>
+                          <RoseSparkeFrontend />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/app"
+                      element={
+                        <ProtectedRoute>
+                          <RoseSparkeFrontend />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/wallet"
+                      element={
+                        <ProtectedRoute>
+                          <WalletPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/profile"
+                      element={
+                        <ProtectedRoute>
+                          <ProfilePage />
+                        </ProtectedRoute>
+                      }
+                    />
+
+                    {/* Host Section (Login, Invite Onboarding, and Full Persistent Workstation) */}
+                    <Route path="/host/login" element={<HostLogin />} />
+                    <Route path="/host/join" element={<HostJoin />} />
+
+                    <Route
+                      path="/host"
+                      element={
+                        <HostRoute>
+                          <div className="flex h-full min-h-0 flex-col select-none">
+                            <HostWorkspaceLayout />
+                          </div>
+                        </HostRoute>
+                      }
+                    >
+                      <Route
+                        index
+                        element={<Navigate to="/host/dashboard" replace />}
+                      />
+                      <Route path="dashboard" element={<HostDashboard />} />
+                      <Route path="history" element={<HostCallHistory />} />
+                      <Route path="payouts" element={<HostPayouts />} />
+                      <Route path="profile" element={<HostProfile />} />
+                      <Route path="settings" element={<HostSettings />} />
+                      <Route path="safety" element={<HostSafety />} />
+                    </Route>
+
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Route>
                 </Routes>
               </Suspense>
             </MobileOnlyGuard>

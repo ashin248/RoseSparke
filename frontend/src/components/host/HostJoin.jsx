@@ -561,15 +561,15 @@ export default function HostJoin() {
   const avatarSource = resolveAvatarSrc(hostImage);
 
   return (
-    <div className="min-h-screen w-full bg-[#05060d] text-white flex flex-col justify-between selection:bg-pink-500 selection:text-white relative overflow-x-hidden font-sans">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#070712] text-white selection:bg-pink-500 selection:text-white font-sans">
       <Toast toast={toast} onClose={() => setToast(null)} />
 
       {/* Background */}
-      <div className="fixed top-[-10%] left-[-10%] w-[450px] h-[450px] rounded-full bg-blue-600/15 blur-[160px] pointer-events-none" />
-      <div className="fixed bottom-[-10%] right-[-10%] w-[450px] h-[450px] rounded-full bg-pink-600/15 blur-[160px] pointer-events-none" />
+      <div className="pointer-events-none absolute -top-20 -left-20 w-64 h-64 rounded-full bg-blue-600/15 blur-[110px]" />
+      <div className="pointer-events-none absolute -bottom-20 -right-20 w-64 h-64 rounded-full bg-pink-600/15 blur-[110px]" />
 
       {/* Header */}
-      <header className="w-full px-5 py-4 flex items-center justify-between border-b border-white/10 relative z-20 bg-[#070714]/80 backdrop-blur-xl">
+      <header className="shrink-0 w-full px-3.5 py-3 pt-safe flex items-center justify-between border-b border-white/10 relative z-20 bg-[#070714]/95 backdrop-blur-xl">
         <Link
           to="/"
           className="flex items-center gap-1.5 text-xs font-semibold text-gray-400 hover:text-white transition-colors"
@@ -579,8 +579,8 @@ export default function HostJoin() {
         </Link>
 
         <div className="flex items-center gap-2">
-          <div className="px-3 py-1 rounded-full bg-pink-500/15 border border-pink-500/40 text-pink-300 text-[11px] font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-sm">
-            <Sparkles className="w-3.5 h-3.5 text-pink-400 animate-pulse" />
+          <div className="px-2.5 py-1 rounded-full bg-pink-500/15 border border-pink-500/40 text-pink-300 text-[10px] font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-sm">
+            <Sparkles className="w-3 h-3 text-pink-400 animate-pulse" />
             <span>Host Onboarding</span>
           </div>
         </div>
@@ -594,14 +594,14 @@ export default function HostJoin() {
       </header>
 
       {/* Main */}
-      <main className="flex-1 w-full max-w-xl mx-auto px-4 py-6 sm:py-8 relative z-10 flex flex-col justify-center">
+      <main className="relative z-10 flex min-h-0 flex-1 w-full flex-col overflow-y-auto overscroll-y-contain px-3.5 py-4 pb-safe">
         {isValidating && (
-          <div className="p-8 rounded-3xl bg-[#090a18]/90 border border-purple-500/30 text-center space-y-4 shadow-2xl">
+          <div className="my-auto p-6 rounded-3xl bg-[#090a18]/90 border border-purple-500/30 text-center space-y-4 shadow-2xl">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-purple-600/20 border border-purple-500/40 flex items-center justify-center text-purple-400">
               <RefreshCw className="w-7 h-7 animate-spin" />
             </div>
 
-            <h2 className="text-xl font-black text-white">
+            <h2 className="text-lg font-black text-white">
               Validating Security Token...
             </h2>
 
@@ -612,25 +612,25 @@ export default function HostJoin() {
         )}
 
         {!isValidating && validationError && (
-          <div className="p-6 sm:p-8 rounded-3xl bg-[#0c0814]/95 border border-rose-500/40 text-center space-y-4 shadow-2xl">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400">
-              <AlertCircle className="w-8 h-8" />
+          <div className="my-auto p-6 rounded-3xl bg-[#0c0814]/95 border border-rose-500/40 text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400">
+              <AlertCircle className="w-7 h-7" />
             </div>
 
-            <h2 className="text-xl sm:text-2xl font-black text-white">
+            <h2 className="text-xl font-black text-white">
               Invitation Link Unavailable
             </h2>
 
-            <p className="text-xs sm:text-sm text-rose-200/90 leading-relaxed max-w-md mx-auto">
+            <p className="text-xs text-rose-200/90 leading-relaxed mx-auto">
               {validationError}
             </p>
 
-            <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <div className="pt-2 flex flex-col items-stretch gap-2.5">
               {isTransientValidationError && (
                 <button
                   type="button"
                   onClick={() => setValidationAttempt((c) => c + 1)}
-                  className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-lg transition-all cursor-pointer"
+                  className="w-full px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-lg transition-all cursor-pointer"
                 >
                   Retry Verification
                 </button>
@@ -638,14 +638,14 @@ export default function HostJoin() {
 
               <Link
                 to="/host/login"
-                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:opacity-95 text-white font-bold text-xs shadow-lg transition-all"
+                className="w-full px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:opacity-95 text-white font-bold text-xs shadow-lg transition-all text-center"
               >
                 Go to Host Sign In →
               </Link>
 
               <Link
                 to="/"
-                className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs transition-colors"
+                className="w-full px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs transition-colors text-center"
               >
                 Back to Home
               </Link>
@@ -654,7 +654,7 @@ export default function HostJoin() {
         )}
 
         {!isValidating && !validationError && (
-          <div className="rounded-3xl bg-[#080916]/95 border border-[#3b1d60] shadow-[0_0_45px_rgba(124,58,237,0.25)] p-5 sm:p-7 relative space-y-6">
+          <div className="rounded-3xl bg-[#080916]/95 border border-[#3b1d60] shadow-[0_0_35px_rgba(124,58,237,0.2)] p-4 relative space-y-5">
             {/* Invitation Banner */}
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/80 via-teal-950/70 to-emerald-950/80 border border-emerald-500/40 flex items-center gap-3 shadow-md">
               <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shrink-0">
@@ -694,7 +694,7 @@ export default function HostJoin() {
                 </h3>
 
                 {/* Photo */}
-                <div className="p-3.5 rounded-2xl bg-[#0c0d1c] border border-white/10 flex flex-col sm:flex-row items-center gap-3.5">
+                <div className="p-3.5 rounded-2xl bg-[#0c0d1c] border border-white/10 flex flex-col items-center gap-3 text-center">
                   <img
                     src={avatarSource}
                     alt="Creator Avatar Preview"
@@ -707,7 +707,7 @@ export default function HostJoin() {
                     className="w-16 h-16 rounded-2xl object-cover border border-white/15 bg-black/40 shrink-0"
                   />
 
-                  <div className="flex-1 text-center sm:text-left space-y-0.5">
+                  <div className="space-y-0.5">
                     <p className="text-xs font-bold text-white">
                       Profile Photo (Optional)
                     </p>
@@ -717,7 +717,7 @@ export default function HostJoin() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center justify-center gap-2 shrink-0">
                     <label className={`px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-bold flex items-center gap-1.5 transition-colors ${isUploadingPhoto ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}>
                       <Upload className="w-3.5 h-3.5" />
                       <span>
@@ -748,8 +748,8 @@ export default function HostJoin() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="col-span-2">
                     <label className="block text-xs font-bold text-gray-300 mb-1.5">
                       Display Nickname <span className="text-pink-500">*</span>
                     </label>
@@ -762,13 +762,13 @@ export default function HostJoin() {
                       placeholder="Enter your nickname"
                       value={name}
                       onChange={(event) => setName(event.target.value)}
-                      className="w-full px-4 py-3 rounded-xl bg-[#0c0d1c] border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 transition-colors"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 transition-colors"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-bold text-gray-300 mb-1.5">
-                      Age (Min 18) <span className="text-pink-500">*</span>
+                      Age (18+) <span className="text-pink-500">*</span>
                     </label>
 
                     <input
@@ -779,7 +779,7 @@ export default function HostJoin() {
                       step={1}
                       value={age}
                       onChange={(event) => setAge(event.target.value)}
-                      className="w-full px-4 py-3 rounded-xl bg-[#0c0d1c] border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono transition-colors"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0c0d1c] border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400 font-mono transition-colors"
                     />
                   </div>
                 </div>
@@ -849,7 +849,7 @@ export default function HostJoin() {
                   <label className="block text-xs font-bold text-gray-300 mb-1.5">
                     Service Preference <span className="text-pink-500">*</span>
                   </label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {SERVICE_MODE_OPTIONS.map((option) => {
                       const isSelected = servicePreference === option.id;
                       return (
@@ -861,14 +861,14 @@ export default function HostJoin() {
                             triggerHaptic(10);
                             setServicePreference(option.id);
                           }}
-                          className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer ${
+                          className={`p-2 rounded-xl text-left border transition-all cursor-pointer ${
                             isSelected
                               ? "bg-purple-600/25 border-purple-400/70 text-white shadow-md"
                               : "bg-[#0c0d1c] border-white/10 text-gray-400 hover:text-white"
                           }`}
                         >
-                          <span className="text-xs font-bold block">{option.label}</span>
-                          <span className="text-[10px] text-gray-400 block mt-0.5 leading-tight">
+                          <span className="text-[11px] font-bold block leading-tight">{option.label}</span>
+                          <span className="text-[9px] text-gray-400 block mt-0.5 leading-tight">
                             {option.desc}
                           </span>
                         </button>
@@ -980,7 +980,7 @@ export default function HostJoin() {
                   Set a 4 to 12 character Security PIN or password. You will use it whenever you sign into your Workstation dashboard.
                 </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-gray-300 mb-1.5">
                       Security PIN / Password <span className="text-pink-500">*</span>

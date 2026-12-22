@@ -301,6 +301,22 @@ export function isValidUpiVpa(vpa) {
   return clean.length <= 255 && UPI_VPA_REGEX.test(clean);
 }
 
+export function getCashfreePayoutFundSourceId() {
+  const raw = String(process.env.CASHFREE_PAYOUT_FUNDSOURCE_ID || "").trim();
+  if (!raw || isPlaceholderValue(raw)) return "";
+  return raw;
+}
+
+export function getCashfreePayoutDefaultMode() {
+  const raw = String(process.env.CASHFREE_PAYOUT_DEFAULT_MODE || "")
+    .trim()
+    .toLowerCase();
+  if (raw === "imps" || raw === "bank" || raw === "banktransfer") {
+    return "imps";
+  }
+  return "upi";
+}
+
 /**
  * Resolves Cashfree Payouts V2 configuration lazily from process.env.
  * Throws a configuration error in production if credentials are missing or placeholders.
@@ -368,12 +384,17 @@ export function getCashfreePayoutConfig() {
     }
   }
 
+  const fundsourceId = getCashfreePayoutFundSourceId();
+  const defaultTransferMode = getCashfreePayoutDefaultMode();
+
   return {
     clientId: isConfigured ? clientId : "",
     clientSecret: isConfigured ? clientSecret : "",
     publicKeyPem: publicKeyInfo.publicKeyPem,
     hasPublicKey: publicKeyInfo.configured,
     publicKeySource: publicKeyInfo.source,
+    fundsourceId,
+    defaultTransferMode,
     environment,
     baseUrl,
     apiVersion:
@@ -412,8 +433,14 @@ export function logCashfreePayoutStartupStatus() {
     if (!cfg.isConfigured) {
       console.log(`💸 Cashfree Payouts: Dev Sandbox mode (${cfg.environment})`);
     } else if (cfg.hasPublicKey) {
+      const extras = [
+        cfg.fundsourceId ? `fundsource=${cfg.fundsourceId}` : null,
+        `defaultMode=${cfg.defaultTransferMode}`,
+      ]
+        .filter(Boolean)
+        .join(", ");
       console.log(
-        `💸 Cashfree Payouts V2: Ready (${cfg.environment}) — RSA x-cf-signature active (${cfg.publicKeySource})`
+        `💸 Cashfree Payouts V2: Ready (${cfg.environment}) — RSA x-cf-signature active (${cfg.publicKeySource}${extras ? `; ${extras}` : ""})`
       );
     } else {
       console.warn(
@@ -862,6 +889,8 @@ export default {
   isPayoutMinLimitEnabled,
   getPayoutMinAmount,
   getPayoutDailyAutoLimit,
+  getCashfreePayoutFundSourceId,
+  getCashfreePayoutDefaultMode,
   estimateCashfreePayoutFeeINR,
   computeMaxAdminWithdrawableAfterFee,
   maskBankAccount,

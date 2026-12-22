@@ -16,31 +16,31 @@ import { COMPLIANCE_INFO } from "../config/compliance";
 export default function AboutPage() {
   return (
     <PublicLayout>
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+      <div className="w-full px-3.5 py-5 space-y-5">
         {/* Header */}
-        <div className="space-y-3 text-center max-w-2xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/10 border border-rose-500/30 text-xs font-semibold text-rose-300">
+        <div className="space-y-2.5 text-center">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/10 border border-rose-500/30 text-[11px] font-semibold text-rose-300">
             <Sparkles className="w-3.5 h-3.5" />
             <span>About {COMPLIANCE_INFO.brandName}</span>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white">
+          <h1 className="text-2xl font-black tracking-tight text-white leading-tight">
             Safe, Private 1-on-1 Social Calling for Adults in India
           </h1>
-          <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
+          <p className="text-xs text-gray-400 leading-relaxed">
             Operated by <strong className="text-gray-200">{COMPLIANCE_INFO.legalEntityName}</strong>, RoseSparke is a digital real-time communication platform enabling consenting adults (18+) to connect through live 1-on-1 audio and video conversations.
           </p>
         </div>
 
         {/* Service Overview */}
-        <section className="p-6 sm:p-7 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-4">
-          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <Globe className="w-5 h-5 text-cyan-400" />
+        <section className="p-4 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-3.5">
+          <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <Globe className="w-4 h-4 text-cyan-400" />
             <span>What We Offer</span>
           </h2>
-          <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+          <p className="text-xs text-gray-300 leading-relaxed">
             RoseSparke provides a simple, transparent way for adult members across India to discover online conversational hosts speaking their preferred language (Malayalam, English, Hindi, Tamil, Telugu, Kannada, and more) and start private voice or video sessions on demand.
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="grid grid-cols-1 gap-3 pt-0.5">
             <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1.5">
               <div className="flex items-center gap-2 text-pink-300 font-bold text-xs">
                 <Phone className="w-4 h-4" />
@@ -63,12 +63,12 @@ export default function AboutPage() {
         </section>
 
         {/* Safety & Privacy Commitment */}
-        <section className="p-6 sm:p-7 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-4">
-          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <Lock className="w-5 h-5 text-emerald-400" />
+        <section className="p-4 rounded-3xl bg-[#0a0b1a] border border-white/10 space-y-3">
+          <h2 className="text-base font-bold text-white flex items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-400" />
             <span>Our Privacy &amp; Safety Commitment</span>
           </h2>
-          <ul className="space-y-2.5 text-xs sm:text-sm text-gray-300 list-disc pl-5 leading-relaxed">
+          <ul className="space-y-2 text-xs text-gray-300 list-disc pl-4 leading-relaxed">
             <li>
               <strong className="text-white">Strictly 18+ Community:</strong> RoseSparke is exclusively for consenting adults aged 18 and above. Accounts suspected of belonging to minors are terminated immediately.
             </li>
@@ -85,12 +85,12 @@ export default function AboutPage() {
         </section>
 
         {/* Legal & Registered Info Card */}
-        <section className="p-6 sm:p-7 rounded-3xl bg-white/[0.03] border border-white/10 space-y-3">
-          <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <Scale className="w-5 h-5 text-violet-400" />
+        <section className="p-4 rounded-3xl bg-white/[0.03] border border-white/10 space-y-3">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Scale className="w-4 h-4 text-violet-400" />
             <span>Legal &amp; Compliance Entity</span>
           </h2>
-          <div className="text-xs text-gray-300 space-y-1.5 font-mono bg-black/40 p-4 rounded-2xl border border-white/10">
+          <div className="text-[11px] text-gray-300 space-y-1.5 font-mono bg-black/40 p-3.5 rounded-2xl border border-white/10 break-words">
             <p>
               Entity: <span className="text-white">{COMPLIANCE_INFO.legalEntityName}</span>
             </p>

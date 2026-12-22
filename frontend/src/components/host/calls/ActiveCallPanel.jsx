@@ -589,7 +589,7 @@ export function ActiveCallPanel({
           ref={videoCardRef}
           className={`relative h-full min-h-0 w-full flex-1 ${
             isFullscreen
-              ? "fixed inset-0 z-50 h-screen max-h-none rounded-none border-none bg-black"
+              ? "fixed inset-0 z-50 h-full max-h-none rounded-none border-none bg-black"
               : "flex flex-col rounded-[28px] bg-gradient-to-br from-cyan-400 via-teal-400 to-fuchsia-500 p-[1.5px] shadow-[0_0_30px_rgba(6,182,212,0.3)]"
           }`}
         >

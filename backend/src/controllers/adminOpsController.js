@@ -474,6 +474,16 @@ export const refundAdminOrder = async (req, res, next) => {
         if (unrecoveredNetINR > 0) {
           await recordUnrecoveredRefundInLedger(unrecoveredNetINR);
         }
+
+        const io = req.app?.get?.("io");
+        if (io) {
+          io.to("admin").emit("admin:income-updated", {
+            type: "deposit_refunded",
+            orderId: order.orderId,
+            amountINR: requestedAmount,
+            timestamp: new Date().toISOString(),
+          });
+        }
       }
     } else {
       // Refund accepted by Cashfree as PENDING/ONHOLD — webhook will finalize ledger & clawback when SUCCESS arrives
